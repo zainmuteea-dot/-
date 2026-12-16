@@ -421,14 +421,24 @@ class StoreRepository(
                     )
                 )
             } else {
+                // إعادة الفتح تحتفظ بسجل الدفعات السابقة، وتلغي فقط آخر دفعة
+                // (الدفعة التي أكملت سداد الدين) حتى يعود للدين مبلغ متبقٍ.
                 val payments = debtPaymentDao.getPaymentsForDebt(current.id)
-                payments.forEach { debtPaymentDao.deletePaymentById(it.id) }
+                val closingPayment = payments.firstOrNull()
+                if (closingPayment != null) {
+                    debtPaymentDao.deletePaymentById(closingPayment.id)
+                }
+                val keptPayments = payments.drop(1)
+                val keptPaidAmount = keptPayments.sumOf { it.amountPaid }
+                    .coerceAtMost(current.amount)
+                    .coerceAtLeast(0.0)
+                val latestKept = keptPayments.firstOrNull()
                 debtDao.updateDebt(
                     current.copy(
-                        paidAmount = 0.0,
+                        paidAmount = keptPaidAmount,
                         isPaid = false,
-                        lastPaymentMethod = "",
-                        lastPaidAt = null
+                        lastPaymentMethod = latestKept?.paymentMethod.orEmpty(),
+                        lastPaidAt = latestKept?.paidAt
                     )
                 )
             }

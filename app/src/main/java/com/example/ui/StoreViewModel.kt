@@ -413,7 +413,7 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
             _statusMessage.value = if (nextPaid) {
                 "تم تسديد دين ${debt.customerName}"
             } else {
-                "تمت إعادة فتح دين ${debt.customerName}"
+                "تمت إعادة فتح دين ${debt.customerName} مع الاحتفاظ بالدفعات السابقة"
             }
         }
     }
