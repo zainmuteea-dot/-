@@ -1,8 +1,11 @@
 name: Build APK
+
 on:
   push:
     branches: [main]
     tags: ['v*']
+  workflow_dispatch:
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,13 +16,34 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Create dummy google-services.json
+      - name: Configure GEMINI_API_KEY from GitHub Secrets
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          echo '{"project_info":{"project_number":"123456","project_id":"almusnaa-dummy","storage_bucket":"dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456:android:abcdef","android_client_info":{"package_name":"com.aistudio.almasnaastore.celkzo"}},"api_key":[{"current_key":"dummy"}]}]}' > app/google-services.json
+          if [ -n "$GEMINI_API_KEY" ]; then
+            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
+          fi
 
-      - name: Create debug keystore
+      - name: Ensure google-services.json exists
         run: |
-          keytool -genkey -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          if [ ! -f app/google-services.json ]; then
+            echo '{"project_info":{"project_number":"123456","project_id":"almusnaa-dummy","storage_bucket":"dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456:android:abcdef","android_client_info":{"package_name":"com.aistudio.almasnaastore.celkzo"}},"api_key":[{"current_key":"dummy"}]}]}' > app/google-services.json
+          fi
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkey -v -keystore debug.keystore \
+              -alias androiddebugkey \
+              -storepass android \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
       - run: chmod +x gradlew
       - run: ./gradlew assembleDebug
