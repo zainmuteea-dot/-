@@ -15,7 +15,7 @@ jobs:
 
       - name: Create dummy google-services.json
         run: |
-          echo '{"project_info":{"project_number":"123456","project_id":"almusnaa-dummy","storage_bucket":"dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456:android:abcdef","android_client_info":{"package_name":"com.almusnaa.store"}},"api_key":[{"current_key":"dummy"}]}]}' > app/google-services.json
+          echo '{"project_info":{"project_number":"123456","project_id":"almusnaa-dummy","storage_bucket":"dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456:android:abcdef","android_client_info":{"package_name":"com.aistudio.almasnaastore.celkzo"}},"api_key":[{"current_key":"dummy"}]}]}' > app/google-services.json
 
       - name: Create debug keystore
         run: |
