@@ -14,9 +14,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DebtPaymentEntity::class,
         SaleEntity::class,
         InvoiceEntity::class,
-        InvoiceItemEntity::class
+        InvoiceItemEntity::class,
+        SupplierEntity::class,
+        SupplierDebtEntity::class,
+        SupplierPaymentEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class StoreDatabase : RoomDatabase() {
@@ -25,6 +28,9 @@ abstract class StoreDatabase : RoomDatabase() {
     abstract fun debtPaymentDao(): DebtPaymentDao
     abstract fun saleDao(): SaleDao
     abstract fun invoiceDao(): InvoiceDao
+    abstract fun supplierDao(): SupplierDao
+    abstract fun supplierDebtDao(): SupplierDebtDao
+    abstract fun supplierPaymentDao(): SupplierPaymentDao
 
     companion object {
         @Volatile
@@ -98,6 +104,69 @@ abstract class StoreDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `cashierName` TEXT NOT NULL DEFAULT 'كاشير 1'")
+                db.execSQL("ALTER TABLE `invoices` ADD COLUMN `cashierName` TEXT NOT NULL DEFAULT 'كاشير 1'")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `suppliers` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `phone` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `supplier_debts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `supplierId` INTEGER NOT NULL,
+                        `supplierName` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `totalAmount` REAL NOT NULL,
+                        `paidAmount` REAL NOT NULL,
+                        `dueDateMillis` INTEGER NOT NULL,
+                        `isSettled` INTEGER NOT NULL,
+                        `lastPaymentMethod` TEXT NOT NULL,
+                        `lastPaidAt` INTEGER,
+                        `notes` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`supplierId`) REFERENCES `suppliers`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_supplier_debts_supplierId` ON `supplier_debts` (`supplierId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `supplier_payments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `supplierId` INTEGER NOT NULL,
+                        `supplierDebtId` INTEGER NOT NULL,
+                        `supplierName` TEXT NOT NULL,
+                        `amountPaid` REAL NOT NULL,
+                        `paymentMethod` TEXT NOT NULL,
+                        `referenceNumber` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `paidAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`supplierDebtId`) REFERENCES `supplier_debts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_supplier_payments_supplierDebtId` ON `supplier_payments` (`supplierDebtId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_supplier_payments_supplierId` ON `supplier_payments` (`supplierId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): StoreDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -105,7 +174,7 @@ abstract class StoreDatabase : RoomDatabase() {
                     StoreDatabase::class.java,
                     "almasnaa_store.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

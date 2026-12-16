@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.DebtEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.StoreDatabase
+import com.example.data.local.SupplierDebtEntity
+import com.example.data.local.SupplierEntity
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ProductCategory
 import com.example.data.repository.InvoiceCartRequestItem
@@ -257,5 +259,86 @@ class StoreDatabaseTest {
         assertEquals(3000.0, updatedDebt.remainingAmount, 0.01)
         assertEquals(DebtPaymentMethod.FLOOSAK.storageKey, updatedDebt.lastPaymentMethod)
         assertEquals(7000.0, repository.totalCollectedDebtPayments.first(), 0.01)
+    }
+
+    @Test
+    fun `save supplier, record supplier debt and payments, and recalculate on payment delete`() = runBlocking {
+        repository.saveSupplier(
+            SupplierEntity(
+                name = "شركة الخليج للتوريد",
+                phone = "777123456",
+                category = "إلكترونيات"
+            )
+        )
+        val supplier = repository.suppliersWithDebts.first().single().supplier
+
+        repository.saveSupplierDebt(
+            SupplierDebtEntity(
+                supplierId = supplier.id,
+                supplierName = supplier.name,
+                description = "شحنة سماعات وشواحن",
+                totalAmount = 25000.0,
+                dueDateMillis = System.currentTimeMillis() + 86_400_000L
+            )
+        )
+
+        val debt = repository.supplierDebtsWithPayments.first().single().debt
+        assertEquals(25000.0, debt.remainingAmount, 0.01)
+
+        val partial = repository.recordSupplierPayment(
+            supplierDebtId = debt.id,
+            amountPaid = 10000.0,
+            method = DebtPaymentMethod.JEEB,
+            referenceNumber = "SUP-101",
+            notes = "دفعة أولى"
+        )
+        assertTrue(partial.isSuccess)
+        assertEquals(15000.0, partial.getOrThrow().remainingAfterPayment, 0.01)
+
+        val finalPay = repository.recordSupplierPayment(
+            supplierDebtId = debt.id,
+            amountPaid = 15000.0,
+            method = DebtPaymentMethod.TRANSFER,
+            referenceNumber = "SUP-102",
+            notes = "تصفية الحساب"
+        )
+        assertTrue(finalPay.isSuccess)
+        assertTrue(finalPay.getOrThrow().isFullySettled)
+        assertEquals(25000.0, repository.totalPaidToSuppliers.first(), 0.01)
+
+        val payments = repository.supplierPayments.first()
+        assertEquals(2, payments.size)
+        val transferPayment = payments.first { it.referenceNumber == "SUP-102" }
+        repository.deleteSupplierPayment(transferPayment.id)
+
+        val recalculated = database.supplierDebtDao().getSupplierDebtById(debt.id)!!
+        assertEquals(false, recalculated.isSettled)
+        assertEquals(15000.0, recalculated.remainingAmount, 0.01)
+        assertEquals(10000.0, repository.totalPaidToSuppliers.first(), 0.01)
+    }
+
+    @Test
+    fun `record invoice persists selected cashier name`() = runBlocking {
+        val productId = database.productDao().insertProduct(
+            ProductEntity(
+                name = "قلم حبر",
+                category = ProductCategory.STATIONERY.storageKey,
+                wholesalePrice = 100.0,
+                retailPrice = 200.0,
+                stockQuantity = 10
+            )
+        )
+
+        val result = repository.recordInvoice(
+            items = listOf(InvoiceCartRequestItem(productId = productId, quantity = 2)),
+            discount = 0.0,
+            customerName = "",
+            recordAsDebt = false,
+            notes = "",
+            cashierName = "كاشير 2"
+        )
+        assertTrue(result.isSuccess)
+        val savedInvoice = repository.invoicesWithItems.first().single().invoice
+        assertEquals("كاشير 2", savedInvoice.cashierName)
     }
 }

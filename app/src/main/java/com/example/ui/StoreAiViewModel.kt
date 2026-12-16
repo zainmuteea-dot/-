@@ -3,18 +3,10 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.GeminiApiClient
+import com.example.ai.GeminiApiException
+import com.example.ai.GeminiChatTurn
 import com.example.ui.util.FormatUtils
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.Content
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ServerException
-import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -24,14 +16,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.net.SocketTimeoutException
 
 private const val TAG = "StoreAiViewModel"
+private const val PRIMARY_MODEL = "gemini-4-hydrogen"
+private const val PRIMARY_THINKING_LEVEL = "LOW"
+private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val FALLBACK_THINKING_LEVEL = "MINIMAL"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+private val TRANSIENT_ERROR_PHRASES = listOf(
     "unavailable",
     "overloaded",
     "high demand",
@@ -59,33 +54,12 @@ sealed interface AiUiState {
 
 class StoreAiViewModel : ViewModel() {
 
-    private val sharedSystemInstruction = content {
-        text(
-            "أنت المساعد الذكي لمتجر المصنعة في اليمن (متخصص في الأدوات المكتبية والإلكترونيات وألعاب الأطفال). " +
-                "تعمل عملة الريال اليمني (ر.ي). قدّم إجابات عملية، منظمة بنقاط قصيرة وواضحة باللغة العربية، " +
-                "واعتمد على بيانات المخزون والمبيعات والديون المرفقة في السؤال عند توفرها دون اختلاق أرقام غير موجودة."
-        )
-    }
+    private val geminiClient = GeminiApiClient()
 
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-            systemInstruction = sharedSystemInstruction
-        )
-
-    private val primaryModel by lazy {
-        // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
-        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
-    }
-
-    private val fallbackModel by lazy {
-        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
-    }
+    private val systemInstruction =
+        "أنت المساعد الذكي لمتجر المصنعة في اليمن (متخصص في الأدوات المكتبية والإلكترونيات وألعاب الأطفال). " +
+            "تعمل بعملة الريال اليمني (ر.ي). قدّم إجابات عملية، منظمة بنقاط قصيرة وواضحة باللغة العربية، " +
+            "واعتمد على بيانات المخزون والمبيعات والديون المرفقة في السؤال عند توفرها دون اختلاق أرقام غير موجودة."
 
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
@@ -93,41 +67,64 @@ class StoreAiViewModel : ViewModel() {
     private val _messages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val messages: StateFlow<List<AiChatMessage>> = _messages.asStateFlow()
 
-    private val chatHistory = mutableListOf<Content>()
+    private val chatHistory = mutableListOf<GeminiChatTurn>()
     private var nextMessageId = 1L
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
-            return true
-        }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+    private fun isTransientFailure(e: Exception): Boolean {
+        if (e is SocketTimeoutException) return true
+        if (e is GeminiApiException) {
+            if (e.statusCode in listOf(400, 401, 403)) return false
+            if (e.statusCode in listOf(429, 503, 504)) return true
+            val lower = e.message.lowercase()
+            return TRANSIENT_ERROR_PHRASES.any { phrase -> phrase in lower }
         }
         return false
     }
 
-    private suspend fun <T> runWithFallback(
-        block: suspend (GenerativeModel) -> T
-    ): T {
+    private suspend fun streamWithFallback(groundedPrompt: String): String {
+        val snapshotHistory = chatHistory.toList()
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) {
+                val accumulatedText = StringBuilder()
+                geminiClient.streamChatReply(
+                    modelName = PRIMARY_MODEL,
+                    thinkingLevel = PRIMARY_THINKING_LEVEL,
+                    systemInstruction = systemInstruction,
+                    history = snapshotHistory,
+                    userPrompt = groundedPrompt
+                ).collect { delta ->
+                    accumulatedText.append(delta)
+                    _uiState.value = AiUiState.Streaming(accumulatedText.toString())
+                }
+                accumulatedText.toString()
+            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            if (!isTransientFailure(e)) {
                 throw e
             }
             Log.w(TAG, "Primary model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+
+        _uiState.value = AiUiState.Loading
+        return withTimeout(FALLBACK_TIMEOUT_MS) {
+            val accumulatedText = StringBuilder()
+            geminiClient.streamChatReply(
+                modelName = FALLBACK_MODEL,
+                thinkingLevel = FALLBACK_THINKING_LEVEL,
+                systemInstruction = systemInstruction,
+                history = snapshotHistory,
+                userPrompt = groundedPrompt
+            ).collect { delta ->
+                accumulatedText.append(delta)
+                _uiState.value = AiUiState.Streaming(accumulatedText.toString())
+            }
+            accumulatedText.toString()
+        }
     }
 
     fun sendMessage(userPrompt: String, storeState: StoreUiState) {
@@ -147,22 +144,11 @@ class StoreAiViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.value = AiUiState.Loading
             try {
-                val replyText = runWithFallback { model ->
-                    val chat = model.startChat(history = chatHistory.toList())
-                    val accumulatedText = StringBuilder()
-                    chat.sendMessageStream(groundedPrompt).collect { chunk ->
-                        val delta = chunk.text
-                        if (!delta.isNullOrEmpty()) {
-                            accumulatedText.append(delta)
-                            _uiState.value = AiUiState.Streaming(accumulatedText.toString())
-                        }
-                    }
-                    accumulatedText.toString()
-                }
+                val replyText = streamWithFallback(groundedPrompt)
 
                 if (replyText.isNotBlank()) {
-                    chatHistory.add(content("user") { text(groundedPrompt) })
-                    chatHistory.add(content("model") { text(replyText) })
+                    chatHistory.add(GeminiChatTurn(role = "user", text = groundedPrompt))
+                    chatHistory.add(GeminiChatTurn(role = "model", text = replyText))
                     _messages.value = _messages.value + AiChatMessage(
                         id = nextMessageId++,
                         isUser = false,
@@ -178,9 +164,9 @@ class StoreAiViewModel : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Firebase AI generation failed", e)
+                Log.e(TAG, "Gemini API generation failed", e)
                 _uiState.value = AiUiState.Error(
-                    e.localizedMessage ?: "تعذر الاتصال بمساعد Gemini. تحقق من الإعدادات والاتصال."
+                    e.localizedMessage ?: "تعذر الاتصال بمساعد Gemini. تحقق من مفتاح GEMINI_API_KEY والإنترنت."
                 )
             }
         }

@@ -101,6 +101,7 @@ data class SaleEntity(
     val unitRetailPrice: Double,
     val totalAmount: Double,
     val totalProfit: Double,
+    val cashierName: String = "كاشير 1",
     val soldAt: Long = System.currentTimeMillis()
 )
 
@@ -115,6 +116,7 @@ data class InvoiceEntity(
     val totalAmount: Double,
     val totalProfit: Double,
     val itemCount: Int,
+    val cashierName: String = "كاشير 1",
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
@@ -150,4 +152,94 @@ data class InvoiceWithItems(
         entityColumn = "invoiceId"
     )
     val items: List<InvoiceItemEntity>
+)
+
+@Entity(tableName = "suppliers")
+data class SupplierEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val phone: String = "",
+    val category: String = "",
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "supplier_debts",
+    foreignKeys = [
+        ForeignKey(
+            entity = SupplierEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["supplierId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["supplierId"])]
+)
+data class SupplierDebtEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val supplierId: Long,
+    val supplierName: String,
+    val description: String,
+    val totalAmount: Double,
+    val paidAmount: Double = 0.0,
+    val dueDateMillis: Long,
+    val isSettled: Boolean = false,
+    val lastPaymentMethod: String = "",
+    val lastPaidAt: Long? = null,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    val remainingAmount: Double
+        get() = if (isSettled) 0.0 else (totalAmount - paidAmount).coerceAtLeast(0.0)
+}
+
+@Entity(
+    tableName = "supplier_payments",
+    foreignKeys = [
+        ForeignKey(
+            entity = SupplierDebtEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["supplierDebtId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["supplierDebtId"]),
+        Index(value = ["supplierId"])
+    ]
+)
+data class SupplierPaymentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val supplierId: Long,
+    val supplierDebtId: Long,
+    val supplierName: String,
+    val amountPaid: Double,
+    val paymentMethod: String,
+    val referenceNumber: String = "",
+    val notes: String = "",
+    val paidAt: Long = System.currentTimeMillis()
+)
+
+data class SupplierWithDebts(
+    @Embedded val supplier: SupplierEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "supplierId"
+    )
+    val debts: List<SupplierDebtEntity>
+) {
+    val totalPurchased: Double get() = debts.sumOf { it.totalAmount }
+    val totalPaid: Double get() = debts.sumOf { if (it.isSettled) it.totalAmount else it.paidAmount }
+    val totalRemaining: Double get() = debts.sumOf { it.remainingAmount }
+    val unsettledCount: Int get() = debts.count { !it.isSettled }
+}
+
+data class SupplierDebtWithPayments(
+    @Embedded val debt: SupplierDebtEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "supplierDebtId"
+    )
+    val payments: List<SupplierPaymentEntity>
 )

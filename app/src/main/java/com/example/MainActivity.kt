@@ -63,31 +63,37 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.ai.configureAppCheck
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.ProductEntity
+import com.example.data.local.SupplierDebtEntity
+import com.example.data.local.SupplierEntity
+import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.AppTab
 import com.example.ui.StoreAiViewModel
 import com.example.ui.StoreViewModel
 import com.example.ui.components.emeraldAmbientBackdrop
+import com.example.ui.dialogs.CashierLoginDialog
 import com.example.ui.dialogs.ConfirmDeleteDialog
 import com.example.ui.dialogs.DebtFormDialog
 import com.example.ui.dialogs.ProductFormDialog
 import com.example.ui.dialogs.RecordDebtPaymentDialog
+import com.example.ui.dialogs.RecordSupplierPaymentDialog
 import com.example.ui.dialogs.SellProductDialog
+import com.example.ui.dialogs.SupplierDebtFormDialog
+import com.example.ui.dialogs.SupplierFormDialog
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.DebtsScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.ProfitTableScreen
 import com.example.ui.screens.SalesScreen
+import com.example.ui.screens.SuppliersScreen
 import com.example.ui.theme.AlmasnaaStoreTheme
 import com.example.ui.theme.WarningAmber
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             AlmasnaaStoreTheme {
@@ -149,12 +155,67 @@ fun AlmasnaaStoreApp(
     var deletingDebt by remember { mutableStateOf<DebtEntity?>(null) }
     var deletingPayment by remember { mutableStateOf<DebtPaymentEntity?>(null) }
 
-    BackHandler(enabled = selectedTab != AppTab.INVENTORY) {
+    var showSuppliersScreen by remember { mutableStateOf(false) }
+    var showSupplierForm by remember { mutableStateOf(false) }
+    var editingSupplier by remember { mutableStateOf<SupplierEntity?>(null) }
+    var deletingSupplier by remember { mutableStateOf<SupplierEntity?>(null) }
+    var showSupplierDebtForm by remember { mutableStateOf(false) }
+    var preselectedSupplierForDebt by remember { mutableStateOf<SupplierEntity?>(null) }
+    var editingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
+    var deletingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
+    var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
+    var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
+
+    var showCashierLoginDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = showSuppliersScreen) {
+        showSuppliersScreen = false
+    }
+
+    BackHandler(enabled = !showSuppliersScreen && selectedTab != AppTab.INVENTORY) {
         viewModel.selectTab(AppTab.INVENTORY)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 840.dp
+
+        if (showSuppliersScreen) {
+            SuppliersScreen(
+                uiState = uiState,
+                onBackClick = { showSuppliersScreen = false },
+                onAddSupplierClick = {
+                    editingSupplier = null
+                    showSupplierForm = true
+                },
+                onEditSupplierClick = { supplier ->
+                    editingSupplier = supplier
+                    showSupplierForm = true
+                },
+                onDeleteSupplierClick = { supplier ->
+                    deletingSupplier = supplier
+                },
+                onAddSupplierDebtClick = { supplier ->
+                    preselectedSupplierForDebt = supplier
+                    editingSupplierDebt = null
+                    showSupplierDebtForm = true
+                },
+                onEditSupplierDebtClick = { debt ->
+                    preselectedSupplierForDebt = null
+                    editingSupplierDebt = debt
+                    showSupplierDebtForm = true
+                },
+                onDeleteSupplierDebtClick = { debt ->
+                    deletingSupplierDebt = debt
+                },
+                onRecordSupplierPaymentClick = { debt ->
+                    payingSupplierDebt = debt
+                },
+                onDeleteSupplierPaymentClick = { payment ->
+                    deletingSupplierPayment = payment
+                },
+                snackbarHostState = snackbarHostState
+            )
+        } else {
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
@@ -261,7 +322,11 @@ fun AlmasnaaStoreApp(
                                     onDiscountChange = viewModel::updateCartDiscount,
                                     onClearCart = viewModel::clearCart,
                                     onSubmitInvoice = viewModel::submitCartInvoice,
-                                    onDeleteInvoice = viewModel::deleteInvoice
+                                    onDeleteInvoice = viewModel::deleteInvoice,
+                                    onQuickCashierSell = { product -> viewModel.quickCashierSell(product) },
+                                    onOpenCashierLogin = { showCashierLoginDialog = true },
+                                    onLockCashier = viewModel::lockCashier,
+                                    onUnlockCashier = viewModel::loginCashier
                                 )
                             }
 
@@ -303,7 +368,8 @@ fun AlmasnaaStoreApp(
                                     },
                                     onDeletePaymentClick = { payment ->
                                         deletingPayment = payment
-                                    }
+                                    },
+                                    onOpenSuppliersClick = { showSuppliersScreen = true }
                                 )
                             }
 
@@ -323,6 +389,7 @@ fun AlmasnaaStoreApp(
                     }
                 }
             }
+        }
         }
     }
 
@@ -437,6 +504,120 @@ fun AlmasnaaStoreApp(
             onConfirm = {
                 viewModel.deleteDebtPayment(payment)
                 deletingPayment = null
+            }
+        )
+    }
+
+    if (showCashierLoginDialog) {
+        CashierLoginDialog(
+            currentCashier = uiState.activeCashier,
+            onDismiss = { showCashierLoginDialog = false },
+            onLogin = { user, pin ->
+                val ok = viewModel.loginCashier(user, pin)
+                if (ok) {
+                    showCashierLoginDialog = false
+                }
+                ok
+            }
+        )
+    }
+
+    if (showSupplierForm) {
+        SupplierFormDialog(
+            existingSupplier = editingSupplier,
+            onDismiss = {
+                showSupplierForm = false
+                editingSupplier = null
+            },
+            onSave = { name, phone, category, notes ->
+                viewModel.saveSupplier(
+                    existingSupplier = editingSupplier,
+                    name = name,
+                    phone = phone,
+                    category = category,
+                    notes = notes
+                )
+                showSupplierForm = false
+                editingSupplier = null
+            }
+        )
+    }
+
+    deletingSupplier?.let { supplier ->
+        ConfirmDeleteDialog(
+            title = "حذف المورد",
+            message = "سيتم حذف المورد \"${supplier.name}\" مع جميع فواتيره ومدفوعاته المرتبطة. هل تريد المتابعة؟",
+            onDismiss = { deletingSupplier = null },
+            onConfirm = {
+                viewModel.deleteSupplier(supplier)
+                deletingSupplier = null
+            }
+        )
+    }
+
+    if (showSupplierDebtForm) {
+        SupplierDebtFormDialog(
+            suppliers = uiState.suppliersWithDebts.map { it.supplier },
+            initialSupplier = preselectedSupplierForDebt,
+            existingDebt = editingSupplierDebt,
+            onDismiss = {
+                showSupplierDebtForm = false
+                preselectedSupplierForDebt = null
+                editingSupplierDebt = null
+            },
+            onSave = { supplier, description, totalAmount, dueDateMillis, notes ->
+                viewModel.saveSupplierDebt(
+                    existingDebt = editingSupplierDebt,
+                    supplier = supplier,
+                    description = description,
+                    totalAmount = totalAmount,
+                    dueDateMillis = dueDateMillis,
+                    notes = notes
+                )
+                showSupplierDebtForm = false
+                preselectedSupplierForDebt = null
+                editingSupplierDebt = null
+            }
+        )
+    }
+
+    payingSupplierDebt?.let { debt ->
+        RecordSupplierPaymentDialog(
+            debt = debt,
+            onDismiss = { payingSupplierDebt = null },
+            onConfirmPayment = { amountPaid, method, referenceNumber, notes ->
+                viewModel.recordSupplierPayment(
+                    debt = debt,
+                    amountPaid = amountPaid,
+                    method = method,
+                    referenceNumber = referenceNumber,
+                    notes = notes
+                )
+                payingSupplierDebt = null
+            }
+        )
+    }
+
+    deletingSupplierDebt?.let { debt ->
+        ConfirmDeleteDialog(
+            title = "حذف دين المورد",
+            message = "هل تريد حذف مستحق المورد \"${debt.supplierName}\" (${debt.description})؟",
+            onDismiss = { deletingSupplierDebt = null },
+            onConfirm = {
+                viewModel.deleteSupplierDebt(debt)
+                deletingSupplierDebt = null
+            }
+        )
+    }
+
+    deletingSupplierPayment?.let { payment ->
+        ConfirmDeleteDialog(
+            title = "حذف دفعة المورد",
+            message = "هل تريد حذف دفعة \"${payment.supplierName}\" وإعادة احتساب الرصيد المتبقي؟",
+            onDismiss = { deletingSupplierPayment = null },
+            onConfirm = {
+                viewModel.deleteSupplierPayment(payment)
+                deletingSupplierPayment = null
             }
         )
     }

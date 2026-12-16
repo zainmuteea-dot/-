@@ -12,6 +12,7 @@ object FormatUtils {
     private val wholeOrDecimalFormat = DecimalFormat("#,##0.##", symbols)
     private val percentFormat = DecimalFormat("0.0", symbols)
     private val dateFormat = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+    private val dateTimeFormat = SimpleDateFormat("yyyy/MM/dd • hh:mm a", Locale.US)
 
     fun formatCurrency(amount: Double): String {
         val formatted = wholeOrDecimalFormat.format(amount)
@@ -28,6 +29,10 @@ object FormatUtils {
 
     fun formatDate(millis: Long): String {
         return dateFormat.format(Date(millis))
+    }
+
+    fun formatDateTime(millis: Long): String {
+        return dateTimeFormat.format(Date(millis))
     }
 
     fun generateBarcode(): String {

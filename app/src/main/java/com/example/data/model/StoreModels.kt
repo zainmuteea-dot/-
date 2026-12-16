@@ -70,3 +70,19 @@ enum class DebtPaymentMethod(
         }
     }
 }
+
+enum class CashierUser(
+    val idKey: String,
+    val arabicName: String,
+    val pin: String
+) {
+    CASHIER_1("CASHIER_1", "كاشير 1", "123"),
+    CASHIER_2("CASHIER_2", "كاشير 2", "123"),
+    CASHIER_3("CASHIER_3", "كاشير 3", "123");
+
+    companion object {
+        fun verifyCredentials(user: CashierUser, enteredPin: String): Boolean {
+            return enteredPin.trim() == user.pin
+        }
+    }
+}

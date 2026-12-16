@@ -11,9 +11,17 @@ import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.StoreDatabase
+import com.example.data.local.SupplierDebtEntity
+import com.example.data.local.SupplierDebtWithPayments
+import com.example.data.local.SupplierEntity
+import com.example.data.local.SupplierPaymentEntity
+import com.example.data.local.SupplierWithDebts
 import com.example.data.model.AppTab
+import com.example.data.model.CashierUser
 import com.example.data.model.CategoryFilter
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.FinancialReportCalculator
+import com.example.data.model.FinancialReportSnapshot
 import com.example.data.model.InventoryViewMode
 import com.example.data.model.ProductCategory
 import com.example.data.repository.InvoiceCartRequestItem
@@ -58,8 +66,10 @@ data class StoreUiState(
     val unpaidDebtsCount: Int = 0,
     val overdueDebtsCount: Int = 0,
     val recentSales: List<SaleEntity> = emptyList(),
+    val allSales: List<SaleEntity> = emptyList(),
     val totalSalesCount: Int = 0,
     val totalRealizedProfit: Double = 0.0,
+    val financialReport: FinancialReportSnapshot = FinancialReportSnapshot(),
     val cartLines: List<CartLineUi> = emptyList(),
     val cartTotalUnits: Int = 0,
     val cartSubtotal: Double = 0.0,
@@ -72,7 +82,15 @@ data class StoreUiState(
     val searchQuery: String = "",
     val selectedFilter: CategoryFilter = CategoryFilter.ALL,
     val inventoryViewMode: InventoryViewMode = InventoryViewMode.CARDS,
-    val showPaidDebts: Boolean = false
+    val showPaidDebts: Boolean = false,
+    val suppliersWithDebts: List<SupplierWithDebts> = emptyList(),
+    val supplierDebtsWithPayments: List<SupplierDebtWithPayments> = emptyList(),
+    val supplierPayments: List<SupplierPaymentEntity> = emptyList(),
+    val totalSupplierDebtsRemaining: Double = 0.0,
+    val totalPaidToSuppliers: Double = 0.0,
+    val unsettledSupplierDebtsCount: Int = 0,
+    val activeCashier: CashierUser = CashierUser.CASHIER_1,
+    val isCashierLocked: Boolean = false
 )
 
 class StoreViewModel(application: Application) : AndroidViewModel(application) {
@@ -103,15 +121,21 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _activeCashier = MutableStateFlow(CashierUser.CASHIER_1)
+    private val _isCashierLocked = MutableStateFlow(false)
+
     private data class FilterInputs(
         val searchQuery: String,
         val selectedFilter: CategoryFilter,
         val viewMode: InventoryViewMode,
-        val showPaidDebts: Boolean
+        val showPaidDebts: Boolean,
+        val activeCashier: CashierUser,
+        val isCashierLocked: Boolean
     )
 
     private data class SalesSummary(
         val recentSales: List<SaleEntity>,
+        val allSales: List<SaleEntity>,
         val totalSalesCount: Int,
         val totalRealizedProfit: Double
     )
@@ -130,21 +154,39 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         val totalCollected: Double
     )
 
+    private data class SupplierSummary(
+        val suppliersWithDebts: List<SupplierWithDebts>,
+        val supplierDebtsWithPayments: List<SupplierDebtWithPayments>,
+        val supplierPayments: List<SupplierPaymentEntity>,
+        val totalPaidToSuppliers: Double
+    )
+
+    private data class AccountsSummary(
+        val debtSummary: DebtSummary,
+        val supplierSummary: SupplierSummary
+    )
+
+    private val cashierStateFlow = combine(_activeCashier, _isCashierLocked) { user, locked ->
+        user to locked
+    }
+
     private val filterInputsFlow = combine(
         _searchQuery,
         _selectedFilter,
         _inventoryViewMode,
-        _showPaidDebts
-    ) { query, filter, viewMode, showPaid ->
-        FilterInputs(query, filter, viewMode, showPaid)
+        _showPaidDebts,
+        cashierStateFlow
+    ) { query, filter, viewMode, showPaid, cashier ->
+        FilterInputs(query, filter, viewMode, showPaid, cashier.first, cashier.second)
     }
 
     private val salesSummaryFlow = combine(
         repository.recentSales,
+        repository.allSales,
         repository.totalSalesCount,
         repository.totalRealizedProfit
-    ) { recentSales, totalCount, totalProfit ->
-        SalesSummary(recentSales, totalCount, totalProfit)
+    ) { recentSales, allSales, totalCount, totalProfit ->
+        SalesSummary(recentSales, allSales, totalCount, totalProfit)
     }
 
     private val invoiceAndCartFlow = combine(
@@ -165,13 +207,31 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         DebtSummary(debtsWithPayments, payments, totalCollected)
     }
 
+    private val supplierSummaryFlow = combine(
+        repository.suppliersWithDebts,
+        repository.supplierDebtsWithPayments,
+        repository.supplierPayments,
+        repository.totalPaidToSuppliers
+    ) { suppliers, debts, payments, totalPaid ->
+        SupplierSummary(suppliers, debts, payments, totalPaid)
+    }
+
+    private val accountsSummaryFlow = combine(
+        debtSummaryFlow,
+        supplierSummaryFlow
+    ) { debtSummary, supplierSummary ->
+        AccountsSummary(debtSummary, supplierSummary)
+    }
+
     val uiState: StateFlow<StoreUiState> = combine(
         repository.products,
-        debtSummaryFlow,
+        accountsSummaryFlow,
         salesSummaryFlow,
         invoiceAndCartFlow,
         filterInputsFlow
-    ) { products, debtSummary, salesSummary, invoiceSummary, filters ->
+    ) { products, accountsSummary, salesSummary, invoiceSummary, filters ->
+        val debtSummary = accountsSummary.debtSummary
+        val supplierSummary = accountsSummary.supplierSummary
         val query = filters.searchQuery.trim()
         val filtered = products.filter { product ->
             val matchesFilter = filters.selectedFilter.matches(product.category, product.stockQuantity)
@@ -216,6 +276,13 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         val cartTotalAmount = (cartSubtotal - effectiveDiscount).coerceAtLeast(0.0)
         val cartExpectedProfit = cartLines.sumOf { it.lineProfit } - effectiveDiscount
 
+        val financialReport = FinancialReportCalculator.calculate(
+            sales = salesSummary.allSales,
+            products = products,
+            invoices = invoiceSummary.invoices,
+            debtPayments = debtSummary.debtPayments
+        )
+
         StoreUiState(
             allProducts = products,
             filteredProducts = filtered,
@@ -235,8 +302,10 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
             unpaidDebtsCount = unpaidDebts.size,
             overdueDebtsCount = unpaidDebts.count { it.dueDateMillis < startOfToday },
             recentSales = salesSummary.recentSales,
+            allSales = salesSummary.allSales,
             totalSalesCount = salesSummary.totalSalesCount,
             totalRealizedProfit = salesSummary.totalRealizedProfit,
+            financialReport = financialReport,
             cartLines = cartLines,
             cartTotalUnits = cartLines.sumOf { it.quantity },
             cartSubtotal = cartSubtotal,
@@ -249,7 +318,17 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
             searchQuery = filters.searchQuery,
             selectedFilter = filters.selectedFilter,
             inventoryViewMode = filters.viewMode,
-            showPaidDebts = filters.showPaidDebts
+            showPaidDebts = filters.showPaidDebts,
+            suppliersWithDebts = supplierSummary.suppliersWithDebts,
+            supplierDebtsWithPayments = supplierSummary.supplierDebtsWithPayments,
+            supplierPayments = supplierSummary.supplierPayments,
+            totalSupplierDebtsRemaining = supplierSummary.supplierDebtsWithPayments
+                .filter { !it.debt.isSettled }
+                .sumOf { it.debt.remainingAmount },
+            totalPaidToSuppliers = supplierSummary.totalPaidToSuppliers,
+            unsettledSupplierDebtsCount = supplierSummary.supplierDebtsWithPayments.count { !it.debt.isSettled },
+            activeCashier = filters.activeCashier,
+            isCashierLocked = filters.isCashierLocked
         )
     }.stateIn(
         scope = viewModelScope,
@@ -333,12 +412,53 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
                 productId = product.id,
                 quantitySold = quantitySold,
                 debtCustomerName = debtCustomerName,
-                debtDueDateMillis = debtDueDateMillis
+                debtDueDateMillis = debtDueDateMillis,
+                cashierName = _activeCashier.value.arabicName
             )
             result.onSuccess { sale ->
                 _lastSaleResult.value = sale
             }.onFailure { error ->
                 _statusMessage.value = error.message ?: "حدث خطأ أثناء إتمام البيع"
+            }
+        }
+    }
+
+    fun loginCashier(user: CashierUser, pin: String): Boolean {
+        if (!CashierUser.verifyCredentials(user, pin)) {
+            return false
+        }
+        _activeCashier.value = user
+        _isCashierLocked.value = false
+        _statusMessage.value = "تم تسجيل دخول ${user.arabicName} إلى الكاشير"
+        return true
+    }
+
+    fun lockCashier() {
+        _isCashierLocked.value = true
+        _statusMessage.value = "تم قفل جلسة الكاشير"
+    }
+
+    fun quickCashierSell(product: ProductEntity, quantity: Int = 1) {
+        if (_isCashierLocked.value) {
+            _statusMessage.value = "يرجى تسجيل دخول الكاشير أولاً بالرمز 123"
+            return
+        }
+        val cashierName = _activeCashier.value.arabicName
+        viewModelScope.launch {
+            val result = repository.recordInvoice(
+                items = listOf(InvoiceCartRequestItem(productId = product.id, quantity = quantity)),
+                discount = 0.0,
+                customerName = "",
+                recordAsDebt = false,
+                debtDueDateMillis = null,
+                notes = "بيع سريع عبر $cashierName",
+                cashierName = cashierName
+            )
+            result.onSuccess { invoiceResult ->
+                _lastInvoiceResult.value = invoiceResult
+                _statusMessage.value = "تم بيع \"${product.name}\" عبر $cashierName (${FormatUtils.formatCurrency(invoiceResult.totalAmount)})"
+            }.onFailure { error ->
+                _statusMessage.value = error.message ?: "تعذر إتمام البيع عبر الكاشير"
             }
         }
     }
@@ -425,6 +545,111 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveSupplier(
+        existingSupplier: SupplierEntity?,
+        name: String,
+        phone: String,
+        category: String,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val entity = SupplierEntity(
+                id = existingSupplier?.id ?: 0L,
+                name = name,
+                phone = phone,
+                category = category,
+                notes = notes,
+                createdAt = existingSupplier?.createdAt ?: System.currentTimeMillis()
+            )
+            repository.saveSupplier(entity)
+            _statusMessage.value = if (existingSupplier == null) {
+                "تمت إضافة المورد $name بنجاح"
+            } else {
+                "تم تحديث بيانات المورد"
+            }
+        }
+    }
+
+    fun deleteSupplier(supplier: SupplierEntity) {
+        viewModelScope.launch {
+            repository.deleteSupplier(supplier.id)
+            _statusMessage.value = "تم حذف المورد: ${supplier.name}"
+        }
+    }
+
+    fun saveSupplierDebt(
+        existingDebt: SupplierDebtEntity?,
+        supplier: SupplierEntity,
+        description: String,
+        totalAmount: Double,
+        dueDateMillis: Long,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val entity = SupplierDebtEntity(
+                id = existingDebt?.id ?: 0L,
+                supplierId = supplier.id,
+                supplierName = supplier.name,
+                description = description,
+                totalAmount = totalAmount,
+                paidAmount = existingDebt?.paidAmount ?: 0.0,
+                dueDateMillis = dueDateMillis,
+                isSettled = existingDebt?.isSettled ?: false,
+                lastPaymentMethod = existingDebt?.lastPaymentMethod.orEmpty(),
+                lastPaidAt = existingDebt?.lastPaidAt,
+                notes = notes,
+                createdAt = existingDebt?.createdAt ?: System.currentTimeMillis()
+            )
+            repository.saveSupplierDebt(entity)
+            _statusMessage.value = if (existingDebt == null) {
+                "تم تسجيل فاتورة/دين للمورد ${supplier.name}"
+            } else {
+                "تم تحديث حساب المورد"
+            }
+        }
+    }
+
+    fun deleteSupplierDebt(debt: SupplierDebtEntity) {
+        viewModelScope.launch {
+            repository.deleteSupplierDebt(debt.id)
+            _statusMessage.value = "تم حذف فاتورة المورد"
+        }
+    }
+
+    fun recordSupplierPayment(
+        debt: SupplierDebtEntity,
+        amountPaid: Double,
+        method: DebtPaymentMethod,
+        referenceNumber: String,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val result = repository.recordSupplierPayment(
+                supplierDebtId = debt.id,
+                amountPaid = amountPaid,
+                method = method,
+                referenceNumber = referenceNumber,
+                notes = notes
+            )
+            result.onSuccess { paymentResult ->
+                _statusMessage.value = if (paymentResult.isFullySettled) {
+                    "${paymentResult.method.paidLabel} • تم سداد مستحق ${paymentResult.supplierName} بالكامل"
+                } else {
+                    "${paymentResult.method.paidLabel} للمورد (${FormatUtils.formatCurrency(paymentResult.amountPaid)}) • المتبقي ${FormatUtils.formatCurrency(paymentResult.remainingAfterPayment)}"
+                }
+            }.onFailure { error ->
+                _statusMessage.value = error.message ?: "تعذر تسجيل دفعة المورد"
+            }
+        }
+    }
+
+    fun deleteSupplierPayment(payment: SupplierPaymentEntity) {
+        viewModelScope.launch {
+            repository.deleteSupplierPayment(payment.id)
+            _statusMessage.value = "تم حذف الدفعة وإعادة احتساب رصيد المورد"
+        }
+    }
+
     fun addToCart(product: ProductEntity) {
         if (product.stockQuantity <= 0) {
             _statusMessage.value = "الصنف \"${product.name}\" نفد من المخزون"
@@ -490,7 +715,8 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
                 customerName = customerName,
                 recordAsDebt = recordAsDebt,
                 debtDueDateMillis = dueDateMillis,
-                notes = notes
+                notes = notes,
+                cashierName = _activeCashier.value.arabicName
             )
             result.onSuccess { invoiceResult ->
                 _cartQuantities.value = emptyMap()

@@ -10,6 +10,11 @@ import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.StoreDatabase
+import com.example.data.local.SupplierDebtEntity
+import com.example.data.local.SupplierDebtWithPayments
+import com.example.data.local.SupplierEntity
+import com.example.data.local.SupplierPaymentEntity
+import com.example.data.local.SupplierWithDebts
 import com.example.data.model.DebtPaymentMethod
 import kotlinx.coroutines.flow.Flow
 import java.text.SimpleDateFormat
@@ -47,6 +52,14 @@ data class DebtPaymentResult(
     val isFullyPaid: Boolean
 )
 
+data class SupplierPaymentResult(
+    val supplierName: String,
+    val amountPaid: Double,
+    val remainingAfterPayment: Double,
+    val method: DebtPaymentMethod,
+    val isFullySettled: Boolean
+)
+
 class StoreRepository(
     private val database: StoreDatabase,
     private val imageStorage: ProductImageStorage
@@ -56,6 +69,9 @@ class StoreRepository(
     private val debtPaymentDao = database.debtPaymentDao()
     private val saleDao = database.saleDao()
     private val invoiceDao = database.invoiceDao()
+    private val supplierDao = database.supplierDao()
+    private val supplierDebtDao = database.supplierDebtDao()
+    private val supplierPaymentDao = database.supplierPaymentDao()
 
     val products: Flow<List<ProductEntity>> = productDao.getAllProducts()
     val debts: Flow<List<DebtEntity>> = debtDao.getAllDebts()
@@ -63,11 +79,16 @@ class StoreRepository(
     val debtPayments: Flow<List<DebtPaymentEntity>> = debtPaymentDao.getAllPayments()
     val totalCollectedDebtPayments: Flow<Double> = debtPaymentDao.getTotalCollectedPayments()
     val recentSales: Flow<List<SaleEntity>> = saleDao.getRecentSales()
+    val allSales: Flow<List<SaleEntity>> = saleDao.getAllSales()
     val totalRealizedProfit: Flow<Double> = saleDao.getTotalRealizedProfit()
     val totalSalesCount: Flow<Int> = saleDao.getTotalSalesCount()
     val invoicesWithItems: Flow<List<InvoiceWithItems>> = invoiceDao.getAllInvoicesWithItems()
     val invoicesCount: Flow<Int> = invoiceDao.getInvoicesCount()
     val totalInvoicesRevenue: Flow<Double> = invoiceDao.getTotalInvoicesRevenue()
+    val suppliersWithDebts: Flow<List<SupplierWithDebts>> = supplierDao.getSuppliersWithDebts()
+    val supplierDebtsWithPayments: Flow<List<SupplierDebtWithPayments>> = supplierDebtDao.getAllSupplierDebtsWithPayments()
+    val supplierPayments: Flow<List<SupplierPaymentEntity>> = supplierPaymentDao.getAllSupplierPayments()
+    val totalPaidToSuppliers: Flow<Double> = supplierPaymentDao.getTotalPaidToSuppliers()
 
     suspend fun saveProduct(product: ProductEntity, previousImagePath: String? = null) {
         val normalized = product.copy(
@@ -94,7 +115,8 @@ class StoreRepository(
         productId: Long,
         quantitySold: Int,
         debtCustomerName: String? = null,
-        debtDueDateMillis: Long? = null
+        debtDueDateMillis: Long? = null,
+        cashierName: String = "كاشير 1"
     ): Result<SaleResult> {
         if (quantitySold <= 0) {
             return Result.failure(IllegalArgumentException("الكمية المباعة يجب أن تكون 1 على الأقل"))
@@ -126,6 +148,7 @@ class StoreRepository(
                         unitRetailPrice = current.retailPrice,
                         totalAmount = totalAmount,
                         totalProfit = saleProfit,
+                        cashierName = cashierName,
                         soldAt = now
                     )
                 )
@@ -166,7 +189,8 @@ class StoreRepository(
         customerName: String = "",
         recordAsDebt: Boolean = false,
         debtDueDateMillis: Long? = null,
-        notes: String = ""
+        notes: String = "",
+        cashierName: String = "كاشير 1"
     ): Result<InvoiceResult> {
         if (items.isEmpty()) {
             return Result.failure(IllegalArgumentException("السلة فارغة، أضف صنفاً واحداً على الأقل"))
@@ -239,6 +263,7 @@ class StoreRepository(
                         totalAmount = netTotal,
                         totalProfit = netProfit,
                         itemCount = totalUnits,
+                        cashierName = cashierName,
                         notes = notes.trim(),
                         createdAt = now
                     )
@@ -260,6 +285,7 @@ class StoreRepository(
                             unitRetailPrice = line.unitRetailPrice,
                             totalAmount = (line.lineTotal - lineDiscount).coerceAtLeast(0.0),
                             totalProfit = line.lineProfit - lineDiscount,
+                            cashierName = cashierName,
                             soldAt = now
                         )
                     )
@@ -447,6 +473,133 @@ class StoreRepository(
 
     suspend fun deleteDebt(debtId: Long) {
         debtDao.deleteDebtById(debtId)
+    }
+
+    suspend fun saveSupplier(supplier: SupplierEntity): Long {
+        val cleaned = supplier.copy(
+            name = supplier.name.trim(),
+            phone = supplier.phone.trim(),
+            category = supplier.category.trim(),
+            notes = supplier.notes.trim()
+        )
+        return database.withTransaction {
+            if (cleaned.id == 0L) {
+                supplierDao.insertSupplier(cleaned)
+            } else {
+                supplierDao.updateSupplier(cleaned)
+                supplierDebtDao.updateSupplierNameForDebts(cleaned.id, cleaned.name)
+                supplierPaymentDao.updateSupplierNameForPayments(cleaned.id, cleaned.name)
+                cleaned.id
+            }
+        }
+    }
+
+    suspend fun deleteSupplier(supplierId: Long) {
+        supplierDao.deleteSupplierById(supplierId)
+    }
+
+    suspend fun saveSupplierDebt(debt: SupplierDebtEntity): Long {
+        val cleaned = debt.copy(
+            supplierName = debt.supplierName.trim(),
+            description = debt.description.trim(),
+            notes = debt.notes.trim(),
+            isSettled = debt.isSettled || (debt.paidAmount >= debt.totalAmount - 0.01 && debt.totalAmount > 0.0)
+        )
+        return if (cleaned.id == 0L) {
+            supplierDebtDao.insertSupplierDebt(cleaned)
+        } else {
+            supplierDebtDao.updateSupplierDebt(cleaned)
+            cleaned.id
+        }
+    }
+
+    suspend fun deleteSupplierDebt(debtId: Long) {
+        supplierDebtDao.deleteSupplierDebtById(debtId)
+    }
+
+    suspend fun recordSupplierPayment(
+        supplierDebtId: Long,
+        amountPaid: Double,
+        method: DebtPaymentMethod,
+        referenceNumber: String = "",
+        notes: String = ""
+    ): Result<SupplierPaymentResult> {
+        if (amountPaid <= 0.0) {
+            return Result.failure(IllegalArgumentException("مبلغ الدفعة يجب أن يكون أكبر من 0"))
+        }
+
+        return try {
+            val result = database.withTransaction {
+                val current = supplierDebtDao.getSupplierDebtById(supplierDebtId)
+                    ?: throw IllegalStateException("حساب الدين للمورد غير موجود")
+                val remaining = current.remainingAmount
+                if (remaining <= 0.0 || current.isSettled) {
+                    throw IllegalStateException("هذا المستحق مسدد للمورد بالكامل بالفعل")
+                }
+                if (amountPaid > remaining + 0.01) {
+                    throw IllegalArgumentException("مبلغ الدفعة يتجاوز المستحق (${remaining})")
+                }
+
+                val now = System.currentTimeMillis()
+                val effectivePayment = amountPaid.coerceAtMost(remaining)
+
+                supplierPaymentDao.insertSupplierPayment(
+                    SupplierPaymentEntity(
+                        supplierId = current.supplierId,
+                        supplierDebtId = current.id,
+                        supplierName = current.supplierName,
+                        amountPaid = effectivePayment,
+                        paymentMethod = method.storageKey,
+                        referenceNumber = referenceNumber.trim(),
+                        notes = notes.trim(),
+                        paidAt = now
+                    )
+                )
+
+                val newPaid = (current.paidAmount + effectivePayment).coerceAtMost(current.totalAmount)
+                val settled = newPaid >= current.totalAmount - 0.01
+                val finalPaid = if (settled) current.totalAmount else newPaid
+
+                supplierDebtDao.updateSupplierDebt(
+                    current.copy(
+                        paidAmount = finalPaid,
+                        isSettled = settled,
+                        lastPaymentMethod = method.storageKey,
+                        lastPaidAt = now
+                    )
+                )
+
+                SupplierPaymentResult(
+                    supplierName = current.supplierName,
+                    amountPaid = effectivePayment,
+                    remainingAfterPayment = (current.totalAmount - finalPaid).coerceAtLeast(0.0),
+                    method = method,
+                    isFullySettled = settled
+                )
+            }
+            Result.success(result)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSupplierPayment(paymentId: Long) {
+        database.withTransaction {
+            val payment = supplierPaymentDao.getPaymentById(paymentId) ?: return@withTransaction
+            supplierPaymentDao.deleteSupplierPaymentById(paymentId)
+            val debt = supplierDebtDao.getSupplierDebtById(payment.supplierDebtId) ?: return@withTransaction
+            val remainingPayments = supplierPaymentDao.getPaymentsForSupplierDebt(debt.id)
+            val newPaid = remainingPayments.sumOf { it.amountPaid }.coerceAtMost(debt.totalAmount)
+            val latest = remainingPayments.firstOrNull()
+            supplierDebtDao.updateSupplierDebt(
+                debt.copy(
+                    paidAmount = newPaid,
+                    isSettled = newPaid >= debt.totalAmount - 0.01 && debt.totalAmount > 0.0,
+                    lastPaymentMethod = latest?.paymentMethod.orEmpty(),
+                    lastPaidAt = latest?.paidAt
+                )
+            )
+        }
     }
 
     private fun generateInvoiceNumber(timestampMillis: Long): String {

@@ -83,6 +83,9 @@ interface DebtPaymentDao {
 
 @Dao
 interface SaleDao {
+    @Query("SELECT * FROM sales ORDER BY soldAt DESC, id DESC")
+    fun getAllSales(): Flow<List<SaleEntity>>
+
     @Query("SELECT * FROM sales ORDER BY soldAt DESC, id DESC LIMIT 100")
     fun getRecentSales(): Flow<List<SaleEntity>>
 
@@ -119,4 +122,72 @@ interface InvoiceDao {
 
     @Query("DELETE FROM invoices WHERE id = :id")
     suspend fun deleteInvoiceById(id: Long)
+}
+
+@Dao
+interface SupplierDao {
+    @Query("SELECT * FROM suppliers ORDER BY name ASC, id DESC")
+    fun getAllSuppliers(): Flow<List<SupplierEntity>>
+
+    @Transaction
+    @Query("SELECT * FROM suppliers ORDER BY name ASC, id DESC")
+    fun getSuppliersWithDebts(): Flow<List<SupplierWithDebts>>
+
+    @Query("SELECT * FROM suppliers WHERE id = :id LIMIT 1")
+    suspend fun getSupplierById(id: Long): SupplierEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplier(supplier: SupplierEntity): Long
+
+    @Update
+    suspend fun updateSupplier(supplier: SupplierEntity)
+
+    @Query("DELETE FROM suppliers WHERE id = :id")
+    suspend fun deleteSupplierById(id: Long)
+}
+
+@Dao
+interface SupplierDebtDao {
+    @Transaction
+    @Query("SELECT * FROM supplier_debts ORDER BY isSettled ASC, dueDateMillis ASC, id DESC")
+    fun getAllSupplierDebtsWithPayments(): Flow<List<SupplierDebtWithPayments>>
+
+    @Query("SELECT * FROM supplier_debts WHERE id = :id LIMIT 1")
+    suspend fun getSupplierDebtById(id: Long): SupplierDebtEntity?
+
+    @Query("UPDATE supplier_debts SET supplierName = :supplierName WHERE supplierId = :supplierId")
+    suspend fun updateSupplierNameForDebts(supplierId: Long, supplierName: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplierDebt(debt: SupplierDebtEntity): Long
+
+    @Update
+    suspend fun updateSupplierDebt(debt: SupplierDebtEntity)
+
+    @Query("DELETE FROM supplier_debts WHERE id = :id")
+    suspend fun deleteSupplierDebtById(id: Long)
+}
+
+@Dao
+interface SupplierPaymentDao {
+    @Query("SELECT * FROM supplier_payments ORDER BY paidAt DESC, id DESC")
+    fun getAllSupplierPayments(): Flow<List<SupplierPaymentEntity>>
+
+    @Query("SELECT * FROM supplier_payments WHERE supplierDebtId = :debtId ORDER BY paidAt DESC, id DESC")
+    suspend fun getPaymentsForSupplierDebt(debtId: Long): List<SupplierPaymentEntity>
+
+    @Query("SELECT * FROM supplier_payments WHERE id = :id LIMIT 1")
+    suspend fun getPaymentById(id: Long): SupplierPaymentEntity?
+
+    @Query("SELECT COALESCE(SUM(amountPaid), 0.0) FROM supplier_payments")
+    fun getTotalPaidToSuppliers(): Flow<Double>
+
+    @Query("UPDATE supplier_payments SET supplierName = :supplierName WHERE supplierId = :supplierId")
+    suspend fun updateSupplierNameForPayments(supplierId: Long, supplierName: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSupplierPayment(payment: SupplierPaymentEntity): Long
+
+    @Query("DELETE FROM supplier_payments WHERE id = :id")
+    suspend fun deleteSupplierPaymentById(id: Long)
 }

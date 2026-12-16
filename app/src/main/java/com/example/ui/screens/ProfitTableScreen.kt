@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,9 +18,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
@@ -39,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -47,6 +53,12 @@ import com.example.data.model.ProductCategory
 import com.example.ui.StoreUiState
 import com.example.ui.components.ProductsProfitTable
 import com.example.ui.util.FormatUtils
+
+private enum class ProfitTabMode(val label: String) {
+    REPORTS("التقرير والأرباح"),
+    STATEMENT("كشف الحساب"),
+    TABLE("جدول الأصناف")
+}
 
 private enum class TableSectionFilter(val label: String) {
     ALL("الكل"),
@@ -63,7 +75,41 @@ fun ProfitTableScreen(
     onEditProductClick: (ProductEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var tabMode by remember { mutableStateOf(ProfitTabMode.REPORTS) }
     var selectedSection by remember { mutableStateOf(TableSectionFilter.ALL) }
+
+    BackHandler(enabled = tabMode != ProfitTabMode.REPORTS) {
+        tabMode = ProfitTabMode.REPORTS
+    }
+
+    if (tabMode == ProfitTabMode.REPORTS) {
+        FinancialReportsScreen(
+            uiState = uiState,
+            modifier = modifier,
+            onOpenAccountStatement = { tabMode = ProfitTabMode.STATEMENT },
+            topHeaderContent = {
+                ProfitModeSwitcher(
+                    currentMode = tabMode,
+                    onModeSelected = { tabMode = it }
+                )
+            }
+        )
+        return
+    }
+
+    if (tabMode == ProfitTabMode.STATEMENT) {
+        AccountStatementScreen(
+            uiState = uiState,
+            modifier = modifier,
+            topHeaderContent = {
+                ProfitModeSwitcher(
+                    currentMode = tabMode,
+                    onModeSelected = { tabMode = it }
+                )
+            }
+        )
+        return
+    }
 
     val tableProducts = remember(uiState.allProducts, selectedSection) {
         when (selectedSection) {
@@ -85,6 +131,13 @@ fun ProfitTableScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                ProfitModeSwitcher(
+                    currentMode = tabMode,
+                    onModeSelected = { tabMode = it }
+                )
+            }
+
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -300,6 +353,58 @@ private fun SectionSummaryCard(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfitModeSwitcher(
+    currentMode: ProfitTabMode,
+    onModeSelected: (ProfitTabMode) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ProfitTabMode.entries.forEach { mode ->
+            val selected = currentMode == mode
+            FilterChip(
+                selected = selected,
+                onClick = { onModeSelected(mode) },
+                leadingIcon = {
+                    Icon(
+                        imageVector = when (mode) {
+                            ProfitTabMode.REPORTS -> Icons.Filled.Assessment
+                            ProfitTabMode.STATEMENT -> Icons.Filled.AccountBalance
+                            ProfitTabMode.TABLE -> Icons.Filled.TableChart
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                    enabled = true,
+                    selected = selected,
+                    borderColor = MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("profit_mode_${mode.name.lowercase()}")
             )
         }
     }

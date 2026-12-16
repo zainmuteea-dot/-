@@ -87,10 +87,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
+import com.example.data.model.CashierUser
 import com.example.data.model.ProductCategory
 import com.example.data.repository.InvoiceResult
 import com.example.ui.CartLineUi
 import com.example.ui.StoreUiState
+import com.example.ui.components.CashierLockCard
+import com.example.ui.components.CashierOperatorStrip
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.components.ShimmeringSheenOverlay
@@ -140,6 +143,10 @@ fun SalesScreen(
         notes: String
     ) -> Unit,
     onDeleteInvoice: (Long) -> Unit,
+    onQuickCashierSell: (ProductEntity) -> Unit = {},
+    onOpenCashierLogin: () -> Unit = {},
+    onLockCashier: () -> Unit = {},
+    onUnlockCashier: (CashierUser, String) -> Boolean = { _, _ -> true },
     modifier: Modifier = Modifier
 ) {
     var mode by rememberSaveable { mutableStateOf(SalesTabMode.NEW_INVOICE) }
@@ -265,83 +272,106 @@ fun SalesScreen(
                         )
                     }
                     item {
-                        SalesModeSelector(
-                            selectedMode = mode,
-                            invoicesCount = uiState.invoicesCount,
-                            onModeSelected = { mode = it }
+                        val activeCashierTotal = uiState.invoices
+                            .filter { it.invoice.cashierName == uiState.activeCashier.arabicName }
+                            .sumOf { it.invoice.totalAmount }
+                        CashierOperatorStrip(
+                            activeCashier = uiState.activeCashier,
+                            cashierInvoicesTotal = activeCashierTotal,
+                            onSwitchCashierClick = onOpenCashierLogin,
+                            onLockCashierClick = onLockCashier
                         )
                     }
-                    item {
-                        PosSearchAndFilterBar(
-                            searchQuery = searchQuery,
-                            onSearchChange = { searchQuery = it },
-                            selectedFilter = categoryFilter,
-                            onFilterChange = { categoryFilter = it }
-                        )
-                    }
-                    if (catalogProducts.isEmpty()) {
+                    if (uiState.isCashierLocked) {
                         item {
-                            EmptyPosCatalogCard(hasAnyProducts = uiState.allProducts.isNotEmpty())
+                            CashierLockCard(
+                                currentCashier = uiState.activeCashier,
+                                onUnlock = onUnlockCashier
+                            )
                         }
                     } else {
-                        items(catalogProducts, key = { it.id }) { product ->
-                            PosProductCard(
-                                product = product,
-                                quantityInCart = cartQtyByProductId[product.id] ?: 0,
-                                onAddClick = { onAddToCart(product) },
-                                onDecrementClick = { onDecrementCartItem(product.id) },
-                                modifier = Modifier.animateItem()
+                        item {
+                            SalesModeSelector(
+                                selectedMode = mode,
+                                invoicesCount = uiState.invoicesCount,
+                                onModeSelected = { mode = it }
                             )
+                        }
+                        item {
+                            PosSearchAndFilterBar(
+                                searchQuery = searchQuery,
+                                onSearchChange = { searchQuery = it },
+                                selectedFilter = categoryFilter,
+                                onFilterChange = { categoryFilter = it }
+                            )
+                        }
+                        if (catalogProducts.isEmpty()) {
+                            item {
+                                EmptyPosCatalogCard(hasAnyProducts = uiState.allProducts.isNotEmpty())
+                            }
+                        } else {
+                            items(catalogProducts, key = { it.id }) { product ->
+                                PosProductCard(
+                                    product = product,
+                                    quantityInCart = cartQtyByProductId[product.id] ?: 0,
+                                    onAddClick = { onAddToCart(product) },
+                                    onDecrementClick = { onDecrementCartItem(product.id) },
+                                    onQuickCashierSell = { onQuickCashierSell(product) },
+                                    modifier = Modifier.animateItem()
+                                )
+                            }
                         }
                     }
                 }
 
                 // Persistent Cart & Invoice Side Panel on Tablets
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                ) {
-                    CartCheckoutContent(
-                        uiState = uiState,
-                        discountText = discountText,
-                        onDiscountTextChange = { text ->
-                            val clean = text.filter { ch -> ch.isDigit() || ch == '.' }
-                            discountText = clean
-                            onDiscountChange(clean.toDoubleOrNull() ?: 0.0)
-                        },
-                        customerName = customerName,
-                        onCustomerNameChange = {
-                            customerName = it
-                            checkoutError = null
-                        },
-                        recordAsDebt = recordAsDebt,
-                        onRecordAsDebtChange = {
-                            recordAsDebt = it
-                            checkoutError = null
-                        },
-                        dueDateMillis = dueDateMillis,
-                        onPickDueDate = { showDatePicker = true },
-                        notes = invoiceNotes,
-                        onNotesChange = { invoiceNotes = it },
-                        errorText = checkoutError,
-                        onIncrementItem = onAddToCart,
-                        onDecrementItem = onDecrementCartItem,
-                        onRemoveItem = onRemoveFromCart,
-                        onClearCart = {
-                            onClearCart()
-                            resetCheckoutInputs()
-                        },
-                        onSubmit = handleSubmitInvoice,
+                if (!uiState.isCashierLocked) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        shadowElevation = 4.dp,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp)
-                    )
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        CartCheckoutContent(
+                            uiState = uiState,
+                            discountText = discountText,
+                            onDiscountTextChange = { text ->
+                                val clean = text.filter { ch -> ch.isDigit() || ch == '.' }
+                                discountText = clean
+                                onDiscountChange(clean.toDoubleOrNull() ?: 0.0)
+                            },
+                            customerName = customerName,
+                            onCustomerNameChange = {
+                                customerName = it
+                                checkoutError = null
+                            },
+                            recordAsDebt = recordAsDebt,
+                            onRecordAsDebtChange = {
+                                recordAsDebt = it
+                                checkoutError = null
+                            },
+                            dueDateMillis = dueDateMillis,
+                            onPickDueDate = { showDatePicker = true },
+                            notes = invoiceNotes,
+                            onNotesChange = { invoiceNotes = it },
+                            errorText = checkoutError,
+                            onIncrementItem = onAddToCart,
+                            onDecrementItem = onDecrementCartItem,
+                            onRemoveItem = onRemoveFromCart,
+                            onClearCart = {
+                                onClearCart()
+                                resetCheckoutInputs()
+                            },
+                            onSubmit = handleSubmitInvoice,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp)
+                        )
+                    }
                 }
             }
         } else {
@@ -376,52 +406,74 @@ fun SalesScreen(
                         }
 
                         item {
-                            SalesModeSelector(
-                                selectedMode = mode,
-                                invoicesCount = uiState.invoicesCount,
-                                onModeSelected = { mode = it }
+                            val activeCashierTotal = uiState.invoices
+                                .filter { it.invoice.cashierName == uiState.activeCashier.arabicName }
+                                .sumOf { it.invoice.totalAmount }
+                            CashierOperatorStrip(
+                                activeCashier = uiState.activeCashier,
+                                cashierInvoicesTotal = activeCashierTotal,
+                                onSwitchCashierClick = onOpenCashierLogin,
+                                onLockCashierClick = onLockCashier
                             )
                         }
 
-                        if (mode == SalesTabMode.NEW_INVOICE) {
+                        if (uiState.isCashierLocked) {
                             item {
-                                PosSearchAndFilterBar(
-                                    searchQuery = searchQuery,
-                                    onSearchChange = { searchQuery = it },
-                                    selectedFilter = categoryFilter,
-                                    onFilterChange = { categoryFilter = it }
+                                CashierLockCard(
+                                    currentCashier = uiState.activeCashier,
+                                    onUnlock = onUnlockCashier
+                                )
+                            }
+                        } else {
+                            item {
+                                SalesModeSelector(
+                                    selectedMode = mode,
+                                    invoicesCount = uiState.invoicesCount,
+                                    onModeSelected = { mode = it }
                                 )
                             }
 
-                            if (catalogProducts.isEmpty()) {
+                            if (mode == SalesTabMode.NEW_INVOICE) {
                                 item {
-                                    EmptyPosCatalogCard(hasAnyProducts = uiState.allProducts.isNotEmpty())
+                                    PosSearchAndFilterBar(
+                                        searchQuery = searchQuery,
+                                        onSearchChange = { searchQuery = it },
+                                        selectedFilter = categoryFilter,
+                                        onFilterChange = { categoryFilter = it }
+                                    )
+                                }
+
+                                if (catalogProducts.isEmpty()) {
+                                    item {
+                                        EmptyPosCatalogCard(hasAnyProducts = uiState.allProducts.isNotEmpty())
+                                    }
+                                } else {
+                                    items(catalogProducts, key = { it.id }) { product ->
+                                        PosProductCard(
+                                            product = product,
+                                            quantityInCart = cartQtyByProductId[product.id] ?: 0,
+                                            onAddClick = { onAddToCart(product) },
+                                            onDecrementClick = { onDecrementCartItem(product.id) },
+                                            onQuickCashierSell = { onQuickCashierSell(product) },
+                                            modifier = Modifier.animateItem()
+                                        )
+                                    }
                                 }
                             } else {
-                                items(catalogProducts, key = { it.id }) { product ->
-                                    PosProductCard(
-                                        product = product,
-                                        quantityInCart = cartQtyByProductId[product.id] ?: 0,
-                                        onAddClick = { onAddToCart(product) },
-                                        onDecrementClick = { onDecrementCartItem(product.id) },
-                                        modifier = Modifier.animateItem()
-                                    )
-                                }
-                            }
-                        } else {
-                            if (uiState.invoices.isEmpty()) {
-                                item {
-                                    EmptyInvoicesHistoryCard(
-                                        onStartNewInvoice = { mode = SalesTabMode.NEW_INVOICE }
-                                    )
-                                }
-                            } else {
-                                items(uiState.invoices, key = { it.invoice.id }) { invoiceWithItems ->
-                                    InvoiceHistoryCard(
-                                        invoiceWithItems = invoiceWithItems,
-                                        onDeleteClick = { deletingInvoice = invoiceWithItems },
-                                        modifier = Modifier.animateItem()
-                                    )
+                                if (uiState.invoices.isEmpty()) {
+                                    item {
+                                        EmptyInvoicesHistoryCard(
+                                            onStartNewInvoice = { mode = SalesTabMode.NEW_INVOICE }
+                                        )
+                                    }
+                                } else {
+                                    items(uiState.invoices, key = { it.invoice.id }) { invoiceWithItems ->
+                                        InvoiceHistoryCard(
+                                            invoiceWithItems = invoiceWithItems,
+                                            onDeleteClick = { deletingInvoice = invoiceWithItems },
+                                            modifier = Modifier.animateItem()
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -429,7 +481,9 @@ fun SalesScreen(
 
                     // Sticky Bottom Cart Summary Bar on Phone in New Invoice Mode
                     AnimatedVisibility(
-                        visible = mode == SalesTabMode.NEW_INVOICE && uiState.cartLines.isNotEmpty(),
+                        visible = !uiState.isCashierLocked &&
+                            mode == SalesTabMode.NEW_INVOICE &&
+                            uiState.cartLines.isNotEmpty(),
                         enter = fadeIn() + expandVertically(),
                         exit = fadeOut() + shrinkVertically()
                     ) {
@@ -769,6 +823,7 @@ private fun PosProductCard(
     quantityInCart: Int,
     onAddClick: () -> Unit,
     onDecrementClick: () -> Unit,
+    onQuickCashierSell: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val inStock = product.stockQuantity > 0
@@ -825,73 +880,101 @@ private fun PosProductCard(
                 )
             }
 
-            if (isInCart) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isInCart) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
                     ) {
-                        IconButton(
-                            onClick = onDecrementClick,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("pos_dec_${product.id}")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Remove,
-                                contentDescription = "إنقاص ${product.name}",
-                                tint = MaterialTheme.colorScheme.primary
+                            IconButton(
+                                onClick = onDecrementClick,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("pos_dec_${product.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Remove,
+                                    contentDescription = "إنقاص ${product.name}",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "$quantityInCart",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 4.dp)
                             )
-                        }
-                        Text(
-                            text = "$quantityInCart",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        )
-                        IconButton(
-                            onClick = onAddClick,
-                            enabled = quantityInCart < product.stockQuantity,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("pos_inc_${product.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = "زيادة ${product.name}",
-                                tint = if (quantityInCart < product.stockQuantity) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                                }
-                            )
+                            IconButton(
+                                onClick = onAddClick,
+                                enabled = quantityInCart < product.stockQuantity,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("pos_inc_${product.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "زيادة ${product.name}",
+                                    tint = if (quantityInCart < product.stockQuantity) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                    }
+                                )
+                            }
                         }
                     }
+                } else {
+                    Button(
+                        onClick = onAddClick,
+                        enabled = inStock,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("pos_add_${product.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AddShoppingCart,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = if (inStock) "إضافة" else "نفد",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
-            } else {
-                Button(
-                    onClick = onAddClick,
-                    enabled = inStock,
-                    shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("pos_add_${product.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AddShoppingCart,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = if (inStock) "إضافة" else "نفد",
-                        style = MaterialTheme.typography.labelLarge
-                    )
+
+                if (inStock) {
+                    OutlinedButton(
+                        onClick = onQuickCashierSell,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("pos_quick_sell_${product.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PointOfSale,
+                            contentDescription = null,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "بيع كاشير",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
             }
         }
@@ -1331,7 +1414,7 @@ private fun InvoiceHistoryCard(
                         ""
                     }
                     Text(
-                        text = "$customerLabel${FormatUtils.formatDate(invoice.createdAt)} • ${invoice.itemCount} قطعة",
+                        text = "$customerLabel${invoice.cashierName} • ${FormatUtils.formatDate(invoice.createdAt)} • ${invoice.itemCount} قطعة",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
