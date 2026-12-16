@@ -1,0 +1,50 @@
+package com.example.data.model
+
+import androidx.annotation.StringRes
+import com.example.R
+
+enum class ProductCategory(
+    val storageKey: String,
+    @StringRes val labelRes: Int,
+    val arabicLabel: String
+) {
+    STATIONERY("STATIONERY", R.string.category_stationery, "أدوات مكتبية"),
+    ELECTRONICS("ELECTRONICS", R.string.category_electronics, "إلكترونيات"),
+    TOYS("TOYS", R.string.category_toys, "ألعاب أطفال");
+
+    companion object {
+        fun fromStorageKey(key: String): ProductCategory {
+            return entries.firstOrNull { it.storageKey == key || it.arabicLabel == key } ?: STATIONERY
+        }
+    }
+}
+
+enum class CategoryFilter(val arabicLabel: String) {
+    ALL("الكل"),
+    STATIONERY("أدوات مكتبية"),
+    ELECTRONICS("إلكترونيات"),
+    TOYS("ألعاب أطفال"),
+    LOW_STOCK("نواقص (< 5)");
+
+    fun matches(categoryKey: String, stockQuantity: Int): Boolean {
+        return when (this) {
+            ALL -> true
+            STATIONERY -> ProductCategory.fromStorageKey(categoryKey) == ProductCategory.STATIONERY
+            ELECTRONICS -> ProductCategory.fromStorageKey(categoryKey) == ProductCategory.ELECTRONICS
+            TOYS -> ProductCategory.fromStorageKey(categoryKey) == ProductCategory.TOYS
+            LOW_STOCK -> stockQuantity < 5
+        }
+    }
+}
+
+enum class InventoryViewMode {
+    CARDS,
+    TABLE
+}
+
+enum class AppTab(val title: String) {
+    INVENTORY("المخزون"),
+    PROFIT_TABLE("جدول الأرباح"),
+    DEBTS("الديون"),
+    AI_ASSISTANT("المساعد")
+}

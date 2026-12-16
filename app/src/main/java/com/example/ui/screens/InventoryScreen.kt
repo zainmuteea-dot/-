@@ -1,0 +1,567 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Inventory
+import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.ProductEntity
+import com.example.data.model.CategoryFilter
+import com.example.data.model.InventoryViewMode
+import com.example.data.repository.SaleResult
+import com.example.ui.StoreUiState
+import com.example.ui.components.BarcodeBadge
+import com.example.ui.components.CategoryBadge
+import com.example.ui.components.ProductThumbnail
+import com.example.ui.components.ProductsProfitTable
+import com.example.ui.components.StockBadge
+import com.example.ui.components.StoreDashboardHeader
+import com.example.ui.util.FormatUtils
+
+@Composable
+fun InventoryScreen(
+    uiState: StoreUiState,
+    lastSaleResult: SaleResult?,
+    onDismissSaleBanner: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onCategoryFilterSelected: (CategoryFilter) -> Unit,
+    onViewModeChange: (InventoryViewMode) -> Unit,
+    onAddProductClick: () -> Unit,
+    onEditProductClick: (ProductEntity) -> Unit,
+    onDeleteProductClick: (ProductEntity) -> Unit,
+    onSellProductClick: (ProductEntity) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                StoreDashboardHeader(
+                    uiState = uiState,
+                    lastSaleResult = lastSaleResult,
+                    onDismissSaleBanner = onDismissSaleBanner,
+                    onLowStockClick = { onCategoryFilterSelected(CategoryFilter.LOW_STOCK) }
+                )
+            }
+
+            // Search Field
+            item {
+                OutlinedTextField(
+                    value = uiState.searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = {
+                        Text(
+                            text = "ابحث باسم الصنف أو الباركود...",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "بحث",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    trailingIcon = {
+                        if (uiState.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Clear,
+                                    contentDescription = "مسح البحث"
+                                )
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_products_input")
+                )
+            }
+
+            // Category Filter Chips
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(CategoryFilter.entries) { filter ->
+                        val isSelected = uiState.selectedFilter == filter
+                        val labelText = if (filter == CategoryFilter.LOW_STOCK && uiState.lowStockProducts.isNotEmpty()) {
+                            "${filter.arabicLabel} (${uiState.lowStockProducts.size})"
+                        } else {
+                            filter.arabicLabel
+                        }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onCategoryFilterSelected(filter) },
+                            label = {
+                                Text(
+                                    text = labelText,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = if (filter == CategoryFilter.LOW_STOCK) {
+                                    com.example.ui.theme.WarningAmber
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier.testTag("filter_${filter.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            // Section Header + Cards/Table Switcher
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "الأصناف (${uiState.filteredProducts.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ViewModeChip(
+                            selected = uiState.inventoryViewMode == InventoryViewMode.CARDS,
+                            icon = Icons.Filled.GridView,
+                            label = "بطاقات",
+                            onClick = { onViewModeChange(InventoryViewMode.CARDS) }
+                        )
+                        ViewModeChip(
+                            selected = uiState.inventoryViewMode == InventoryViewMode.TABLE,
+                            icon = Icons.Filled.TableChart,
+                            label = "جدول",
+                            onClick = { onViewModeChange(InventoryViewMode.TABLE) }
+                        )
+                    }
+                }
+            }
+
+            if (uiState.filteredProducts.isEmpty()) {
+                item {
+                    EmptyInventoryCard(
+                        hasAnyProducts = uiState.allProducts.isNotEmpty(),
+                        onAddProductClick = onAddProductClick,
+                        onResetFilters = {
+                            onSearchQueryChange("")
+                            onCategoryFilterSelected(CategoryFilter.ALL)
+                        }
+                    )
+                }
+            } else if (uiState.inventoryViewMode == InventoryViewMode.TABLE) {
+                item {
+                    ProductsProfitTable(
+                        products = uiState.filteredProducts,
+                        onSellClick = onSellProductClick,
+                        onEditClick = onEditProductClick
+                    )
+                }
+            } else {
+                items(
+                    items = uiState.filteredProducts,
+                    key = { it.id }
+                ) { product ->
+                    ProductInventoryCard(
+                        product = product,
+                        onSellClick = { onSellProductClick(product) },
+                        onEditClick = { onEditProductClick(product) },
+                        onDeleteClick = { onDeleteProductClick(product) },
+                        modifier = Modifier.animateItem()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ViewModeChip(
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProductInventoryCard(
+    product: ProductEntity,
+    onSellClick: () -> Unit,
+    onEditClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val borderColor = when {
+        product.stockQuantity <= 0 -> MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+        product.isLowStock -> com.example.ui.theme.WarningAmber.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.outline
+    }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 3.dp,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("product_card_${product.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Top Row: Photo + Name + Badges
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                ProductThumbnail(
+                    imagePath = product.imagePath,
+                    category = product.categoryEnum,
+                    productName = product.name,
+                    size = 68.dp
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = product.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CategoryBadge(category = product.categoryEnum)
+                        StockBadge(stockQuantity = product.stockQuantity)
+                    }
+
+                    if (product.barcode.isNotBlank()) {
+                        BarcodeBadge(barcode = product.barcode)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+            // Financial Metrics Strip: Wholesale, Retail, Profit, Profit Margin %
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MetricTile(
+                    label = "الجملة",
+                    value = FormatUtils.formatCurrency(product.wholesalePrice),
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "التجزئة",
+                    value = FormatUtils.formatCurrency(product.retailPrice),
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "الربح",
+                    value = FormatUtils.formatCurrency(product.unitProfit),
+                    valueColor = if (product.unitProfit >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                MetricTile(
+                    label = "نسبة الربح",
+                    value = FormatUtils.formatPercent(product.profitMarginPercent),
+                    valueColor = if (product.profitMarginPercent >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(0.9f)
+                )
+            }
+
+            // Action Row: Sell + Edit + Delete
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onSellClick,
+                    enabled = product.stockQuantity > 0,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("sell_button_${product.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PointOfSale,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (product.stockQuantity > 0) "بيع سريع" else "نفد من المخزون",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onEditClick,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("edit_button_${product.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Edit,
+                        contentDescription = "تعديل الصنف",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "تعديل",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    IconButton(
+                        onClick = onDeleteClick,
+                        modifier = Modifier.testTag("delete_button_${product.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "حذف الصنف",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(10.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun EmptyInventoryCard(
+    hasAnyProducts: Boolean,
+    onAddProductClick: () -> Unit,
+    onResetFilters: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.size(64.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.Inventory,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+            }
+            Text(
+                text = if (hasAnyProducts) "لا توجد أصناف مطابقة للبحث" else "مخزون متجر المصنعة فارغ حالياً",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = if (hasAnyProducts) {
+                    "جرّب تغيير كلمة البحث أو اختيار قسم آخر"
+                } else {
+                    "أضف أول صنف في قسم الأدوات المكتبية أو الإلكترونيات أو ألعاب الأطفال لبدء حساب الأرباح والمبيعات."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(4.dp))
+            if (hasAnyProducts) {
+                OutlinedButton(
+                    onClick = onResetFilters,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text("إظهار جميع الأصناف")
+                }
+            } else {
+                Button(
+                    onClick = onAddProductClick,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("إضافة صنف جديد")
+                }
+            }
+        }
+    }
+}

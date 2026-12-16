@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">متجر المصنعة</string>
+    <string name="shop_subtitle">إدارة المخزون والمبيعات والديون</string>
+    <string name="tab_inventory">المخزون</string>
+    <string name="tab_table">جدول الأرباح</string>
+    <string name="tab_debts">الديون</string>
+    <string name="category_all">الكل</string>
+    <string name="category_stationery">أدوات مكتبية</string>
+    <string name="category_electronics">إلكترونيات</string>
+    <string name="category_toys">ألعاب أطفال</string>
+    <string name="low_stock_chip">نواقص (&lt; 5)</string>
+    <string name="currency_yer">ر.ي</string>
+    <string name="add_product">إضافة صنف</string>
+    <string name="edit_product">تعديل الصنف</string>
+    <string name="delete_product">حذف الصنف</string>
+    <string name="sell_product">بيع</string>
+    <string name="add_debt">إضافة دين</string>
+    <string name="search_hint">ابحث باسم الصنف أو الباركود...</string>
+    <string name="tab_ai">المساعد الذكي</string>
+</resources>

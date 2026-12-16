@@ -1,0 +1,8 @@
+{
+  "name": "Remix متجر المصنعة",
+  "description": "تطبيق إدارة المخزون والمبيعات والأرباح والديون لمتجر المصنعة في اليمن",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

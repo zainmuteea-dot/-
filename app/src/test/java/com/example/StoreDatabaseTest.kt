@@ -1,0 +1,150 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.DebtEntity
+import com.example.data.local.ProductEntity
+import com.example.data.local.StoreDatabase
+import com.example.data.model.ProductCategory
+import com.example.data.repository.ProductImageStorage
+import com.example.data.repository.StoreRepository
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class StoreDatabaseTest {
+
+    private lateinit var database: StoreDatabase
+    private lateinit var repository: StoreRepository
+
+    @Before
+    fun setup() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room.inMemoryDatabaseBuilder(context, StoreDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repository = StoreRepository(
+            database = database,
+            imageStorage = ProductImageStorage(context)
+        )
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun `save, query by barcode, update, and delete product in Room`() = runBlocking {
+        repository.saveProduct(
+            ProductEntity(
+                name = "سماعة بلوتوث",
+                category = ProductCategory.ELECTRONICS.storageKey,
+                wholesalePrice = 3500.0,
+                retailPrice = 5000.0,
+                stockQuantity = 10,
+                barcode = "6291234567890"
+            )
+        )
+
+        val products = repository.products.first()
+        assertEquals(1, products.size)
+        val saved = products.first()
+        assertEquals("سماعة بلوتوث", saved.name)
+        assertEquals(1500.0, saved.unitProfit, 0.01)
+
+        val byBarcode = database.productDao().getProductByBarcode("6291234567890")
+        assertNotNull(byBarcode)
+        assertEquals(saved.id, byBarcode?.id)
+
+        repository.saveProduct(saved.copy(stockQuantity = 15, retailPrice = 5200.0))
+        val updated = database.productDao().getProductById(saved.id)
+        assertEquals(15, updated?.stockQuantity)
+        assertEquals(5200.0, updated?.retailPrice ?: 0.0, 0.01)
+
+        repository.deleteProduct(saved)
+        assertTrue(repository.products.first().isEmpty())
+    }
+
+    @Test
+    fun `cash and credit sales update stock, sales totals, and debts atomically`() = runBlocking {
+        val productId = database.productDao().insertProduct(
+            ProductEntity(
+                name = "لعبة تركيب للأطفال",
+                category = ProductCategory.TOYS.storageKey,
+                wholesalePrice = 2000.0,
+                retailPrice = 2800.0,
+                stockQuantity = 8,
+                barcode = "6290000000012"
+            )
+        )
+
+        // Cash sale of 3 units
+        val cashResult = repository.sellProduct(productId = productId, quantitySold = 3)
+        assertTrue(cashResult.isSuccess)
+        assertEquals(5, cashResult.getOrThrow().remainingStock)
+        assertEquals(8400.0, cashResult.getOrThrow().totalAmount, 0.01)
+        assertEquals(2400.0, cashResult.getOrThrow().saleProfit, 0.01)
+
+        // Credit sale of 2 units
+        val creditResult = repository.sellProduct(
+            productId = productId,
+            quantitySold = 2,
+            debtCustomerName = "أحمد علي",
+            debtDueDateMillis = System.currentTimeMillis() + 86_400_000L
+        )
+        assertTrue(creditResult.isSuccess)
+        assertTrue(creditResult.getOrThrow().addedAsDebt)
+        assertEquals(3, creditResult.getOrThrow().remainingStock)
+
+        // Over-selling fails without mutating stock or sales
+        val failedResult = repository.sellProduct(productId = productId, quantitySold = 10)
+        assertTrue(failedResult.isFailure)
+
+        val storedProduct = database.productDao().getProductById(productId)
+        assertEquals(3, storedProduct?.stockQuantity)
+
+        val sales = repository.recentSales.first()
+        assertEquals(2, sales.size)
+        assertEquals(2, repository.totalSalesCount.first())
+        assertEquals(4000.0, repository.totalRealizedProfit.first(), 0.01)
+
+        val debts = repository.debts.first()
+        assertEquals(1, debts.size)
+        assertEquals("أحمد علي", debts.first().customerName)
+        assertEquals(5600.0, debts.first().amount, 0.01)
+    }
+
+    @Test
+    fun `save, mark paid, and delete debt in Room`() = runBlocking {
+        val debt = DebtEntity(
+            customerName = "محمد صالح",
+            amount = 4500.0,
+            dueDateMillis = System.currentTimeMillis() + 3_600_000L,
+            notes = "دفاتر مدرسية"
+        )
+        repository.saveDebt(debt)
+
+        val inserted = repository.debts.first().single()
+        assertEquals(false, inserted.isPaid)
+
+        repository.setDebtPaid(inserted.id, true)
+        val paid = database.debtDao().getDebtById(inserted.id)
+        assertEquals(true, paid?.isPaid)
+
+        repository.deleteDebt(inserted.id)
+        assertNull(database.debtDao().getDebtById(inserted.id))
+    }
+}
