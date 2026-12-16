@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.DebtEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.StoreDatabase
+import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ProductCategory
 import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.ProductImageStorage
@@ -203,5 +204,58 @@ class StoreDatabaseTest {
 
         repository.deleteInvoice(invoiceResult.invoiceId)
         assertTrue(repository.invoicesWithItems.first().isEmpty())
+    }
+
+    @Test
+    fun `record partial and full debt payments via wallets and transfer and recalculate on delete`() = runBlocking {
+        repository.saveDebt(
+            DebtEntity(
+                customerName = "سعيد باوزير",
+                amount = 10000.0,
+                dueDateMillis = System.currentTimeMillis() + 86_400_000L,
+                notes = "مشتريات متفرقة"
+            )
+        )
+        val debt = repository.debts.first().single()
+        assertEquals(10000.0, debt.remainingAmount, 0.01)
+
+        val p1 = repository.recordDebtPayment(debt.id, 2000.0, DebtPaymentMethod.JEEB, "JB-101", "")
+        assertTrue(p1.isSuccess)
+        assertEquals(8000.0, p1.getOrThrow().remainingAfterPayment, 0.01)
+
+        val p2 = repository.recordDebtPayment(debt.id, 1500.0, DebtPaymentMethod.JAWALI, "JW-202", "")
+        assertTrue(p2.isSuccess)
+        assertEquals(6500.0, p2.getOrThrow().remainingAfterPayment, 0.01)
+
+        val p3 = repository.recordDebtPayment(debt.id, 2500.0, DebtPaymentMethod.ONE_CASH, "OC-303", "")
+        assertTrue(p3.isSuccess)
+        assertEquals(4000.0, p3.getOrThrow().remainingAfterPayment, 0.01)
+
+        val p4 = repository.recordDebtPayment(debt.id, 1000.0, DebtPaymentMethod.FLOOSAK, "FL-404", "")
+        assertTrue(p4.isSuccess)
+        assertEquals(3000.0, p4.getOrThrow().remainingAfterPayment, 0.01)
+
+        val p5 = repository.recordDebtPayment(debt.id, 3000.0, DebtPaymentMethod.TRANSFER, "TR-505", "حوالة كريمي")
+        assertTrue(p5.isSuccess)
+        assertTrue(p5.getOrThrow().isFullyPaid)
+        assertEquals(0.0, p5.getOrThrow().remainingAfterPayment, 0.01)
+
+        assertEquals(10000.0, repository.totalCollectedDebtPayments.first(), 0.01)
+
+        val debtWithPayments = repository.debtsWithPayments.first().single()
+        assertTrue(debtWithPayments.debt.isPaid)
+        assertEquals(5, debtWithPayments.payments.size)
+        assertEquals(DebtPaymentMethod.TRANSFER.storageKey, debtWithPayments.debt.lastPaymentMethod)
+
+        // Delete the transfer payment and verify debt re-opens with 3000 remaining
+        val transferPayment = debtWithPayments.payments.first { it.referenceNumber == "TR-505" }
+        repository.deleteDebtPayment(transferPayment.id)
+
+        val updatedDebt = database.debtDao().getDebtById(debt.id)!!
+        assertEquals(false, updatedDebt.isPaid)
+        assertEquals(7000.0, updatedDebt.paidAmount, 0.01)
+        assertEquals(3000.0, updatedDebt.remainingAmount, 0.01)
+        assertEquals(DebtPaymentMethod.FLOOSAK.storageKey, updatedDebt.lastPaymentMethod)
+        assertEquals(7000.0, repository.totalCollectedDebtPayments.first(), 0.01)
     }
 }

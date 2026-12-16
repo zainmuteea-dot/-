@@ -49,3 +49,24 @@ enum class AppTab(val title: String) {
     DEBTS("الديون"),
     AI_ASSISTANT("المساعد")
 }
+
+enum class DebtPaymentMethod(
+    val storageKey: String,
+    val arabicLabel: String,
+    val paidLabel: String
+) {
+    JEEB("JEEB", "محفظة جيب", "تم الدفع عبر محفظة جيب"),
+    JAWALI("JAWALI", "محفظة جوالي", "تم الدفع عبر محفظة جوالي"),
+    ONE_CASH("ONE_CASH", "ون كاش", "تم الدفع عبر ون كاش"),
+    FLOOSAK("FLOOSAK", "فلوسك", "تم الدفع عبر فلوسك"),
+    TRANSFER("TRANSFER", "حوالة", "تم الدفع عبر حوالة"),
+    CASH("CASH", "نقدي", "تم الدفع نقدي");
+
+    companion object {
+        fun fromStorageKey(key: String?): DebtPaymentMethod {
+            return entries.firstOrNull {
+                it.storageKey == key || it.arabicLabel == key
+            } ?: CASH
+        }
+    }
+}

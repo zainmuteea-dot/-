@@ -65,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.configureAppCheck
 import com.example.data.local.DebtEntity
+import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.ProductEntity
 import com.example.data.model.AppTab
 import com.example.ui.StoreAiViewModel
@@ -73,6 +74,7 @@ import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.dialogs.ConfirmDeleteDialog
 import com.example.ui.dialogs.DebtFormDialog
 import com.example.ui.dialogs.ProductFormDialog
+import com.example.ui.dialogs.RecordDebtPaymentDialog
 import com.example.ui.dialogs.SellProductDialog
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.DebtsScreen
@@ -143,7 +145,9 @@ fun AlmasnaaStoreApp(
 
     var showDebtForm by remember { mutableStateOf(false) }
     var editingDebt by remember { mutableStateOf<DebtEntity?>(null) }
+    var payingDebt by remember { mutableStateOf<DebtEntity?>(null) }
     var deletingDebt by remember { mutableStateOf<DebtEntity?>(null) }
+    var deletingPayment by remember { mutableStateOf<DebtPaymentEntity?>(null) }
 
     BackHandler(enabled = selectedTab != AppTab.INVENTORY) {
         viewModel.selectTab(AppTab.INVENTORY)
@@ -290,9 +294,15 @@ fun AlmasnaaStoreApp(
                                         editingDebt = debt
                                         showDebtForm = true
                                     },
+                                    onRecordPaymentClick = { debt ->
+                                        payingDebt = debt
+                                    },
                                     onToggleDebtPaid = viewModel::toggleDebtPaid,
                                     onDeleteDebtClick = { debt ->
                                         deletingDebt = debt
+                                    },
+                                    onDeletePaymentClick = { payment ->
+                                        deletingPayment = payment
                                     }
                                 )
                             }
@@ -390,6 +400,23 @@ fun AlmasnaaStoreApp(
         )
     }
 
+    payingDebt?.let { debt ->
+        RecordDebtPaymentDialog(
+            debt = debt,
+            onDismiss = { payingDebt = null },
+            onConfirmPayment = { amountPaid, method, referenceNumber, notes ->
+                viewModel.recordDebtPayment(
+                    debt = debt,
+                    amountPaid = amountPaid,
+                    method = method,
+                    referenceNumber = referenceNumber,
+                    notes = notes
+                )
+                payingDebt = null
+            }
+        )
+    }
+
     deletingDebt?.let { debt ->
         ConfirmDeleteDialog(
             title = "حذف سجل الدين",
@@ -398,6 +425,18 @@ fun AlmasnaaStoreApp(
             onConfirm = {
                 viewModel.deleteDebt(debt)
                 deletingDebt = null
+            }
+        )
+    }
+
+    deletingPayment?.let { payment ->
+        ConfirmDeleteDialog(
+            title = "حذف دفعة السداد",
+            message = "هل تريد حذف دفعة \"${payment.customerName}\" وإعادة إضافتها إلى المتبقي من الدين؟",
+            onDismiss = { deletingPayment = null },
+            onConfirm = {
+                viewModel.deleteDebtPayment(payment)
+                deletingPayment = null
             }
         )
     }

@@ -40,6 +40,10 @@ interface DebtDao {
     @Query("SELECT * FROM debts ORDER BY isPaid ASC, dueDateMillis ASC, id DESC")
     fun getAllDebts(): Flow<List<DebtEntity>>
 
+    @Transaction
+    @Query("SELECT * FROM debts ORDER BY isPaid ASC, dueDateMillis ASC, id DESC")
+    fun getAllDebtsWithPayments(): Flow<List<DebtWithPayments>>
+
     @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
     suspend fun getDebtById(id: Long): DebtEntity?
 
@@ -54,6 +58,27 @@ interface DebtDao {
 
     @Query("DELETE FROM debts WHERE id = :id")
     suspend fun deleteDebtById(id: Long)
+}
+
+@Dao
+interface DebtPaymentDao {
+    @Query("SELECT * FROM debt_payments ORDER BY paidAt DESC, id DESC")
+    fun getAllPayments(): Flow<List<DebtPaymentEntity>>
+
+    @Query("SELECT * FROM debt_payments WHERE debtId = :debtId ORDER BY paidAt DESC, id DESC")
+    suspend fun getPaymentsForDebt(debtId: Long): List<DebtPaymentEntity>
+
+    @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
+    suspend fun getPaymentById(id: Long): DebtPaymentEntity?
+
+    @Query("SELECT COALESCE(SUM(amountPaid), 0.0) FROM debt_payments")
+    fun getTotalCollectedPayments(): Flow<Double>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPayment(payment: DebtPaymentEntity): Long
+
+    @Query("DELETE FROM debt_payments WHERE id = :id")
+    suspend fun deletePaymentById(id: Long)
 }
 
 @Dao

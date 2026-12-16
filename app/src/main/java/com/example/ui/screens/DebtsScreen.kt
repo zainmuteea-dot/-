@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,24 +18,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,23 +48,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.example.data.local.DebtEntity
-import com.example.data.local.SaleEntity
+import com.example.data.local.DebtPaymentEntity
+import com.example.data.model.DebtPaymentMethod
 import com.example.ui.StoreUiState
 import com.example.ui.components.ShimmeringSheenOverlay
+import com.example.ui.dialogs.paymentMethodIcon
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldVibrant
-import com.example.ui.theme.WarningAmberContainer
-import com.example.ui.theme.WarningAmberOnContainer
 import com.example.ui.util.FormatUtils
 import java.util.Calendar
 
 private enum class DebtsTabMode(val label: String) {
-    DEBTS("ديون الزبائن"),
-    SALES_LOG("سجل المبيعات والأرباح")
+    DEBTS("ديون العملاء"),
+    PAYMENTS_LOG("سجل السدادات"),
+    SALES_LOG("سجل المبيعات")
 }
 
 @Composable
@@ -74,11 +73,16 @@ fun DebtsScreen(
     onShowPaidToggle: (Boolean) -> Unit,
     onAddDebtClick: () -> Unit,
     onEditDebtClick: (DebtEntity) -> Unit,
+    onRecordPaymentClick: (DebtEntity) -> Unit,
     onToggleDebtPaid: (DebtEntity) -> Unit,
     onDeleteDebtClick: (DebtEntity) -> Unit,
+    onDeletePaymentClick: (DebtPaymentEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var mode by remember { mutableStateOf(DebtsTabMode.DEBTS) }
+    var searchQuery by remember { mutableStateOf("") }
+    var onlyOverdue by remember { mutableStateOf(false) }
+    var selectedMethodFilter by remember { mutableStateOf<DebtPaymentMethod?>(null) }
 
     val startOfToday = remember {
         Calendar.getInstance().apply {
@@ -87,6 +91,39 @@ fun DebtsScreen(
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
+    }
+
+    val normalizedQuery = searchQuery.trim()
+    val filteredDebts = remember(uiState.visibleDebtsWithPayments, normalizedQuery, onlyOverdue, startOfToday) {
+        uiState.visibleDebtsWithPayments.filter { entry ->
+            val debt = entry.debt
+            val matchesQuery = normalizedQuery.isBlank() ||
+                debt.customerName.contains(normalizedQuery, ignoreCase = true) ||
+                debt.notes.contains(normalizedQuery, ignoreCase = true) ||
+                entry.payments.any { p -> p.referenceNumber.contains(normalizedQuery, ignoreCase = true) }
+            val matchesOverdue = !onlyOverdue || (!debt.isPaid && debt.dueDateMillis < startOfToday)
+            matchesQuery && matchesOverdue
+        }
+    }
+
+    val filteredPayments = remember(uiState.debtPayments, normalizedQuery, selectedMethodFilter) {
+        uiState.debtPayments.filter { payment ->
+            val matchesMethod = selectedMethodFilter == null ||
+                DebtPaymentMethod.fromStorageKey(payment.paymentMethod) == selectedMethodFilter
+            val matchesQuery = normalizedQuery.isBlank() ||
+                payment.customerName.contains(normalizedQuery, ignoreCase = true) ||
+                payment.referenceNumber.contains(normalizedQuery, ignoreCase = true) ||
+                payment.notes.contains(normalizedQuery, ignoreCase = true)
+            matchesMethod && matchesQuery
+        }
+    }
+
+    val filteredSales = remember(uiState.recentSales, normalizedQuery) {
+        if (normalizedQuery.isBlank()) {
+            uiState.recentSales
+        } else {
+            uiState.recentSales.filter { it.productName.contains(normalizedQuery, ignoreCase = true) }
+        }
     }
 
     Box(
@@ -114,26 +151,28 @@ fun DebtsScreen(
                                 .matchParentSize()
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(
-                                            EmeraldDeep,
-                                            EmeraldPrimary,
-                                            EmeraldVibrant
-                                        )
+                                        listOf(EmeraldDeep, EmeraldPrimary, EmeraldVibrant)
                                     )
                                 )
                         )
-                        ShimmeringSheenOverlay(
-                            modifier = Modifier.matchParentSize()
-                        )
+                        ShimmeringSheenOverlay(modifier = Modifier.matchParentSize())
                         Column(
                             modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text(
-                                text = "قسم الديون والمبيعات",
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "قسم الديون والمبيعات",
+                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "إدارة ديون العملاء وتسجيل السدادات عبر المحافظ والحوالات",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.88f)
+                                )
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -141,25 +180,79 @@ fun DebtsScreen(
                                 SummaryStatBox(
                                     label = "إجمالي الديون المستحقة",
                                     value = FormatUtils.formatCurrency(uiState.totalUnpaidDebts),
-                                    subtitle = "${uiState.unpaidDebtsCount} زبون غير مسدد",
+                                    subtitle = "${uiState.unpaidDebtsCount} عميل غير مسدد",
                                     modifier = Modifier.weight(1f)
                                 )
                                 SummaryStatBox(
-                                    label = "أرباح المبيعات المسجلة",
-                                    value = FormatUtils.formatCurrency(uiState.totalRealizedProfit),
-                                    subtitle = "${uiState.totalSalesCount} عملية بيع",
+                                    label = "السدادات المحصلة",
+                                    value = FormatUtils.formatCurrency(uiState.totalCollectedDebtPayments),
+                                    subtitle = "${uiState.debtPayments.size} دفعة مسجلة",
                                     modifier = Modifier.weight(1f)
                                 )
+                            }
+
+                            Surface(
+                                color = Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "أرباح المبيعات المسجلة (${uiState.totalSalesCount} عملية)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatCurrency(uiState.totalRealizedProfit),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Mode Switcher: Debts vs Sales Log
+            // Search Bar
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("ابحث باسم العميل أو رقم الحوالة...") },
+                    leadingIcon = {
+                        Icon(Icons.Filled.Search, contentDescription = null)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = "مسح البحث")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_debts_input")
+                )
+            }
+
+            // Mode Switcher: Debts vs Payments Log vs Sales Log
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DebtsTabMode.entries.forEach { tabMode ->
@@ -182,133 +275,202 @@ fun DebtsScreen(
                                 enabled = true,
                                 selected = selected,
                                 borderColor = MaterialTheme.colorScheme.outline
-                            )
-                        )
-                    }
-                }
-            }
-
-            if (mode == DebtsTabMode.DEBTS) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        FilterChip(
-                            selected = uiState.showPaidDebts,
-                            onClick = { onShowPaidToggle(!uiState.showPaidDebts) },
-                            label = {
-                                Text(
-                                    text = if (uiState.showPaidDebts) "عرض المسددة والغير مسددة" else "غير المسددة فقط",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
-                        )
-
-                        Button(
-                            onClick = onAddDebtClick,
-                            shape = RoundedCornerShape(12.dp),
+                            ),
                             modifier = Modifier
                                 .height(48.dp)
-                                .testTag("add_debt_button")
+                                .testTag("debts_tab_${tabMode.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            when (mode) {
+                DebtsTabMode.DEBTS -> {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("تسجيل دين")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = uiState.showPaidDebts,
+                                    onClick = { onShowPaidToggle(!uiState.showPaidDebts) },
+                                    label = {
+                                        Text(
+                                            text = if (uiState.showPaidDebts) "عرض الكل" else "غير المسددة فقط",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    modifier = Modifier.height(48.dp)
+                                )
+                                FilterChip(
+                                    selected = onlyOverdue,
+                                    onClick = { onlyOverdue = !onlyOverdue },
+                                    label = {
+                                        Text(
+                                            text = "المتأخرة",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("filter_overdue_debts")
+                                )
+                            }
+
+                            Button(
+                                onClick = onAddDebtClick,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("add_debt_button")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تسجيل دين")
+                            }
+                        }
+                    }
+
+                    if (filteredDebts.isEmpty()) {
+                        item {
+                            EmptyDebtsPlaceholder(
+                                icon = Icons.Filled.Person,
+                                title = if (normalizedQuery.isNotBlank() || onlyOverdue) {
+                                    "لا توجد ديون مطابقة للتصفية"
+                                } else {
+                                    "لا توجد ديون مسجلة حالياً"
+                                },
+                                message = "يمكنك تسجيل ديون العملاء ومتابعة السدادات عبر المحافظ الإلكترونية أو الحوالات."
+                            )
+                        }
+                    } else {
+                        items(filteredDebts, key = { it.debt.id }) { debtWithPayments ->
+                            val debt = debtWithPayments.debt
+                            val isOverdue = !debt.isPaid && debt.dueDateMillis < startOfToday
+                            DebtCard(
+                                debtWithPayments = debtWithPayments,
+                                isOverdue = isOverdue,
+                                onRecordPaymentClick = { onRecordPaymentClick(debt) },
+                                onReopenClick = { onToggleDebtPaid(debt) },
+                                onEditClick = { onEditDebtClick(debt) },
+                                onDeleteClick = { onDeleteDebtClick(debt) },
+                                modifier = Modifier.animateItem()
+                            )
                         }
                     }
                 }
 
-                if (uiState.visibleDebts.isEmpty()) {
+                DebtsTabMode.PAYMENTS_LOG -> {
                     item {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Person,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(38.dp)
+                                FilterChip(
+                                    selected = selectedMethodFilter == null,
+                                    onClick = { selectedMethodFilter = null },
+                                    label = { Text("الكل (${uiState.debtPayments.size})") },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("filter_payment_all")
                                 )
-                                Text(
-                                    text = "لا توجد ديون مسجلة حالياً",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = "يمكنك تسجيل ديون الزبائن مع المبلغ وتاريخ السداد لمتابعتها بسهولة.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
+                                DebtPaymentMethod.entries.forEach { method ->
+                                    val selected = selectedMethodFilter == method
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            selectedMethodFilter = if (selected) null else method
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = paymentMethodIcon(method),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        label = { Text(method.arabicLabel) },
+                                        modifier = Modifier
+                                            .height(48.dp)
+                                            .testTag("filter_payment_${method.name.lowercase()}")
+                                    )
+                                }
+                            }
+
+                            val filteredSum = filteredPayments.sumOf { it.amountPaid }
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (selectedMethodFilter == null) {
+                                            "إجمالي السدادات (${filteredPayments.size} دفعة)"
+                                        } else {
+                                            "${selectedMethodFilter!!.paidLabel} (${filteredPayments.size})"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatCurrency(filteredSum),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
-                } else {
-                    items(uiState.visibleDebts, key = { it.id }) { debt ->
-                        val isOverdue = !debt.isPaid && debt.dueDateMillis < startOfToday
-                        DebtCard(
-                            debt = debt,
-                            isOverdue = isOverdue,
-                            onTogglePaid = { onToggleDebtPaid(debt) },
-                            onEditClick = { onEditDebtClick(debt) },
-                            onDeleteClick = { onDeleteDebtClick(debt) },
-                            modifier = Modifier.animateItem()
-                        )
+
+                    if (filteredPayments.isEmpty()) {
+                        item {
+                            EmptyDebtsPlaceholder(
+                                icon = Icons.Filled.AccountBalanceWallet,
+                                title = "لا توجد سدادات مسجلة",
+                                message = "عند تسجيل أي دفعة عبر محفظة جيب أو محفظة جوالي أو ون كاش أو فلوسك أو حوالة ستظهر هنا."
+                            )
+                        }
+                    } else {
+                        items(filteredPayments, key = { it.id }) { payment ->
+                            DebtPaymentCard(
+                                payment = payment,
+                                onDeleteClick = { onDeletePaymentClick(payment) },
+                                modifier = Modifier.animateItem()
+                            )
+                        }
                     }
                 }
-            } else {
-                if (uiState.recentSales.isEmpty()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(38.dp)
-                                )
-                                Text(
-                                    text = "لا توجد عمليات بيع مسجلة بعد",
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = "عند بيع أي صنف من المخزون سيتم خصم الكمية تلقائياً وتسجيل ربح العملية هنا.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
+
+                DebtsTabMode.SALES_LOG -> {
+                    if (filteredSales.isEmpty()) {
+                        item {
+                            EmptyDebtsPlaceholder(
+                                icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                                title = "لا توجد عمليات بيع مسجلة بعد",
+                                message = "عند بيع أي صنف من المخزون سيتم خصم الكمية تلقائياً وتسجيل ربح العملية هنا."
+                            )
                         }
-                    }
-                } else {
-                    items(uiState.recentSales, key = { it.id }) { sale ->
-                        SaleHistoryCard(
-                            sale = sale,
-                            modifier = Modifier.animateItem()
-                        )
+                    } else {
+                        items(filteredSales, key = { it.id }) { sale ->
+                            SaleHistoryCard(
+                                sale = sale,
+                                modifier = Modifier.animateItem()
+                            )
+                        }
                     }
                 }
             }
@@ -317,226 +479,41 @@ fun DebtsScreen(
 }
 
 @Composable
-private fun SummaryStatBox(
-    label: String,
-    value: String,
-    subtitle: String,
-    modifier: Modifier = Modifier
+private fun EmptyDebtsPlaceholder(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    message: String
 ) {
-    Surface(
-        color = Color.White,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun DebtCard(
-    debt: DebtEntity,
-    isOverdue: Boolean,
-    onTogglePaid: () -> Unit,
-    onEditClick: () -> Unit,
-    onDeleteClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val borderColor = when {
-        debt.isPaid -> MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)
-        isOverdue -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.outline
-    }
-
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = if (debt.isPaid) MaterialTheme.colorScheme.surface.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, borderColor),
-        shadowElevation = if (debt.isPaid) 0.dp else 3.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("debt_card_${debt.id}")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = debt.customerName,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            textDecoration = if (debt.isPaid) TextDecoration.LineThrough else TextDecoration.None
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CalendarToday,
-                            contentDescription = null,
-                            tint = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "تاريخ السداد: ${FormatUtils.formatDate(debt.dueDateMillis)}" +
-                                if (isOverdue) " (متأخر)" else if (debt.isPaid) " (مسدد)" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isOverdue) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                Surface(
-                    color = if (debt.isPaid) MaterialTheme.colorScheme.primaryContainer else WarningAmberContainer,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = FormatUtils.formatCurrency(debt.amount),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (debt.isPaid) MaterialTheme.colorScheme.primary else WarningAmberOnContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
-                }
-            }
-
-            if (debt.notes.isNotBlank()) {
-                Text(
-                    text = debt.notes,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (debt.isPaid) {
-                    OutlinedButton(
-                        onClick = onTogglePaid,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                    ) {
-                        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("إعادة فتح الدين")
-                    }
-                } else {
-                    Button(
-                        onClick = onTogglePaid,
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                    ) {
-                        Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("تأكيد السداد")
-                    }
-                }
-
-                IconButton(
-                    onClick = onEditClick,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = "تعديل الدين",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                IconButton(
-                    onClick = onDeleteClick,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "حذف الدين",
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SaleHistoryCard(
-    sale: SaleEntity,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        shadowElevation = 2.dp,
-        modifier = modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = "${sale.productName} (×${sale.quantitySold})",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = FormatUtils.formatDate(sale.soldAt) +
-                        " • الإجمالي: ${FormatUtils.formatCurrency(sale.totalAmount)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Text(
-                    text = "+${FormatUtils.formatCurrency(sale.totalProfit)}",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(38.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
         }
     }
 }

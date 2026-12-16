@@ -11,16 +11,18 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         ProductEntity::class,
         DebtEntity::class,
+        DebtPaymentEntity::class,
         SaleEntity::class,
         InvoiceEntity::class,
         InvoiceItemEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class StoreDatabase : RoomDatabase() {
     abstract fun productDao(): ProductDao
     abstract fun debtDao(): DebtDao
+    abstract fun debtPaymentDao(): DebtPaymentDao
     abstract fun saleDao(): SaleDao
     abstract fun invoiceDao(): InvoiceDao
 
@@ -69,6 +71,33 @@ abstract class StoreDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `paidAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `lastPaymentMethod` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `lastPaidAt` INTEGER")
+                db.execSQL("UPDATE `debts` SET `paidAmount` = `amount` WHERE `isPaid` = 1")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `debt_payments` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `debtId` INTEGER NOT NULL,
+                        `customerName` TEXT NOT NULL,
+                        `amountPaid` REAL NOT NULL,
+                        `paymentMethod` TEXT NOT NULL,
+                        `referenceNumber` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `paidAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`debtId`) REFERENCES `debts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_debt_payments_debtId` ON `debt_payments` (`debtId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): StoreDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -76,7 +105,7 @@ abstract class StoreDatabase : RoomDatabase() {
                     StoreDatabase::class.java,
                     "almasnaa_store.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

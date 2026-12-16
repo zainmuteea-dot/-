@@ -2,12 +2,15 @@ package com.example.data.repository
 
 import androidx.room.withTransaction
 import com.example.data.local.DebtEntity
+import com.example.data.local.DebtPaymentEntity
+import com.example.data.local.DebtWithPayments
 import com.example.data.local.InvoiceEntity
 import com.example.data.local.InvoiceItemEntity
 import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.StoreDatabase
+import com.example.data.model.DebtPaymentMethod
 import kotlinx.coroutines.flow.Flow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -36,17 +39,29 @@ data class InvoiceResult(
     val addedAsDebt: Boolean
 )
 
+data class DebtPaymentResult(
+    val customerName: String,
+    val amountPaid: Double,
+    val remainingAfterPayment: Double,
+    val method: DebtPaymentMethod,
+    val isFullyPaid: Boolean
+)
+
 class StoreRepository(
     private val database: StoreDatabase,
     private val imageStorage: ProductImageStorage
 ) {
     private val productDao = database.productDao()
     private val debtDao = database.debtDao()
+    private val debtPaymentDao = database.debtPaymentDao()
     private val saleDao = database.saleDao()
     private val invoiceDao = database.invoiceDao()
 
     val products: Flow<List<ProductEntity>> = productDao.getAllProducts()
     val debts: Flow<List<DebtEntity>> = debtDao.getAllDebts()
+    val debtsWithPayments: Flow<List<DebtWithPayments>> = debtDao.getAllDebtsWithPayments()
+    val debtPayments: Flow<List<DebtPaymentEntity>> = debtPaymentDao.getAllPayments()
+    val totalCollectedDebtPayments: Flow<Double> = debtPaymentDao.getTotalCollectedPayments()
     val recentSales: Flow<List<SaleEntity>> = saleDao.getRecentSales()
     val totalRealizedProfit: Flow<Double> = saleDao.getTotalRealizedProfit()
     val totalSalesCount: Flow<Int> = saleDao.getTotalSalesCount()
@@ -285,7 +300,8 @@ class StoreRepository(
     suspend fun saveDebt(debt: DebtEntity) {
         val cleaned = debt.copy(
             customerName = debt.customerName.trim(),
-            notes = debt.notes.trim()
+            notes = debt.notes.trim(),
+            isPaid = debt.isPaid || (debt.paidAmount >= debt.amount - 0.01 && debt.amount > 0.0)
         )
         if (cleaned.id == 0L) {
             debtDao.insertDebt(cleaned)
@@ -294,8 +310,129 @@ class StoreRepository(
         }
     }
 
+    suspend fun recordDebtPayment(
+        debtId: Long,
+        amountPaid: Double,
+        method: DebtPaymentMethod,
+        referenceNumber: String = "",
+        notes: String = ""
+    ): Result<DebtPaymentResult> {
+        if (amountPaid <= 0.0) {
+            return Result.failure(IllegalArgumentException("مبلغ السداد يجب أن يكون أكبر من 0"))
+        }
+
+        return try {
+            val result = database.withTransaction {
+                val current = debtDao.getDebtById(debtId)
+                    ?: throw IllegalStateException("سجل الدين غير موجود")
+                val remaining = current.remainingAmount
+                if (remaining <= 0.0 || current.isPaid) {
+                    throw IllegalStateException("هذا الدين مسدد بالكامل بالفعل")
+                }
+                if (amountPaid > remaining + 0.01) {
+                    throw IllegalArgumentException("مبلغ السداد يتجاوز المتبقي (${remaining})")
+                }
+
+                val now = System.currentTimeMillis()
+                val effectivePayment = amountPaid.coerceAtMost(remaining)
+
+                debtPaymentDao.insertPayment(
+                    DebtPaymentEntity(
+                        debtId = current.id,
+                        customerName = current.customerName,
+                        amountPaid = effectivePayment,
+                        paymentMethod = method.storageKey,
+                        referenceNumber = referenceNumber.trim(),
+                        notes = notes.trim(),
+                        paidAt = now
+                    )
+                )
+
+                val newPaidAmount = (current.paidAmount + effectivePayment).coerceAtMost(current.amount)
+                val fullyPaid = newPaidAmount >= current.amount - 0.01
+                val finalPaidAmount = if (fullyPaid) current.amount else newPaidAmount
+
+                debtDao.updateDebt(
+                    current.copy(
+                        paidAmount = finalPaidAmount,
+                        isPaid = fullyPaid,
+                        lastPaymentMethod = method.storageKey,
+                        lastPaidAt = now
+                    )
+                )
+
+                DebtPaymentResult(
+                    customerName = current.customerName,
+                    amountPaid = effectivePayment,
+                    remainingAfterPayment = (current.amount - finalPaidAmount).coerceAtLeast(0.0),
+                    method = method,
+                    isFullyPaid = fullyPaid
+                )
+            }
+            Result.success(result)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDebtPayment(paymentId: Long) {
+        database.withTransaction {
+            val payment = debtPaymentDao.getPaymentById(paymentId) ?: return@withTransaction
+            debtPaymentDao.deletePaymentById(paymentId)
+            val debt = debtDao.getDebtById(payment.debtId) ?: return@withTransaction
+            val remainingPayments = debtPaymentDao.getPaymentsForDebt(debt.id)
+            val newPaidAmount = remainingPayments.sumOf { it.amountPaid }.coerceAtMost(debt.amount)
+            val latestPayment = remainingPayments.firstOrNull()
+            debtDao.updateDebt(
+                debt.copy(
+                    paidAmount = newPaidAmount,
+                    isPaid = newPaidAmount >= debt.amount - 0.01 && debt.amount > 0.0,
+                    lastPaymentMethod = latestPayment?.paymentMethod.orEmpty(),
+                    lastPaidAt = latestPayment?.paidAt
+                )
+            )
+        }
+    }
+
     suspend fun setDebtPaid(debtId: Long, isPaid: Boolean) {
-        debtDao.setDebtPaid(debtId, isPaid)
+        database.withTransaction {
+            val current = debtDao.getDebtById(debtId) ?: return@withTransaction
+            if (isPaid) {
+                val remaining = current.remainingAmount
+                val now = System.currentTimeMillis()
+                if (remaining > 0.0) {
+                    debtPaymentDao.insertPayment(
+                        DebtPaymentEntity(
+                            debtId = current.id,
+                            customerName = current.customerName,
+                            amountPaid = remaining,
+                            paymentMethod = DebtPaymentMethod.CASH.storageKey,
+                            notes = "تسديد مباشر",
+                            paidAt = now
+                        )
+                    )
+                }
+                debtDao.updateDebt(
+                    current.copy(
+                        paidAmount = current.amount,
+                        isPaid = true,
+                        lastPaymentMethod = current.lastPaymentMethod.ifBlank { DebtPaymentMethod.CASH.storageKey },
+                        lastPaidAt = now
+                    )
+                )
+            } else {
+                val payments = debtPaymentDao.getPaymentsForDebt(current.id)
+                payments.forEach { debtPaymentDao.deletePaymentById(it.id) }
+                debtDao.updateDebt(
+                    current.copy(
+                        paidAmount = 0.0,
+                        isPaid = false,
+                        lastPaymentMethod = "",
+                        lastPaidAt = null
+                    )
+                )
+            }
+        }
     }
 
     suspend fun deleteDebt(debtId: Long) {

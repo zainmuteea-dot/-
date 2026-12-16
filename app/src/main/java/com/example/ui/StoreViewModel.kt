@@ -5,12 +5,15 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.DebtEntity
+import com.example.data.local.DebtPaymentEntity
+import com.example.data.local.DebtWithPayments
 import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.StoreDatabase
 import com.example.data.model.AppTab
 import com.example.data.model.CategoryFilter
+import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.InventoryViewMode
 import com.example.data.model.ProductCategory
 import com.example.data.repository.InvoiceCartRequestItem
@@ -18,6 +21,7 @@ import com.example.data.repository.InvoiceResult
 import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.SaleResult
 import com.example.data.repository.StoreRepository
+import com.example.ui.util.FormatUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -46,6 +50,10 @@ data class StoreUiState(
     val totalRetailValue: Double = 0.0,
     val debts: List<DebtEntity> = emptyList(),
     val visibleDebts: List<DebtEntity> = emptyList(),
+    val debtsWithPayments: List<DebtWithPayments> = emptyList(),
+    val visibleDebtsWithPayments: List<DebtWithPayments> = emptyList(),
+    val debtPayments: List<DebtPaymentEntity> = emptyList(),
+    val totalCollectedDebtPayments: Double = 0.0,
     val totalUnpaidDebts: Double = 0.0,
     val unpaidDebtsCount: Int = 0,
     val overdueDebtsCount: Int = 0,
@@ -116,6 +124,12 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         val cartDiscount: Double
     )
 
+    private data class DebtSummary(
+        val debtsWithPayments: List<DebtWithPayments>,
+        val debtPayments: List<DebtPaymentEntity>,
+        val totalCollected: Double
+    )
+
     private val filterInputsFlow = combine(
         _searchQuery,
         _selectedFilter,
@@ -143,13 +157,21 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         InvoiceSummary(invoices, invoicesCount, totalRevenue, cartQty, discount)
     }
 
+    private val debtSummaryFlow = combine(
+        repository.debtsWithPayments,
+        repository.debtPayments,
+        repository.totalCollectedDebtPayments
+    ) { debtsWithPayments, payments, totalCollected ->
+        DebtSummary(debtsWithPayments, payments, totalCollected)
+    }
+
     val uiState: StateFlow<StoreUiState> = combine(
         repository.products,
-        repository.debts,
+        debtSummaryFlow,
         salesSummaryFlow,
         invoiceAndCartFlow,
         filterInputsFlow
-    ) { products, debts, salesSummary, invoiceSummary, filters ->
+    ) { products, debtSummary, salesSummary, invoiceSummary, filters ->
         val query = filters.searchQuery.trim()
         val filtered = products.filter { product ->
             val matchesFilter = filters.selectedFilter.matches(product.category, product.stockQuantity)
@@ -170,8 +192,15 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
 
+        val debtsWithPayments = debtSummary.debtsWithPayments
+        val debts = debtsWithPayments.map { it.debt }
         val unpaidDebts = debts.filter { !it.isPaid }
-        val visibleDebts = if (filters.showPaidDebts) debts else unpaidDebts
+        val visibleDebtsWithPayments = if (filters.showPaidDebts) {
+            debtsWithPayments
+        } else {
+            debtsWithPayments.filter { !it.debt.isPaid }
+        }
+        val visibleDebts = visibleDebtsWithPayments.map { it.debt }
 
         val productsById = products.associateBy { it.id }
         val cartLines = invoiceSummary.cartQuantities.mapNotNull { (productId, requestedQty) ->
@@ -198,7 +227,11 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
             totalRetailValue = products.sumOf { it.totalStockRetailValue },
             debts = debts,
             visibleDebts = visibleDebts,
-            totalUnpaidDebts = unpaidDebts.sumOf { it.amount },
+            debtsWithPayments = debtsWithPayments,
+            visibleDebtsWithPayments = visibleDebtsWithPayments,
+            debtPayments = debtSummary.debtPayments,
+            totalCollectedDebtPayments = debtSummary.totalCollected,
+            totalUnpaidDebts = unpaidDebts.sumOf { it.remainingAmount },
             unpaidDebtsCount = unpaidDebts.size,
             overdueDebtsCount = unpaidDebts.count { it.dueDateMillis < startOfToday },
             recentSales = salesSummary.recentSales,
@@ -325,7 +358,10 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
                 dueDateMillis = dueDateMillis,
                 notes = notes,
                 isPaid = existingDebt?.isPaid ?: false,
-                createdAt = existingDebt?.createdAt ?: System.currentTimeMillis()
+                createdAt = existingDebt?.createdAt ?: System.currentTimeMillis(),
+                paidAmount = existingDebt?.paidAmount ?: 0.0,
+                lastPaymentMethod = existingDebt?.lastPaymentMethod.orEmpty(),
+                lastPaidAt = existingDebt?.lastPaidAt
             )
             repository.saveDebt(entity)
             _statusMessage.value = if (existingDebt == null) {
@@ -333,6 +369,40 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 "تم تحديث بيانات الدين"
             }
+        }
+    }
+
+    fun recordDebtPayment(
+        debt: DebtEntity,
+        amountPaid: Double,
+        method: DebtPaymentMethod,
+        referenceNumber: String,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            val result = repository.recordDebtPayment(
+                debtId = debt.id,
+                amountPaid = amountPaid,
+                method = method,
+                referenceNumber = referenceNumber,
+                notes = notes
+            )
+            result.onSuccess { paymentResult ->
+                _statusMessage.value = if (paymentResult.isFullyPaid) {
+                    "${paymentResult.method.paidLabel} • تم تسديد دين ${paymentResult.customerName} بالكامل"
+                } else {
+                    "${paymentResult.method.paidLabel} (${FormatUtils.formatCurrency(paymentResult.amountPaid)}) • المتبقي ${FormatUtils.formatCurrency(paymentResult.remainingAfterPayment)}"
+                }
+            }.onFailure { error ->
+                _statusMessage.value = error.message ?: "تعذر تسجيل السداد"
+            }
+        }
+    }
+
+    fun deleteDebtPayment(payment: DebtPaymentEntity) {
+        viewModelScope.launch {
+            repository.deleteDebtPayment(payment.id)
+            _statusMessage.value = "تم حذف عملية السداد وتحديث رصيد الدين"
         }
     }
 

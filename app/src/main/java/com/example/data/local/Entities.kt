@@ -50,7 +50,45 @@ data class DebtEntity(
     val dueDateMillis: Long,
     val notes: String = "",
     val isPaid: Boolean = false,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val paidAmount: Double = 0.0,
+    val lastPaymentMethod: String = "",
+    val lastPaidAt: Long? = null
+) {
+    val remainingAmount: Double
+        get() = if (isPaid) 0.0 else (amount - paidAmount).coerceAtLeast(0.0)
+}
+
+@Entity(
+    tableName = "debt_payments",
+    foreignKeys = [
+        ForeignKey(
+            entity = DebtEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["debtId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["debtId"])]
+)
+data class DebtPaymentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val debtId: Long,
+    val customerName: String,
+    val amountPaid: Double,
+    val paymentMethod: String,
+    val referenceNumber: String = "",
+    val notes: String = "",
+    val paidAt: Long = System.currentTimeMillis()
+)
+
+data class DebtWithPayments(
+    @Embedded val debt: DebtEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "debtId"
+    )
+    val payments: List<DebtPaymentEntity>
 )
 
 @Entity(tableName = "sales")
