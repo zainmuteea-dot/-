@@ -78,6 +78,10 @@ class ExampleRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("قسم الديون والمبيعات").assertIsDisplayed()
 
+        composeTestRule.onNodeWithTag("nav_sales").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("نقطة البيع والفواتير").assertIsDisplayed()
+
         composeTestRule.onNodeWithTag("nav_ai_assistant").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("المساعد الذكي للمتجر").assertIsDisplayed()

@@ -27,10 +27,12 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -76,6 +78,7 @@ import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.DebtsScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.ProfitTableScreen
+import com.example.ui.screens.SalesScreen
 import com.example.ui.theme.AlmasnaaStoreTheme
 import com.example.ui.theme.WarningAmber
 
@@ -119,6 +122,7 @@ fun AlmasnaaStoreApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val lastSaleResult by viewModel.lastSaleResult.collectAsStateWithLifecycle()
+    val lastInvoiceResult by viewModel.lastInvoiceResult.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
@@ -157,13 +161,14 @@ fun AlmasnaaStoreApp(
                     StoreBottomBar(
                         selectedTab = selectedTab,
                         lowStockCount = uiState.lowStockProducts.size,
+                        cartUnitsCount = uiState.cartTotalUnits,
                         unpaidDebtsCount = uiState.unpaidDebtsCount,
                         onSelectTab = viewModel::selectTab
                     )
                 }
             },
             floatingActionButton = {
-                if (selectedTab != AppTab.AI_ASSISTANT) {
+                if (selectedTab != AppTab.AI_ASSISTANT && selectedTab != AppTab.SALES) {
                     ExtendedFloatingActionButton(
                         onClick = {
                             if (selectedTab == AppTab.DEBTS) {
@@ -199,6 +204,7 @@ fun AlmasnaaStoreApp(
                     StoreNavigationRail(
                         selectedTab = selectedTab,
                         lowStockCount = uiState.lowStockProducts.size,
+                        cartUnitsCount = uiState.cartTotalUnits,
                         unpaidDebtsCount = uiState.unpaidDebtsCount,
                         onSelectTab = viewModel::selectTab
                     )
@@ -237,6 +243,21 @@ fun AlmasnaaStoreApp(
                                     onSellProductClick = { product ->
                                         sellingProduct = product
                                     }
+                                )
+                            }
+
+                            AppTab.SALES -> {
+                                SalesScreen(
+                                    uiState = uiState,
+                                    lastInvoiceResult = lastInvoiceResult,
+                                    onDismissInvoiceBanner = viewModel::dismissInvoiceBanner,
+                                    onAddToCart = viewModel::addToCart,
+                                    onDecrementCartItem = viewModel::decrementCartItem,
+                                    onRemoveFromCart = viewModel::removeFromCart,
+                                    onDiscountChange = viewModel::updateCartDiscount,
+                                    onClearCart = viewModel::clearCart,
+                                    onSubmitInvoice = viewModel::submitCartInvoice,
+                                    onDeleteInvoice = viewModel::deleteInvoice
                                 )
                             }
 
@@ -386,6 +407,7 @@ fun AlmasnaaStoreApp(
 private fun StoreBottomBar(
     selectedTab: AppTab,
     lowStockCount: Int,
+    cartUnitsCount: Int,
     unpaidDebtsCount: Int,
     onSelectTab: (AppTab) -> Unit
 ) {
@@ -400,6 +422,7 @@ private fun StoreBottomBar(
             val selected = selectedTab == tab
             val badgeCount = when (tab) {
                 AppTab.INVENTORY -> lowStockCount
+                AppTab.SALES -> cartUnitsCount
                 AppTab.DEBTS -> unpaidDebtsCount
                 AppTab.PROFIT_TABLE, AppTab.AI_ASSISTANT -> 0
             }
@@ -416,7 +439,9 @@ private fun StoreBottomBar(
                 label = {
                     Text(
                         text = tab.title,
-                        style = MaterialTheme.typography.labelMedium
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 },
                 colors = NavigationBarItemDefaults.colors(
@@ -437,6 +462,7 @@ private fun StoreBottomBar(
 private fun StoreNavigationRail(
     selectedTab: AppTab,
     lowStockCount: Int,
+    cartUnitsCount: Int,
     unpaidDebtsCount: Int,
     onSelectTab: (AppTab) -> Unit
 ) {
@@ -447,6 +473,7 @@ private fun StoreNavigationRail(
             val selected = selectedTab == tab
             val badgeCount = when (tab) {
                 AppTab.INVENTORY -> lowStockCount
+                AppTab.SALES -> cartUnitsCount
                 AppTab.DEBTS -> unpaidDebtsCount
                 AppTab.PROFIT_TABLE, AppTab.AI_ASSISTANT -> 0
             }
@@ -463,7 +490,9 @@ private fun StoreNavigationRail(
                 label = {
                     Text(
                         text = tab.title,
-                        style = MaterialTheme.typography.labelMedium
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 },
                 colors = NavigationRailItemDefaults.colors(
@@ -503,6 +532,7 @@ private fun TabIconWithBadge(
 private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector {
     return when (tab) {
         AppTab.INVENTORY -> if (selected) Icons.Filled.Inventory2 else Icons.Outlined.Inventory2
+        AppTab.SALES -> if (selected) Icons.Filled.PointOfSale else Icons.Outlined.PointOfSale
         AppTab.PROFIT_TABLE -> if (selected) Icons.Filled.TableChart else Icons.Outlined.TableChart
         AppTab.DEBTS -> if (selected) Icons.Filled.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet
         AppTab.AI_ASSISTANT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome

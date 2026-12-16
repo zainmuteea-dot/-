@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -71,4 +72,26 @@ interface SaleDao {
 
     @Query("DELETE FROM sales WHERE id = :id")
     suspend fun deleteSaleById(id: Long)
+}
+
+@Dao
+interface InvoiceDao {
+    @Transaction
+    @Query("SELECT * FROM invoices ORDER BY createdAt DESC, id DESC")
+    fun getAllInvoicesWithItems(): Flow<List<InvoiceWithItems>>
+
+    @Query("SELECT COUNT(*) FROM invoices")
+    fun getInvoicesCount(): Flow<Int>
+
+    @Query("SELECT COALESCE(SUM(totalAmount), 0.0) FROM invoices")
+    fun getTotalInvoicesRevenue(): Flow<Double>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInvoice(invoice: InvoiceEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertInvoiceItems(items: List<InvoiceItemEntity>)
+
+    @Query("DELETE FROM invoices WHERE id = :id")
+    suspend fun deleteInvoiceById(id: Long)
 }

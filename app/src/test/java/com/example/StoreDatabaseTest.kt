@@ -7,6 +7,7 @@ import com.example.data.local.DebtEntity
 import com.example.data.local.ProductEntity
 import com.example.data.local.StoreDatabase
 import com.example.data.model.ProductCategory
+import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.StoreRepository
 import kotlinx.coroutines.flow.first
@@ -146,5 +147,61 @@ class StoreDatabaseTest {
 
         repository.deleteDebt(inserted.id)
         assertNull(database.debtDao().getDebtById(inserted.id))
+    }
+
+    @Test
+    fun `record multi-item invoice updates stock, saves items, and creates debt when credit`() = runBlocking {
+        val p1 = database.productDao().insertProduct(
+            ProductEntity(
+                name = "حقيبة مدرسية",
+                category = ProductCategory.STATIONERY.storageKey,
+                wholesalePrice = 4000.0,
+                retailPrice = 5500.0,
+                stockQuantity = 6
+            )
+        )
+        val p2 = database.productDao().insertProduct(
+            ProductEntity(
+                name = "شاحن سريع",
+                category = ProductCategory.ELECTRONICS.storageKey,
+                wholesalePrice = 1500.0,
+                retailPrice = 2500.0,
+                stockQuantity = 10
+            )
+        )
+
+        val result = repository.recordInvoice(
+            items = listOf(
+                InvoiceCartRequestItem(productId = p1, quantity = 2),
+                InvoiceCartRequestItem(productId = p2, quantity = 3)
+            ),
+            discount = 500.0,
+            customerName = "خالد منصور",
+            recordAsDebt = true,
+            notes = "فاتورة تجريبية"
+        )
+
+        assertTrue(result.isSuccess)
+        val invoiceResult = result.getOrThrow()
+        assertEquals(5, invoiceResult.itemCount)
+        assertEquals(18000.0, invoiceResult.totalAmount, 0.01)
+        assertEquals(5500.0, invoiceResult.totalProfit, 0.01)
+        assertTrue(invoiceResult.addedAsDebt)
+
+        assertEquals(4, database.productDao().getProductById(p1)?.stockQuantity)
+        assertEquals(7, database.productDao().getProductById(p2)?.stockQuantity)
+
+        val storedInvoices = repository.invoicesWithItems.first()
+        assertEquals(1, storedInvoices.size)
+        assertEquals(2, storedInvoices.first().items.size)
+        assertEquals(1, repository.invoicesCount.first())
+        assertEquals(18000.0, repository.totalInvoicesRevenue.first(), 0.01)
+
+        val debts = repository.debts.first()
+        assertEquals(1, debts.size)
+        assertEquals(18000.0, debts.first().amount, 0.01)
+
+        repository.deleteInvoice(invoiceResult.invoiceId)
+        assertTrue(repository.invoicesWithItems.first().isEmpty())
     }
 }

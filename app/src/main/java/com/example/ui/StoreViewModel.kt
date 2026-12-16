@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.DebtEntity
+import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.StoreDatabase
@@ -12,6 +13,8 @@ import com.example.data.model.AppTab
 import com.example.data.model.CategoryFilter
 import com.example.data.model.InventoryViewMode
 import com.example.data.model.ProductCategory
+import com.example.data.repository.InvoiceCartRequestItem
+import com.example.data.repository.InvoiceResult
 import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.SaleResult
 import com.example.data.repository.StoreRepository
@@ -23,6 +26,14 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
+
+data class CartLineUi(
+    val product: ProductEntity,
+    val quantity: Int
+) {
+    val lineTotal: Double get() = product.retailPrice * quantity
+    val lineProfit: Double get() = product.unitProfit * quantity
+}
 
 data class StoreUiState(
     val allProducts: List<ProductEntity> = emptyList(),
@@ -41,6 +52,15 @@ data class StoreUiState(
     val recentSales: List<SaleEntity> = emptyList(),
     val totalSalesCount: Int = 0,
     val totalRealizedProfit: Double = 0.0,
+    val cartLines: List<CartLineUi> = emptyList(),
+    val cartTotalUnits: Int = 0,
+    val cartSubtotal: Double = 0.0,
+    val cartDiscount: Double = 0.0,
+    val cartTotalAmount: Double = 0.0,
+    val cartExpectedProfit: Double = 0.0,
+    val invoices: List<InvoiceWithItems> = emptyList(),
+    val invoicesCount: Int = 0,
+    val totalInvoicesRevenue: Double = 0.0,
     val searchQuery: String = "",
     val selectedFilter: CategoryFilter = CategoryFilter.ALL,
     val inventoryViewMode: InventoryViewMode = InventoryViewMode.CARDS,
@@ -63,8 +83,14 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
     private val _inventoryViewMode = MutableStateFlow(InventoryViewMode.CARDS)
     private val _showPaidDebts = MutableStateFlow(false)
 
+    private val _cartQuantities = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val _cartDiscount = MutableStateFlow(0.0)
+
     private val _lastSaleResult = MutableStateFlow<SaleResult?>(null)
     val lastSaleResult: StateFlow<SaleResult?> = _lastSaleResult.asStateFlow()
+
+    private val _lastInvoiceResult = MutableStateFlow<InvoiceResult?>(null)
+    val lastInvoiceResult: StateFlow<InvoiceResult?> = _lastInvoiceResult.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -80,6 +106,14 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         val recentSales: List<SaleEntity>,
         val totalSalesCount: Int,
         val totalRealizedProfit: Double
+    )
+
+    private data class InvoiceSummary(
+        val invoices: List<InvoiceWithItems>,
+        val invoicesCount: Int,
+        val totalInvoicesRevenue: Double,
+        val cartQuantities: Map<Long, Int>,
+        val cartDiscount: Double
     )
 
     private val filterInputsFlow = combine(
@@ -99,12 +133,23 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         SalesSummary(recentSales, totalCount, totalProfit)
     }
 
+    private val invoiceAndCartFlow = combine(
+        repository.invoicesWithItems,
+        repository.invoicesCount,
+        repository.totalInvoicesRevenue,
+        _cartQuantities,
+        _cartDiscount
+    ) { invoices, invoicesCount, totalRevenue, cartQty, discount ->
+        InvoiceSummary(invoices, invoicesCount, totalRevenue, cartQty, discount)
+    }
+
     val uiState: StateFlow<StoreUiState> = combine(
         repository.products,
         repository.debts,
         salesSummaryFlow,
+        invoiceAndCartFlow,
         filterInputsFlow
-    ) { products, debts, salesSummary, filters ->
+    ) { products, debts, salesSummary, invoiceSummary, filters ->
         val query = filters.searchQuery.trim()
         val filtered = products.filter { product ->
             val matchesFilter = filters.selectedFilter.matches(product.category, product.stockQuantity)
@@ -128,6 +173,20 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         val unpaidDebts = debts.filter { !it.isPaid }
         val visibleDebts = if (filters.showPaidDebts) debts else unpaidDebts
 
+        val productsById = products.associateBy { it.id }
+        val cartLines = invoiceSummary.cartQuantities.mapNotNull { (productId, requestedQty) ->
+            val product = productsById[productId] ?: return@mapNotNull null
+            if (product.stockQuantity <= 0 || requestedQty <= 0) return@mapNotNull null
+            CartLineUi(
+                product = product,
+                quantity = requestedQty.coerceAtMost(product.stockQuantity)
+            )
+        }
+        val cartSubtotal = cartLines.sumOf { it.lineTotal }
+        val effectiveDiscount = invoiceSummary.cartDiscount.coerceIn(0.0, cartSubtotal)
+        val cartTotalAmount = (cartSubtotal - effectiveDiscount).coerceAtLeast(0.0)
+        val cartExpectedProfit = cartLines.sumOf { it.lineProfit } - effectiveDiscount
+
         StoreUiState(
             allProducts = products,
             filteredProducts = filtered,
@@ -145,6 +204,15 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
             recentSales = salesSummary.recentSales,
             totalSalesCount = salesSummary.totalSalesCount,
             totalRealizedProfit = salesSummary.totalRealizedProfit,
+            cartLines = cartLines,
+            cartTotalUnits = cartLines.sumOf { it.quantity },
+            cartSubtotal = cartSubtotal,
+            cartDiscount = effectiveDiscount,
+            cartTotalAmount = cartTotalAmount,
+            cartExpectedProfit = cartExpectedProfit,
+            invoices = invoiceSummary.invoices,
+            invoicesCount = invoiceSummary.invoicesCount,
+            totalInvoicesRevenue = invoiceSummary.totalInvoicesRevenue,
             searchQuery = filters.searchQuery,
             selectedFilter = filters.selectedFilter,
             inventoryViewMode = filters.viewMode,
@@ -287,8 +355,97 @@ class StoreViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addToCart(product: ProductEntity) {
+        if (product.stockQuantity <= 0) {
+            _statusMessage.value = "الصنف \"${product.name}\" نفد من المخزون"
+            return
+        }
+        val currentMap = _cartQuantities.value.toMutableMap()
+        val currentQty = currentMap[product.id] ?: 0
+        if (currentQty >= product.stockQuantity) {
+            _statusMessage.value = "وصلت للحد الأقصى المتوفر في المخزون (${product.stockQuantity})"
+            return
+        }
+        currentMap[product.id] = currentQty + 1
+        _cartQuantities.value = currentMap
+    }
+
+    fun decrementCartItem(productId: Long) {
+        val currentMap = _cartQuantities.value.toMutableMap()
+        val currentQty = currentMap[productId] ?: return
+        if (currentQty <= 1) {
+            currentMap.remove(productId)
+        } else {
+            currentMap[productId] = currentQty - 1
+        }
+        _cartQuantities.value = currentMap
+    }
+
+    fun removeFromCart(productId: Long) {
+        val currentMap = _cartQuantities.value.toMutableMap()
+        if (currentMap.remove(productId) != null) {
+            _cartQuantities.value = currentMap
+        }
+    }
+
+    fun updateCartDiscount(discount: Double) {
+        _cartDiscount.value = discount.coerceAtLeast(0.0)
+    }
+
+    fun clearCart() {
+        _cartQuantities.value = emptyMap()
+        _cartDiscount.value = 0.0
+    }
+
+    fun submitCartInvoice(
+        customerName: String,
+        recordAsDebt: Boolean,
+        dueDateMillis: Long?,
+        notes: String
+    ) {
+        val cartLines = uiState.value.cartLines
+        if (cartLines.isEmpty()) {
+            _statusMessage.value = "السلة فارغة، أضف صنفاً واحداً على الأقل"
+            return
+        }
+        val requestItems = cartLines.map { line ->
+            InvoiceCartRequestItem(productId = line.product.id, quantity = line.quantity)
+        }
+        val discount = uiState.value.cartDiscount
+
+        viewModelScope.launch {
+            val result = repository.recordInvoice(
+                items = requestItems,
+                discount = discount,
+                customerName = customerName,
+                recordAsDebt = recordAsDebt,
+                debtDueDateMillis = dueDateMillis,
+                notes = notes
+            )
+            result.onSuccess { invoiceResult ->
+                _cartQuantities.value = emptyMap()
+                _cartDiscount.value = 0.0
+                _lastInvoiceResult.value = invoiceResult
+                _statusMessage.value = "تم تسجيل الفاتورة ${invoiceResult.invoiceNumber} بنجاح"
+            }.onFailure { error ->
+                _statusMessage.value = error.message ?: "تعذر تسجيل الفاتورة"
+            }
+        }
+    }
+
+    fun deleteInvoice(invoiceId: Long) {
+        viewModelScope.launch {
+            repository.deleteInvoice(invoiceId)
+            _statusMessage.value = "تم حذف الفاتورة من السجل"
+        }
+    }
+
     fun dismissSaleBanner() {
         _lastSaleResult.value = null
+    }
+
+    fun dismissInvoiceBanner() {
+        _lastInvoiceResult.value = null
     }
 
     fun dismissStatusMessage() {

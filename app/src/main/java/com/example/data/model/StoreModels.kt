@@ -44,7 +44,8 @@ enum class InventoryViewMode {
 
 enum class AppTab(val title: String) {
     INVENTORY("المخزون"),
-    PROFIT_TABLE("جدول الأرباح"),
+    SALES("المبيعات"),
+    PROFIT_TABLE("الأرباح"),
     DEBTS("الديون"),
     AI_ASSISTANT("المساعد")
 }

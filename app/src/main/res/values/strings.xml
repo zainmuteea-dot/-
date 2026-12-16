@@ -17,4 +17,5 @@
     <string name="add_debt">إضافة دين</string>
     <string name="search_hint">ابحث باسم الصنف أو الباركود...</string>
     <string name="tab_ai">المساعد الذكي</string>
+    <string name="tab_sales">المبيعات</string>
 </resources>

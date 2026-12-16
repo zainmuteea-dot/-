@@ -1,7 +1,11 @@
 package com.example.data.local
 
+import androidx.room.Embedded
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
+import androidx.room.Relation
 import com.example.data.model.ProductCategory
 
 @Entity(tableName = "products")
@@ -60,4 +64,52 @@ data class SaleEntity(
     val totalAmount: Double,
     val totalProfit: Double,
     val soldAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "invoices")
+data class InvoiceEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val invoiceNumber: String,
+    val customerName: String = "",
+    val paymentMethod: String = "CASH",
+    val subtotal: Double,
+    val discount: Double = 0.0,
+    val totalAmount: Double,
+    val totalProfit: Double,
+    val itemCount: Int,
+    val notes: String = "",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "invoice_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = InvoiceEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["invoiceId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["invoiceId"])]
+)
+data class InvoiceItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val invoiceId: Long,
+    val productId: Long,
+    val productName: String,
+    val quantity: Int,
+    val unitWholesalePrice: Double,
+    val unitRetailPrice: Double,
+    val lineTotal: Double,
+    val lineProfit: Double
+)
+
+data class InvoiceWithItems(
+    @Embedded val invoice: InvoiceEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "invoiceId"
+    )
+    val items: List<InvoiceItemEntity>
 )
