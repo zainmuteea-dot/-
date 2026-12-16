@@ -12,6 +12,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Create dummy google-services.json
+        run: |
+          echo '{"project_info":{"project_number":"123456","project_id":"almusnaa-dummy","storage_bucket":"dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456:android:abcdef","android_client_info":{"package_name":"com.almusnaa.store"}},"api_key":[{"current_key":"dummy"}]}]}' > app/google-services.json
+
+      - name: Create debug keystore
+        run: |
+          keytool -genkey -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
       - run: chmod +x gradlew
       - run: ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
