@@ -144,15 +144,27 @@ fun StoreDashboardHeader(
                                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
+                                val isOffline = uiState.syncStatus == com.example.data.model.CloudSyncStatus.OFFLINE ||
+                                    uiState.syncStatus == com.example.data.model.CloudSyncStatus.ERROR
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.testTag("dashboard_sync_status")
                                 ) {
-                                    AnimatedPulseDot()
+                                    if (isOffline) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFFFD54F))
+                                        )
+                                    } else {
+                                        AnimatedPulseDot()
+                                    }
                                     Text(
-                                        text = "تخزين محلي • أدوات مكتبية وإلكترونيات وألعاب",
+                                        text = "${uiState.syncStatus.shortLabel} • أدوات مكتبية وإلكترونيات وألعاب",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.90f),
+                                        color = if (isOffline) Color(0xFFFFF59D) else Color.White.copy(alpha = 0.92f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )

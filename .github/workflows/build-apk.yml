@@ -22,10 +22,11 @@ jobs:
             printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
           fi
 
-      - name: Ensure google-services.json exists
+      - name: Verify real google-services.json exists
         run: |
           if [ ! -f app/google-services.json ]; then
-            echo '{"project_info":{"project_number":"123456","project_id":"almusnaa-dummy","storage_bucket":"dummy.appspot.com"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456:android:abcdef","android_client_info":{"package_name":"com.aistudio.almasnaastore.celkzo"}},"api_key":[{"current_key":"dummy"}]}]}' > app/google-services.json
+            echo "ERROR: app/google-services.json is missing!"
+            exit 1
           fi
 
       - name: Prepare debug keystore
@@ -43,6 +44,7 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - run: rm -f app/src/main/java/com/example/ai/AppCheckInit.kt
       - run: chmod +x gradlew
       - run: ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4

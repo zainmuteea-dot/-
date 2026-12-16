@@ -1,0 +1,199 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Store inventory item with wholesale/retail pricing and live stock count.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "wholesalePrice": { "type": "number" },
+        "retailPrice": { "type": "number" },
+        "stockQuantity": { "type": "integer" },
+        "barcode": { "type": "string" },
+        "imagePath": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "category", "wholesalePrice", "retailPrice", "stockQuantity", "barcode", "imagePath", "createdAt", "updatedAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Individual product sale entry for realized profit and reporting.",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "integer" },
+        "productName": { "type": "string" },
+        "quantitySold": { "type": "integer" },
+        "unitWholesalePrice": { "type": "number" },
+        "unitRetailPrice": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "totalProfit": { "type": "number" },
+        "cashierName": { "type": "string" },
+        "soldAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["productId", "productName", "quantitySold", "unitWholesalePrice", "unitRetailPrice", "totalAmount", "totalProfit", "cashierName", "soldAt", "createdAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "POS multi-item invoice with embedded line items.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string" },
+        "customerName": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "totalProfit": { "type": "number" },
+        "itemCount": { "type": "integer" },
+        "cashierName": { "type": "string" },
+        "notes": { "type": "string" },
+        "items": { "type": "array" },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["invoiceNumber", "customerName", "paymentMethod", "subtotal", "discount", "totalAmount", "totalProfit", "itemCount", "cashierName", "notes", "items", "createdAtMillis", "createdAt"]
+    },
+    "Debt": {
+      "title": "Debt",
+      "description": "Customer credit/debt record with payment tracking.",
+      "type": "object",
+      "properties": {
+        "customerName": { "type": "string" },
+        "amount": { "type": "number" },
+        "dueDateMillis": { "type": "integer" },
+        "notes": { "type": "string" },
+        "isPaid": { "type": "boolean" },
+        "paidAmount": { "type": "number" },
+        "lastPaymentMethod": { "type": "string" },
+        "lastPaidAt": { "type": "integer" },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerName", "amount", "dueDateMillis", "notes", "isPaid", "paidAmount", "lastPaymentMethod", "lastPaidAt", "createdAtMillis", "createdAt", "updatedAt"]
+    },
+    "DebtPayment": {
+      "title": "DebtPayment",
+      "description": "Customer debt installment or full payment record.",
+      "type": "object",
+      "properties": {
+        "debtId": { "type": "integer" },
+        "customerName": { "type": "string" },
+        "amountPaid": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "notes": { "type": "string" },
+        "paidAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["debtId", "customerName", "amountPaid", "paymentMethod", "referenceNumber", "notes", "paidAt", "createdAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Wholesale supplier directory entry.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "category": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "phone", "category", "notes", "createdAtMillis", "createdAt", "updatedAt"]
+    },
+    "SupplierDebt": {
+      "title": "SupplierDebt",
+      "description": "Amount owed to a wholesale supplier.",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "integer" },
+        "supplierName": { "type": "string" },
+        "description": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueDateMillis": { "type": "integer" },
+        "isSettled": { "type": "boolean" },
+        "lastPaymentMethod": { "type": "string" },
+        "lastPaidAt": { "type": "integer" },
+        "notes": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["supplierId", "supplierName", "description", "totalAmount", "paidAmount", "dueDateMillis", "isSettled", "lastPaymentMethod", "lastPaidAt", "notes", "createdAtMillis", "createdAt", "updatedAt"]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Payment made to a supplier against a supplier debt.",
+      "type": "object",
+      "properties": {
+        "supplierId": { "type": "integer" },
+        "supplierDebtId": { "type": "integer" },
+        "supplierName": { "type": "string" },
+        "amountPaid": { "type": "number" },
+        "paymentMethod": { "type": "string" },
+        "referenceNumber": { "type": "string" },
+        "notes": { "type": "string" },
+        "paidAt": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["supplierId", "supplierDebtId", "supplierName", "amountPaid", "paymentMethod", "referenceNumber", "notes", "paidAt", "createdAt"]
+    },
+    "StorePinsConfig": {
+      "title": "StorePinsConfig",
+      "description": "Role-based PIN access codes synced across store devices.",
+      "type": "object",
+      "properties": {
+        "managerPin": { "type": "string" },
+        "cashierPin": { "type": "string" },
+        "inventoryPin": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["managerPin", "cashierPin", "inventoryPin", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Store inventory items scoped to the signed-in store Google account."
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Realized sales entries for profit reports and account statements."
+    },
+    "/users/{userId}/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "POS invoices with embedded line items."
+    },
+    "/users/{userId}/debts/{debtId}": {
+      "schema": { "$ref": "#/entities/Debt" },
+      "description": "Customer debts."
+    },
+    "/users/{userId}/debt_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/DebtPayment" },
+      "description": "Customer debt installment payments."
+    },
+    "/users/{userId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Wholesale suppliers."
+    },
+    "/users/{userId}/supplier_debts/{supplierDebtId}": {
+      "schema": { "$ref": "#/entities/SupplierDebt" },
+      "description": "Amounts owed to suppliers."
+    },
+    "/users/{userId}/supplier_payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/SupplierPayment" },
+      "description": "Payments sent to suppliers."
+    },
+    "/users/{userId}/store_config/{configId}": {
+      "schema": { "$ref": "#/entities/StorePinsConfig" },
+      "description": "Store PIN access configuration (pins document)."
+    }
+  }
+}

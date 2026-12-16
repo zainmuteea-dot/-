@@ -6,46 +6,25 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Inventory2
-import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.outlined.AccountBalanceWallet
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Inventory2
-import androidx.compose.material.icons.outlined.PointOfSale
-import androidx.compose.material.icons.outlined.TableChart
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -53,16 +32,24 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.firebase.FirestoreProvider
+import com.example.data.firebase.GoogleAuthHelper
+import com.example.data.firebase.NetworkSyncMonitor
+import com.example.data.firebase.authStateFlow
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.ProductEntity
@@ -70,8 +57,16 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.AppTab
+import com.example.data.model.PinSessionStorage
+import com.example.data.model.UserRole
+import com.example.data.repository.FirestoreStoreRepository
+import com.example.data.repository.ProductImageStorage
 import com.example.ui.StoreAiViewModel
+import com.example.ui.StoreUiState
 import com.example.ui.StoreViewModel
+import com.example.ui.components.StoreBottomBar
+import com.example.ui.components.StoreNavigationRail
+import com.example.ui.components.StoreRoleTopBar
 import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.dialogs.CashierLoginDialog
 import com.example.ui.dialogs.ConfirmDeleteDialog
@@ -84,12 +79,18 @@ import com.example.ui.dialogs.SupplierDebtFormDialog
 import com.example.ui.dialogs.SupplierFormDialog
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.DebtsScreen
+import com.example.ui.screens.GoogleAuthScreen
 import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.PinLoginScreen
 import com.example.ui.screens.ProfitTableScreen
 import com.example.ui.screens.SalesScreen
+import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SuppliersScreen
 import com.example.ui.theme.AlmasnaaStoreTheme
-import com.example.ui.theme.WarningAmber
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,7 +98,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             AlmasnaaStoreTheme {
-                AlmasnaaStoreApp()
+                AlmasnaaRootGate()
             }
         }
     }
@@ -108,7 +109,7 @@ class MainActivity : ComponentActivity() {
 fun StoreAppPreview() {
     AlmasnaaStoreTheme {
         InventoryScreen(
-            uiState = com.example.ui.StoreUiState(),
+            uiState = StoreUiState(),
             lastSaleResult = null,
             onDismissSaleBanner = {},
             onSearchQueryChange = {},
@@ -123,12 +124,99 @@ fun StoreAppPreview() {
 }
 
 @Composable
-fun AlmasnaaStoreApp(
-    viewModel: StoreViewModel = viewModel(),
+fun AlmasnaaRootGate() {
+    val currentUser by Firebase.auth.authStateFlow().collectAsStateWithLifecycle(
+        initialValue = Firebase.auth.currentUser
+    )
+
+    val signedInUser = currentUser
+    if (signedInUser == null) {
+        GoogleAuthScreen()
+    } else {
+        key(signedInUser.uid) {
+            AuthenticatedStoreHost(user = signedInUser)
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedStoreHost(
+    user: FirebaseUser,
     aiViewModel: StoreAiViewModel = viewModel()
+) {
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    val scope = rememberCoroutineScope()
+
+    val viewModel: StoreViewModel = viewModel(
+        key = user.uid,
+        factory = viewModelFactory {
+            initializer {
+                val networkMonitor = NetworkSyncMonitor(appContext)
+                val imageStorage = ProductImageStorage(appContext)
+                val pinStorage = PinSessionStorage(appContext)
+                val repository = FirestoreStoreRepository(
+                    db = FirestoreProvider.getDatabase(appContext),
+                    userId = user.uid,
+                    imageStorage = imageStorage,
+                    isOnlineProvider = { networkMonitor.isOnline.value }
+                )
+                StoreViewModel(
+                    repository = repository,
+                    currentUserId = user.uid,
+                    imageStorage = imageStorage,
+                    networkMonitor = networkMonitor,
+                    pinSessionStorage = pinStorage
+                )
+            }
+        }
+    )
+
+    val activeRole by viewModel.activeRole.collectAsStateWithLifecycle()
+    val pinConfig by viewModel.pinConfig.collectAsStateWithLifecycle()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val role = activeRole
+    if (role == null) {
+        PinLoginScreen(
+            pinConfig = pinConfig,
+            userEmail = user.email,
+            syncStatus = uiState.syncStatus,
+            onLoginWithPin = viewModel::loginWithPin,
+            onSwitchGoogleAccount = {
+                scope.launch {
+                    viewModel.logoutPinSession()
+                    GoogleAuthHelper.signOut(context)
+                }
+            }
+        )
+    } else {
+        AlmasnaaStoreApp(
+            user = user,
+            activeRole = role,
+            viewModel = viewModel,
+            aiViewModel = aiViewModel,
+            onSignOutGoogle = {
+                scope.launch {
+                    viewModel.logoutPinSession()
+                    GoogleAuthHelper.signOut(context)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun AlmasnaaStoreApp(
+    user: FirebaseUser,
+    activeRole: UserRole,
+    viewModel: StoreViewModel,
+    aiViewModel: StoreAiViewModel,
+    onSignOutGoogle: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val pinConfig by viewModel.pinConfig.collectAsStateWithLifecycle()
     val lastSaleResult by viewModel.lastSaleResult.collectAsStateWithLifecycle()
     val lastInvoiceResult by viewModel.lastInvoiceResult.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -136,6 +224,13 @@ fun AlmasnaaStoreApp(
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val allowedTabs = activeRole.allowedTabs
+
+    LaunchedEffect(activeRole, selectedTab) {
+        if (selectedTab !in allowedTabs && allowedTabs.isNotEmpty()) {
+            viewModel.selectTab(allowedTabs.first())
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -144,6 +239,7 @@ fun AlmasnaaStoreApp(
         }
     }
 
+    var showSettingsScreen by remember { mutableStateOf(false) }
     var showProductForm by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -168,238 +264,260 @@ fun AlmasnaaStoreApp(
 
     var showCashierLoginDialog by remember { mutableStateOf(false) }
 
-    BackHandler(enabled = showSuppliersScreen) {
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen) {
         showSuppliersScreen = false
     }
 
-    BackHandler(enabled = !showSuppliersScreen && selectedTab != AppTab.INVENTORY) {
-        viewModel.selectTab(AppTab.INVENTORY)
+    BackHandler(
+        enabled = !showSettingsScreen && !showSuppliersScreen &&
+            allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
+    ) {
+        viewModel.selectTab(allowedTabs.first())
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 840.dp
 
-        if (showSuppliersScreen) {
-            SuppliersScreen(
-                uiState = uiState,
-                onBackClick = { showSuppliersScreen = false },
-                onAddSupplierClick = {
-                    editingSupplier = null
-                    showSupplierForm = true
-                },
-                onEditSupplierClick = { supplier ->
-                    editingSupplier = supplier
-                    showSupplierForm = true
-                },
-                onDeleteSupplierClick = { supplier ->
-                    deletingSupplier = supplier
-                },
-                onAddSupplierDebtClick = { supplier ->
-                    preselectedSupplierForDebt = supplier
-                    editingSupplierDebt = null
-                    showSupplierDebtForm = true
-                },
-                onEditSupplierDebtClick = { debt ->
-                    preselectedSupplierForDebt = null
-                    editingSupplierDebt = debt
-                    showSupplierDebtForm = true
-                },
-                onDeleteSupplierDebtClick = { debt ->
-                    deletingSupplierDebt = debt
-                },
-                onRecordSupplierPaymentClick = { debt ->
-                    payingSupplierDebt = debt
-                },
-                onDeleteSupplierPaymentClick = { payment ->
-                    deletingSupplierPayment = payment
-                },
-                snackbarHostState = snackbarHostState
-            )
-        } else {
-
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            containerColor = MaterialTheme.colorScheme.background,
-            snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            bottomBar = {
-                if (!useNavigationRail) {
-                    StoreBottomBar(
-                        selectedTab = selectedTab,
-                        lowStockCount = uiState.lowStockProducts.size,
-                        cartUnitsCount = uiState.cartTotalUnits,
-                        unpaidDebtsCount = uiState.unpaidDebtsCount,
-                        onSelectTab = viewModel::selectTab
-                    )
-                }
-            },
-            floatingActionButton = {
-                if (selectedTab != AppTab.AI_ASSISTANT && selectedTab != AppTab.SALES) {
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            if (selectedTab == AppTab.DEBTS) {
-                                editingDebt = null
-                                showDebtForm = true
-                            } else {
-                                editingProduct = null
-                                showProductForm = true
-                            }
-                        },
-                        shape = RoundedCornerShape(16.dp),
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                        text = {
-                            Text(
-                                text = if (selectedTab == AppTab.DEBTS) "إضافة دين" else "إضافة صنف",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        },
-                        modifier = Modifier.testTag("main_fab")
-                    )
-                }
+        when {
+            showSettingsScreen -> {
+                SettingsScreen(
+                    activeRole = activeRole,
+                    pinConfig = pinConfig,
+                    userEmail = user.email,
+                    userDisplayName = user.displayName,
+                    syncStatus = uiState.syncStatus,
+                    snackbarHostState = snackbarHostState,
+                    onBackClick = { showSettingsScreen = false },
+                    onLogoutPinClick = {
+                        showSettingsScreen = false
+                        viewModel.logoutPinSession()
+                    },
+                    onUpdatePinConfig = { newPins -> viewModel.updatePinConfig(newPins) },
+                    onSignOutGoogleClick = {
+                        showSettingsScreen = false
+                        onSignOutGoogle()
+                    }
+                )
             }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .emeraldAmbientBackdrop()
-                    .padding(innerPadding)
-            ) {
-                if (useNavigationRail) {
-                    StoreNavigationRail(
-                        selectedTab = selectedTab,
-                        lowStockCount = uiState.lowStockProducts.size,
-                        cartUnitsCount = uiState.cartTotalUnits,
-                        unpaidDebtsCount = uiState.unpaidDebtsCount,
-                        onSelectTab = viewModel::selectTab
-                    )
+
+            showSuppliersScreen -> {
+                SuppliersScreen(
+                    uiState = uiState,
+                    onBackClick = { showSuppliersScreen = false },
+                    onAddSupplierClick = {
+                        editingSupplier = null
+                        showSupplierForm = true
+                    },
+                    onEditSupplierClick = { supplier ->
+                        editingSupplier = supplier
+                        showSupplierForm = true
+                    },
+                    onDeleteSupplierClick = { deletingSupplier = it },
+                    onAddSupplierDebtClick = { supplier ->
+                        preselectedSupplierForDebt = supplier
+                        editingSupplierDebt = null
+                        showSupplierDebtForm = true
+                    },
+                    onEditSupplierDebtClick = { debt ->
+                        preselectedSupplierForDebt = null
+                        editingSupplierDebt = debt
+                        showSupplierDebtForm = true
+                    },
+                    onDeleteSupplierDebtClick = { deletingSupplierDebt = it },
+                    onRecordSupplierPaymentClick = { payingSupplierDebt = it },
+                    onDeleteSupplierPaymentClick = { deletingSupplierPayment = it },
+                    snackbarHostState = snackbarHostState
+                )
+            }
+
+            else -> {
+                val showFab = when (selectedTab) {
+                    AppTab.INVENTORY, AppTab.PROFIT_TABLE -> activeRole.canManageInventory
+                    AppTab.DEBTS -> activeRole.canManageDebts
+                    AppTab.SALES, AppTab.AI_ASSISTANT -> false
                 }
 
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    AnimatedContent(
-                        targetState = selectedTab,
-                        transitionSpec = {
-                            (fadeIn(animationSpec = tween(220)) +
-                                slideInVertically(animationSpec = tween(220)) { it / 28 })
-                                .togetherWith(fadeOut(animationSpec = tween(160)))
-                        },
-                        label = "tab_transition"
-                    ) { tab ->
-                        when (tab) {
-                            AppTab.INVENTORY -> {
-                                InventoryScreen(
-                                    uiState = uiState,
-                                    lastSaleResult = lastSaleResult,
-                                    onDismissSaleBanner = viewModel::dismissSaleBanner,
-                                    onSearchQueryChange = viewModel::updateSearchQuery,
-                                    onCategoryFilterSelected = viewModel::selectCategoryFilter,
-                                    onViewModeChange = viewModel::setInventoryViewMode,
-                                    onAddProductClick = {
-                                        editingProduct = null
-                                        showProductForm = true
-                                    },
-                                    onEditProductClick = { product ->
-                                        editingProduct = product
-                                        showProductForm = true
-                                    },
-                                    onDeleteProductClick = { product ->
-                                        deletingProduct = product
-                                    },
-                                    onSellProductClick = { product ->
-                                        sellingProduct = product
-                                    }
-                                )
-                            }
-
-                            AppTab.SALES -> {
-                                SalesScreen(
-                                    uiState = uiState,
-                                    lastInvoiceResult = lastInvoiceResult,
-                                    onDismissInvoiceBanner = viewModel::dismissInvoiceBanner,
-                                    onAddToCart = viewModel::addToCart,
-                                    onDecrementCartItem = viewModel::decrementCartItem,
-                                    onRemoveFromCart = viewModel::removeFromCart,
-                                    onDiscountChange = viewModel::updateCartDiscount,
-                                    onClearCart = viewModel::clearCart,
-                                    onSubmitInvoice = viewModel::submitCartInvoice,
-                                    onDeleteInvoice = viewModel::deleteInvoice,
-                                    onQuickCashierSell = { product -> viewModel.quickCashierSell(product) },
-                                    onOpenCashierLogin = { showCashierLoginDialog = true },
-                                    onLockCashier = viewModel::lockCashier,
-                                    onUnlockCashier = viewModel::loginCashier
-                                )
-                            }
-
-                            AppTab.PROFIT_TABLE -> {
-                                ProfitTableScreen(
-                                    uiState = uiState,
-                                    onAddProductClick = {
-                                        editingProduct = null
-                                        showProductForm = true
-                                    },
-                                    onSellProductClick = { product ->
-                                        sellingProduct = product
-                                    },
-                                    onEditProductClick = { product ->
-                                        editingProduct = product
-                                        showProductForm = true
-                                    }
-                                )
-                            }
-
-                            AppTab.DEBTS -> {
-                                DebtsScreen(
-                                    uiState = uiState,
-                                    onShowPaidToggle = viewModel::setShowPaidDebts,
-                                    onAddDebtClick = {
+                Scaffold(
+                    contentWindowInsets = WindowInsets.safeDrawing,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+                    topBar = {
+                        StoreRoleTopBar(
+                            activeRole = activeRole,
+                            syncStatus = uiState.syncStatus,
+                            onOpenSettingsClick = { showSettingsScreen = true }
+                        )
+                    },
+                    bottomBar = {
+                        if (!useNavigationRail) {
+                            StoreBottomBar(
+                                allowedTabs = allowedTabs,
+                                selectedTab = selectedTab,
+                                lowStockCount = uiState.lowStockProducts.size,
+                                cartUnitsCount = uiState.cartTotalUnits,
+                                unpaidDebtsCount = uiState.unpaidDebtsCount,
+                                onSelectTab = viewModel::selectTab
+                            )
+                        }
+                    },
+                    floatingActionButton = {
+                        if (showFab) {
+                            ExtendedFloatingActionButton(
+                                onClick = {
+                                    if (selectedTab == AppTab.DEBTS) {
                                         editingDebt = null
                                         showDebtForm = true
-                                    },
-                                    onEditDebtClick = { debt ->
-                                        editingDebt = debt
-                                        showDebtForm = true
-                                    },
-                                    onRecordPaymentClick = { debt ->
-                                        payingDebt = debt
-                                    },
-                                    onToggleDebtPaid = viewModel::toggleDebtPaid,
-                                    onDeleteDebtClick = { debt ->
-                                        deletingDebt = debt
-                                    },
-                                    onDeletePaymentClick = { payment ->
-                                        deletingPayment = payment
-                                    },
-                                    onOpenSuppliersClick = { showSuppliersScreen = true }
-                                )
-                            }
+                                    } else {
+                                        editingProduct = null
+                                        showProductForm = true
+                                    }
+                                },
+                                shape = RoundedCornerShape(16.dp),
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                                text = {
+                                    Text(
+                                        text = if (selectedTab == AppTab.DEBTS) "إضافة دين" else "إضافة صنف",
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                },
+                                modifier = Modifier.testTag("main_fab")
+                            )
+                        }
+                    }
+                ) { innerPadding ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .emeraldAmbientBackdrop()
+                            .padding(innerPadding)
+                    ) {
+                        if (useNavigationRail) {
+                            StoreNavigationRail(
+                                allowedTabs = allowedTabs,
+                                selectedTab = selectedTab,
+                                lowStockCount = uiState.lowStockProducts.size,
+                                cartUnitsCount = uiState.cartTotalUnits,
+                                unpaidDebtsCount = uiState.unpaidDebtsCount,
+                                onSelectTab = viewModel::selectTab
+                            )
+                        }
 
-                            AppTab.AI_ASSISTANT -> {
-                                AiAssistantScreen(
-                                    storeState = uiState,
-                                    aiUiState = aiUiState,
-                                    messages = aiMessages,
-                                    onSendPrompt = { prompt ->
-                                        aiViewModel.sendMessage(prompt, uiState)
-                                    },
-                                    onClearChat = aiViewModel::clearConversation,
-                                    onDismissError = aiViewModel::dismissError
-                                )
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            AnimatedContent(
+                                targetState = selectedTab,
+                                transitionSpec = {
+                                    (fadeIn(animationSpec = tween(220)) +
+                                        slideInVertically(animationSpec = tween(220)) { it / 28 })
+                                        .togetherWith(fadeOut(animationSpec = tween(160)))
+                                },
+                                label = "tab_transition"
+                            ) { tab ->
+                                when (tab) {
+                                    AppTab.INVENTORY -> {
+                                        InventoryScreen(
+                                            uiState = uiState,
+                                            lastSaleResult = lastSaleResult,
+                                            onDismissSaleBanner = viewModel::dismissSaleBanner,
+                                            onSearchQueryChange = viewModel::updateSearchQuery,
+                                            onCategoryFilterSelected = viewModel::selectCategoryFilter,
+                                            onViewModeChange = viewModel::setInventoryViewMode,
+                                            onAddProductClick = {
+                                                editingProduct = null
+                                                showProductForm = true
+                                            },
+                                            onEditProductClick = { product ->
+                                                editingProduct = product
+                                                showProductForm = true
+                                            },
+                                            onDeleteProductClick = { deletingProduct = it },
+                                            onSellProductClick = { product ->
+                                                if (activeRole.canSell) {
+                                                    sellingProduct = product
+                                                }
+                                            }
+                                        )
+                                    }
+
+                                    AppTab.SALES -> {
+                                        SalesScreen(
+                                            uiState = uiState,
+                                            lastInvoiceResult = lastInvoiceResult,
+                                            onDismissInvoiceBanner = viewModel::dismissInvoiceBanner,
+                                            onAddToCart = viewModel::addToCart,
+                                            onDecrementCartItem = viewModel::decrementCartItem,
+                                            onRemoveFromCart = viewModel::removeFromCart,
+                                            onDiscountChange = viewModel::updateCartDiscount,
+                                            onClearCart = viewModel::clearCart,
+                                            onSubmitInvoice = viewModel::submitCartInvoice,
+                                            onDeleteInvoice = viewModel::deleteInvoice,
+                                            onQuickCashierSell = { viewModel.quickCashierSell(it) },
+                                            onOpenCashierLogin = { showCashierLoginDialog = true },
+                                            onLockCashier = viewModel::lockCashier,
+                                            onUnlockCashier = viewModel::loginCashier
+                                        )
+                                    }
+
+                                    AppTab.PROFIT_TABLE -> {
+                                        ProfitTableScreen(
+                                            uiState = uiState,
+                                            onAddProductClick = {
+                                                editingProduct = null
+                                                showProductForm = true
+                                            },
+                                            onSellProductClick = { sellingProduct = it },
+                                            onEditProductClick = { product ->
+                                                editingProduct = product
+                                                showProductForm = true
+                                            }
+                                        )
+                                    }
+
+                                    AppTab.DEBTS -> {
+                                        DebtsScreen(
+                                            uiState = uiState,
+                                            onShowPaidToggle = viewModel::setShowPaidDebts,
+                                            onAddDebtClick = {
+                                                editingDebt = null
+                                                showDebtForm = true
+                                            },
+                                            onEditDebtClick = { debt ->
+                                                editingDebt = debt
+                                                showDebtForm = true
+                                            },
+                                            onRecordPaymentClick = { payingDebt = it },
+                                            onToggleDebtPaid = viewModel::toggleDebtPaid,
+                                            onDeleteDebtClick = { deletingDebt = it },
+                                            onDeletePaymentClick = { deletingPayment = it },
+                                            onOpenSuppliersClick = { showSuppliersScreen = true }
+                                        )
+                                    }
+
+                                    AppTab.AI_ASSISTANT -> {
+                                        AiAssistantScreen(
+                                            storeState = uiState,
+                                            aiUiState = aiUiState,
+                                            messages = aiMessages,
+                                            onSendPrompt = { aiViewModel.sendMessage(it, uiState) },
+                                            onClearChat = aiViewModel::clearConversation,
+                                            onDismissError = aiViewModel::dismissError
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        }
     }
 
+    // Dialogs
     if (showProductForm) {
         ProductFormDialog(
             existingProduct = editingProduct,
-            onDismiss = {
-                showProductForm = false
-                editingProduct = null
-            },
+            onDismiss = { showProductForm = false; editingProduct = null },
             onSave = { name, category, wholesale, retail, stock, barcode, pickedUri, removeExisting ->
                 viewModel.saveProduct(
                     existingProduct = editingProduct,
@@ -423,12 +541,7 @@ fun AlmasnaaStoreApp(
             product = product,
             onDismiss = { sellingProduct = null },
             onConfirmSale = { qty, customerName, dueDate ->
-                viewModel.sellProduct(
-                    product = product,
-                    quantitySold = qty,
-                    debtCustomerName = customerName,
-                    debtDueDateMillis = dueDate
-                )
+                viewModel.sellProduct(product, qty, customerName, dueDate)
                 sellingProduct = null
             }
         )
@@ -439,28 +552,16 @@ fun AlmasnaaStoreApp(
             title = "حذف الصنف",
             message = "هل أنت متأكد من حذف \"${product.name}\" من المخزون؟",
             onDismiss = { deletingProduct = null },
-            onConfirm = {
-                viewModel.deleteProduct(product)
-                deletingProduct = null
-            }
+            onConfirm = { viewModel.deleteProduct(product); deletingProduct = null }
         )
     }
 
     if (showDebtForm) {
         DebtFormDialog(
             existingDebt = editingDebt,
-            onDismiss = {
-                showDebtForm = false
-                editingDebt = null
-            },
+            onDismiss = { showDebtForm = false; editingDebt = null },
             onSave = { customerName, amount, dueDateMillis, notes ->
-                viewModel.saveDebt(
-                    existingDebt = editingDebt,
-                    customerName = customerName,
-                    amount = amount,
-                    dueDateMillis = dueDateMillis,
-                    notes = notes
-                )
+                viewModel.saveDebt(editingDebt, customerName, amount, dueDateMillis, notes)
                 showDebtForm = false
                 editingDebt = null
             }
@@ -472,13 +573,7 @@ fun AlmasnaaStoreApp(
             debt = debt,
             onDismiss = { payingDebt = null },
             onConfirmPayment = { amountPaid, method, referenceNumber, notes ->
-                viewModel.recordDebtPayment(
-                    debt = debt,
-                    amountPaid = amountPaid,
-                    method = method,
-                    referenceNumber = referenceNumber,
-                    notes = notes
-                )
+                viewModel.recordDebtPayment(debt, amountPaid, method, referenceNumber, notes)
                 payingDebt = null
             }
         )
@@ -489,10 +584,7 @@ fun AlmasnaaStoreApp(
             title = "حذف سجل الدين",
             message = "هل تريد حذف دين الزبون \"${debt.customerName}\"؟",
             onDismiss = { deletingDebt = null },
-            onConfirm = {
-                viewModel.deleteDebt(debt)
-                deletingDebt = null
-            }
+            onConfirm = { viewModel.deleteDebt(debt); deletingDebt = null }
         )
     }
 
@@ -501,10 +593,7 @@ fun AlmasnaaStoreApp(
             title = "حذف دفعة السداد",
             message = "هل تريد حذف دفعة \"${payment.customerName}\" وإعادة إضافتها إلى المتبقي من الدين؟",
             onDismiss = { deletingPayment = null },
-            onConfirm = {
-                viewModel.deleteDebtPayment(payment)
-                deletingPayment = null
-            }
+            onConfirm = { viewModel.deleteDebtPayment(payment); deletingPayment = null }
         )
     }
 
@@ -512,11 +601,9 @@ fun AlmasnaaStoreApp(
         CashierLoginDialog(
             currentCashier = uiState.activeCashier,
             onDismiss = { showCashierLoginDialog = false },
-            onLogin = { user, pin ->
-                val ok = viewModel.loginCashier(user, pin)
-                if (ok) {
-                    showCashierLoginDialog = false
-                }
+            onLogin = { cashierUser, pin ->
+                val ok = viewModel.loginCashier(cashierUser, pin)
+                if (ok) showCashierLoginDialog = false
                 ok
             }
         )
@@ -525,18 +612,9 @@ fun AlmasnaaStoreApp(
     if (showSupplierForm) {
         SupplierFormDialog(
             existingSupplier = editingSupplier,
-            onDismiss = {
-                showSupplierForm = false
-                editingSupplier = null
-            },
+            onDismiss = { showSupplierForm = false; editingSupplier = null },
             onSave = { name, phone, category, notes ->
-                viewModel.saveSupplier(
-                    existingSupplier = editingSupplier,
-                    name = name,
-                    phone = phone,
-                    category = category,
-                    notes = notes
-                )
+                viewModel.saveSupplier(editingSupplier, name, phone, category, notes)
                 showSupplierForm = false
                 editingSupplier = null
             }
@@ -548,10 +626,7 @@ fun AlmasnaaStoreApp(
             title = "حذف المورد",
             message = "سيتم حذف المورد \"${supplier.name}\" مع جميع فواتيره ومدفوعاته المرتبطة. هل تريد المتابعة؟",
             onDismiss = { deletingSupplier = null },
-            onConfirm = {
-                viewModel.deleteSupplier(supplier)
-                deletingSupplier = null
-            }
+            onConfirm = { viewModel.deleteSupplier(supplier); deletingSupplier = null }
         )
     }
 
@@ -566,14 +641,7 @@ fun AlmasnaaStoreApp(
                 editingSupplierDebt = null
             },
             onSave = { supplier, description, totalAmount, dueDateMillis, notes ->
-                viewModel.saveSupplierDebt(
-                    existingDebt = editingSupplierDebt,
-                    supplier = supplier,
-                    description = description,
-                    totalAmount = totalAmount,
-                    dueDateMillis = dueDateMillis,
-                    notes = notes
-                )
+                viewModel.saveSupplierDebt(editingSupplierDebt, supplier, description, totalAmount, dueDateMillis, notes)
                 showSupplierDebtForm = false
                 preselectedSupplierForDebt = null
                 editingSupplierDebt = null
@@ -586,13 +654,7 @@ fun AlmasnaaStoreApp(
             debt = debt,
             onDismiss = { payingSupplierDebt = null },
             onConfirmPayment = { amountPaid, method, referenceNumber, notes ->
-                viewModel.recordSupplierPayment(
-                    debt = debt,
-                    amountPaid = amountPaid,
-                    method = method,
-                    referenceNumber = referenceNumber,
-                    notes = notes
-                )
+                viewModel.recordSupplierPayment(debt, amountPaid, method, referenceNumber, notes)
                 payingSupplierDebt = null
             }
         )
@@ -603,10 +665,7 @@ fun AlmasnaaStoreApp(
             title = "حذف دين المورد",
             message = "هل تريد حذف مستحق المورد \"${debt.supplierName}\" (${debt.description})؟",
             onDismiss = { deletingSupplierDebt = null },
-            onConfirm = {
-                viewModel.deleteSupplierDebt(debt)
-                deletingSupplierDebt = null
-            }
+            onConfirm = { viewModel.deleteSupplierDebt(debt); deletingSupplierDebt = null }
         )
     }
 
@@ -615,146 +674,7 @@ fun AlmasnaaStoreApp(
             title = "حذف دفعة المورد",
             message = "هل تريد حذف دفعة \"${payment.supplierName}\" وإعادة احتساب الرصيد المتبقي؟",
             onDismiss = { deletingSupplierPayment = null },
-            onConfirm = {
-                viewModel.deleteSupplierPayment(payment)
-                deletingSupplierPayment = null
-            }
+            onConfirm = { viewModel.deleteSupplierPayment(payment); deletingSupplierPayment = null }
         )
-    }
-}
-
-@Composable
-private fun StoreBottomBar(
-    selectedTab: AppTab,
-    lowStockCount: Int,
-    cartUnitsCount: Int,
-    unpaidDebtsCount: Int,
-    onSelectTab: (AppTab) -> Unit
-) {
-    Column {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
-        NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface,
-            windowInsets = WindowInsets.navigationBars,
-            tonalElevation = 0.dp
-        ) {
-        AppTab.entries.forEach { tab ->
-            val selected = selectedTab == tab
-            val badgeCount = when (tab) {
-                AppTab.INVENTORY -> lowStockCount
-                AppTab.SALES -> cartUnitsCount
-                AppTab.DEBTS -> unpaidDebtsCount
-                AppTab.PROFIT_TABLE, AppTab.AI_ASSISTANT -> 0
-            }
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onSelectTab(tab) },
-                icon = {
-                    TabIconWithBadge(
-                        icon = tabIcon(tab, selected),
-                        label = tab.title,
-                        badgeCount = badgeCount
-                    )
-                },
-                label = {
-                    Text(
-                        text = tab.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
-            )
-        }
-        }
-    }
-}
-
-@Composable
-private fun StoreNavigationRail(
-    selectedTab: AppTab,
-    lowStockCount: Int,
-    cartUnitsCount: Int,
-    unpaidDebtsCount: Int,
-    onSelectTab: (AppTab) -> Unit
-) {
-    NavigationRail(
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
-        AppTab.entries.forEach { tab ->
-            val selected = selectedTab == tab
-            val badgeCount = when (tab) {
-                AppTab.INVENTORY -> lowStockCount
-                AppTab.SALES -> cartUnitsCount
-                AppTab.DEBTS -> unpaidDebtsCount
-                AppTab.PROFIT_TABLE, AppTab.AI_ASSISTANT -> 0
-            }
-            NavigationRailItem(
-                selected = selected,
-                onClick = { onSelectTab(tab) },
-                icon = {
-                    TabIconWithBadge(
-                        icon = tabIcon(tab, selected),
-                        label = tab.title,
-                        badgeCount = badgeCount
-                    )
-                },
-                label = {
-                    Text(
-                        text = tab.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                },
-                colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                )
-            )
-        }
-    }
-}
-
-@Composable
-private fun TabIconWithBadge(
-    icon: ImageVector,
-    label: String,
-    badgeCount: Int
-) {
-    if (badgeCount > 0) {
-        BadgedBox(
-            badge = {
-                Badge(
-                    containerColor = WarningAmber,
-                    contentColor = androidx.compose.ui.graphics.Color.White
-                ) {
-                    Text("$badgeCount")
-                }
-            }
-        ) {
-            Icon(imageVector = icon, contentDescription = label)
-        }
-    } else {
-        Icon(imageVector = icon, contentDescription = label)
-    }
-}
-
-private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector {
-    return when (tab) {
-        AppTab.INVENTORY -> if (selected) Icons.Filled.Inventory2 else Icons.Outlined.Inventory2
-        AppTab.SALES -> if (selected) Icons.Filled.PointOfSale else Icons.Outlined.PointOfSale
-        AppTab.PROFIT_TABLE -> if (selected) Icons.Filled.TableChart else Icons.Outlined.TableChart
-        AppTab.DEBTS -> if (selected) Icons.Filled.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet
-        AppTab.AI_ASSISTANT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
     }
 }
