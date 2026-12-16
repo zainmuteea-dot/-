@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -21,22 +22,26 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudSync
-import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
-import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,17 +52,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.data.firebase.AuthActionResult
-import com.example.data.firebase.GoogleAuthHelper
+import com.example.data.firebase.EmailAuthHelper
+import com.example.data.firebase.EmailAuthResult
 import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
@@ -65,20 +72,26 @@ import com.example.ui.theme.EmeraldVibrant
 import kotlinx.coroutines.launch
 
 @Composable
-fun GoogleAuthScreen(
+fun EmailAuthScreen(
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        isLoading = true
-        val autoResult = GoogleAuthHelper.attemptAutoSignIn(context)
-        isLoading = false
-        if (autoResult is AuthActionResult.Failure) {
-            errorMessage = autoResult.message
+    fun submitLogin() {
+        if (isLoading) return
+        scope.launch {
+            errorMessage = null
+            isLoading = true
+            val result = EmailAuthHelper.signInWithEmail(email, password)
+            isLoading = false
+            if (result is EmailAuthResult.Failure) {
+                errorMessage = result.message
+            }
         }
     }
 
@@ -93,7 +106,7 @@ fun GoogleAuthScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 520.dp)
+                .widthIn(max = 500.dp)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -130,22 +143,22 @@ fun GoogleAuthScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                            .padding(horizontal = 24.dp, vertical = 26.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
                             color = Color.White,
                             shape = CircleShape,
                             shadowElevation = 6.dp,
-                            modifier = Modifier.size(72.dp)
+                            modifier = Modifier.size(68.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.Storefront,
                                     contentDescription = "متجر المصنعة",
                                     tint = EmeraldPrimary,
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.size(36.dp)
                                 )
                             }
                         }
@@ -156,7 +169,7 @@ fun GoogleAuthScreen(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "مزامنة سحابية فورية للمخزون والمبيعات والأرباح والديون عبر جميع الأجهزة",
+                            text = "تسجيل الدخول لحساب المتجر السحابي للمزامنة الفورية بين الأجهزة",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.92f),
                             textAlign = TextAlign.Center
@@ -179,41 +192,99 @@ fun GoogleAuthScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = "ربط حساب المتجر السحابي",
+                        text = "تسجيل الدخول بالبريد الإلكتروني",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "استخدم نفس حساب Google على هاتف المدير وهاتف الموظف لتتزامن الأصناف والفواتير والديون لحظياً، ثم يدخل كل مستخدم برمز الـ PIN الخاص بدوره.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "أدخل بريد المتجر وكلمة المرور مرة واحدة فقط على جهاز المدير وجهاز الموظف لتتزامن البيانات بينهما، وبعدها يكفي رمز الـ PIN عند الفتح.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    AuthFeatureRow(
-                        icon = Icons.Filled.CloudSync,
-                        title = "مزامنة فورية عبر Firebase Firestore",
-                        subtitle = "أي عملية بيع أو إضافة صنف تظهر مباشرة على الجهاز الآخر"
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Filled.OfflinePin,
-                        title = "يعمل حتى عند انقطاع الإنترنت",
-                        subtitle = "تحفظ العمليات محلياً وتتم مزامنتها تلقائياً فور عودة الشبكة"
-                    )
-                    AuthFeatureRow(
-                        icon = Icons.Filled.Devices,
-                        title = "صلاحيات منفصلة لكل موظف",
-                        subtitle = "مدير (1111) • كاشير/مبيعات (2222) • مخزون (3333)"
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = {
+                            email = it
+                            errorMessage = null
+                        },
+                        label = { Text("البريد الإلكتروني") },
+                        placeholder = { Text("example@domain.com") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Email,
+                                contentDescription = null,
+                                tint = EmeraldPrimary
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !isLoading,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email,
+                            imeAction = ImeAction.Next
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("email_input")
                     )
 
-                    if (errorMessage != null) {
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            errorMessage = null
+                        },
+                        label = { Text("كلمة المرور") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = EmeraldPrimary
+                            )
+                        },
+                        trailingIcon = {
+                            IconButton(
+                                onClick = { showPassword = !showPassword },
+                                modifier = Modifier.testTag("toggle_password_visibility")
+                            ) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPassword) "إخفاء كلمة المرور" else "إظهار كلمة المرور"
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        enabled = !isLoading,
+                        visualTransformation = if (showPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { submitLogin() }
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("password_input")
+                    )
+
+                    AnimatedVisibility(visible = errorMessage != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("email_auth_error")
                         ) {
                             Text(
                                 text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.padding(12.dp)
                             )
@@ -223,22 +294,7 @@ fun GoogleAuthScreen(
                     Spacer(modifier = Modifier.height(2.dp))
 
                     Button(
-                        onClick = {
-                            if (isLoading) return@Button
-                            scope.launch {
-                                errorMessage = null
-                                isLoading = true
-                                val result = GoogleAuthHelper.signInWithGoogle(context)
-                                isLoading = false
-                                when (result) {
-                                    is AuthActionResult.Failure -> errorMessage = result.message
-                                    AuthActionResult.Cancelled -> Unit
-                                    AuthActionResult.NoCredential ->
-                                        errorMessage = "يرجى اختيار حساب Google للمتابعة"
-                                    is AuthActionResult.Success -> Unit
-                                }
-                            }
-                        },
+                        onClick = { submitLogin() },
                         enabled = !isLoading,
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -248,7 +304,7 @@ fun GoogleAuthScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 54.dp)
-                            .testTag("google_sign_in_button")
+                            .testTag("email_sign_in_button")
                     ) {
                         if (isLoading) {
                             CircularProgressIndicator(
@@ -266,54 +322,14 @@ fun GoogleAuthScreen(
                                     contentDescription = null
                                 )
                                 Text(
-                                    text = "تسجيل الدخول بحساب Google",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    text = "دخول",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun AuthFeatureRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.primaryContainer,
-            shape = CircleShape,
-            modifier = Modifier.size(40.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = EmeraldPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

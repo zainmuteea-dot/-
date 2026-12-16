@@ -113,12 +113,10 @@ class StoreViewModel(
     private val pinSessionStorage: PinSessionStorage
 ) : ViewModel() {
 
-    private val _activeRole = MutableStateFlow(pinSessionStorage.getSavedRole(currentUserId))
+    private val _activeRole = MutableStateFlow<UserRole?>(null)
     val activeRole: StateFlow<UserRole?> = _activeRole.asStateFlow()
 
-    private val _selectedTab = MutableStateFlow(
-        _activeRole.value?.allowedTabs?.firstOrNull() ?: AppTab.INVENTORY
-    )
+    private val _selectedTab = MutableStateFlow(AppTab.INVENTORY)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
@@ -764,6 +762,7 @@ class StoreViewModel(
 
     fun dismissSaleBanner() { _lastSaleResult.value = null }
     fun dismissInvoiceBanner() { _lastInvoiceResult.value = null }
+    fun showStatusMessage(message: String) { _statusMessage.value = message }
     fun dismissStatusMessage() { _statusMessage.value = null }
 
     override fun onCleared() {

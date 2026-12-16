@@ -87,7 +87,7 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onLogoutPinClick: () -> Unit,
     onUpdatePinConfig: (StorePinConfig) -> Unit,
-    onSignOutGoogleClick: () -> Unit,
+    onSignOutAccountClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBackClick() }
@@ -299,7 +299,7 @@ fun SettingsScreen(
 
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "حساب المزامنة السحابية (Google)",
+                                text = "حساب المزامنة السحابية (البريد الإلكتروني)",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -309,7 +309,7 @@ fun SettingsScreen(
                                         append(userDisplayName)
                                         append(" • ")
                                     }
-                                    append(userEmail ?: "حساب Google مرتبط")
+                                    append(userEmail ?: "حساب المتجر مرتبط")
                                 },
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onSurface
@@ -317,17 +317,17 @@ fun SettingsScreen(
                         }
 
                         OutlinedButton(
-                            onClick = onSignOutGoogleClick,
+                            onClick = onSignOutAccountClick,
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, AlertError.copy(alpha = 0.6f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = AlertError),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .testTag("google_sign_out_button")
+                                .testTag("account_sign_out_button")
                         ) {
                             Text(
-                                text = "تبديل / تسجيل الخروج من حساب Google",
+                                text = "تسجيل الخروج من حساب البريد الإلكتروني",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                             )
                         }

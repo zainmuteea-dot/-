@@ -65,7 +65,7 @@ fun PinLoginScreen(
     userEmail: String?,
     syncStatus: CloudSyncStatus,
     onLoginWithPin: (String) -> UserRole?,
-    onSwitchGoogleAccount: () -> Unit,
+    onSwitchStoreAccount: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var enteredPin by remember { mutableStateOf("") }
@@ -417,10 +417,10 @@ fun PinLoginScreen(
             }
 
             TextButton(
-                onClick = onSwitchGoogleAccount,
+                onClick = onSwitchStoreAccount,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .testTag("switch_google_account_button")
+                    .testTag("switch_store_account_button")
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -433,7 +433,7 @@ fun PinLoginScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "تبديل حساب Google السحابي",
+                        text = "تبديل حساب البريد الإلكتروني للمتجر",
                         style = MaterialTheme.typography.labelLarge,
                         color = WarningAmber
                     )

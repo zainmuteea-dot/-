@@ -11,6 +11,7 @@ enum class UserRole(
     val canManageInventory: Boolean,
     val canSell: Boolean,
     val canManageDebts: Boolean,
+    val canDeleteRecords: Boolean,
     val canManagePins: Boolean
 ) {
     MANAGER(
@@ -28,12 +29,13 @@ enum class UserRole(
         canManageInventory = true,
         canSell = true,
         canManageDebts = true,
+        canDeleteRecords = true,
         canManagePins = true
     ),
     CASHIER(
         storageKey = "CASHIER",
         arabicTitle = "كاشير / مبيعات",
-        subtitle = "المبيعات ونقطة البيع والديون فقط",
+        subtitle = "المبيعات ونقطة البيع والديون فقط (بدون حذف)",
         defaultPin = "2222",
         allowedTabs = listOf(
             AppTab.SALES,
@@ -42,6 +44,7 @@ enum class UserRole(
         canManageInventory = false,
         canSell = true,
         canManageDebts = true,
+        canDeleteRecords = false,
         canManagePins = false
     ),
     INVENTORY(
@@ -55,6 +58,7 @@ enum class UserRole(
         canManageInventory = true,
         canSell = false,
         canManageDebts = false,
+        canDeleteRecords = false,
         canManagePins = false
     );
 
@@ -111,7 +115,7 @@ enum class CloudSyncStatus(
     ),
     ERROR(
         shortLabel = "تعذر المزامنة مؤقتاً",
-        detailLabel = "تحقق من اتصال الإنترنت أو صلاحيات حساب Google"
+        detailLabel = "تحقق من اتصال الإنترنت أو صلاحيات الحساب"
     )
 }
 

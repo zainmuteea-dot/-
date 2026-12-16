@@ -46,8 +46,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.firebase.EmailAuthHelper
 import com.example.data.firebase.FirestoreProvider
-import com.example.data.firebase.GoogleAuthHelper
 import com.example.data.firebase.NetworkSyncMonitor
 import com.example.data.firebase.authStateFlow
 import com.example.data.local.DebtEntity
@@ -79,7 +79,7 @@ import com.example.ui.dialogs.SupplierDebtFormDialog
 import com.example.ui.dialogs.SupplierFormDialog
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.DebtsScreen
-import com.example.ui.screens.GoogleAuthScreen
+import com.example.ui.screens.EmailAuthScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.PinLoginScreen
 import com.example.ui.screens.ProfitTableScreen
@@ -131,7 +131,7 @@ fun AlmasnaaRootGate() {
 
     val signedInUser = currentUser
     if (signedInUser == null) {
-        GoogleAuthScreen()
+        EmailAuthScreen()
     } else {
         key(signedInUser.uid) {
             AuthenticatedStoreHost(user = signedInUser)
@@ -183,10 +183,10 @@ private fun AuthenticatedStoreHost(
             userEmail = user.email,
             syncStatus = uiState.syncStatus,
             onLoginWithPin = viewModel::loginWithPin,
-            onSwitchGoogleAccount = {
+            onSwitchStoreAccount = {
                 scope.launch {
                     viewModel.logoutPinSession()
-                    GoogleAuthHelper.signOut(context)
+                    EmailAuthHelper.signOut()
                 }
             }
         )
@@ -196,10 +196,10 @@ private fun AuthenticatedStoreHost(
             activeRole = role,
             viewModel = viewModel,
             aiViewModel = aiViewModel,
-            onSignOutGoogle = {
+            onSignOutAccount = {
                 scope.launch {
                     viewModel.logoutPinSession()
-                    GoogleAuthHelper.signOut(context)
+                    EmailAuthHelper.signOut()
                 }
             }
         )
@@ -212,7 +212,7 @@ fun AlmasnaaStoreApp(
     activeRole: UserRole,
     viewModel: StoreViewModel,
     aiViewModel: StoreAiViewModel,
-    onSignOutGoogle: () -> Unit
+    onSignOutAccount: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
@@ -293,9 +293,9 @@ fun AlmasnaaStoreApp(
                         viewModel.logoutPinSession()
                     },
                     onUpdatePinConfig = { newPins -> viewModel.updatePinConfig(newPins) },
-                    onSignOutGoogleClick = {
+                    onSignOutAccountClick = {
                         showSettingsScreen = false
-                        onSignOutGoogle()
+                        onSignOutAccount()
                     }
                 )
             }
@@ -312,7 +312,13 @@ fun AlmasnaaStoreApp(
                         editingSupplier = supplier
                         showSupplierForm = true
                     },
-                    onDeleteSupplierClick = { deletingSupplier = it },
+                    onDeleteSupplierClick = { supplier ->
+                        if (activeRole.canDeleteRecords) {
+                            deletingSupplier = supplier
+                        } else {
+                            viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                        }
+                    },
                     onAddSupplierDebtClick = { supplier ->
                         preselectedSupplierForDebt = supplier
                         editingSupplierDebt = null
@@ -323,9 +329,21 @@ fun AlmasnaaStoreApp(
                         editingSupplierDebt = debt
                         showSupplierDebtForm = true
                     },
-                    onDeleteSupplierDebtClick = { deletingSupplierDebt = it },
+                    onDeleteSupplierDebtClick = { debt ->
+                        if (activeRole.canDeleteRecords) {
+                            deletingSupplierDebt = debt
+                        } else {
+                            viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                        }
+                    },
                     onRecordSupplierPaymentClick = { payingSupplierDebt = it },
-                    onDeleteSupplierPaymentClick = { deletingSupplierPayment = it },
+                    onDeleteSupplierPaymentClick = { payment ->
+                        if (activeRole.canDeleteRecords) {
+                            deletingSupplierPayment = payment
+                        } else {
+                            viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                        }
+                    },
                     snackbarHostState = snackbarHostState
                 )
             }
@@ -431,10 +449,18 @@ fun AlmasnaaStoreApp(
                                                 editingProduct = product
                                                 showProductForm = true
                                             },
-                                            onDeleteProductClick = { deletingProduct = it },
+                                            onDeleteProductClick = { product ->
+                                                if (activeRole.canDeleteRecords) {
+                                                    deletingProduct = product
+                                                } else {
+                                                    viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                                                }
+                                            },
                                             onSellProductClick = { product ->
                                                 if (activeRole.canSell) {
                                                     sellingProduct = product
+                                                } else {
+                                                    viewModel.showStatusMessage("البيع متاح للمدير أو الكاشير فقط")
                                                 }
                                             }
                                         )
@@ -451,7 +477,13 @@ fun AlmasnaaStoreApp(
                                             onDiscountChange = viewModel::updateCartDiscount,
                                             onClearCart = viewModel::clearCart,
                                             onSubmitInvoice = viewModel::submitCartInvoice,
-                                            onDeleteInvoice = viewModel::deleteInvoice,
+                                            onDeleteInvoice = { invoiceId ->
+                                                if (activeRole.canDeleteRecords) {
+                                                    viewModel.deleteInvoice(invoiceId)
+                                                } else {
+                                                    viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                                                }
+                                            },
                                             onQuickCashierSell = { viewModel.quickCashierSell(it) },
                                             onOpenCashierLogin = { showCashierLoginDialog = true },
                                             onLockCashier = viewModel::lockCashier,
@@ -488,8 +520,20 @@ fun AlmasnaaStoreApp(
                                             },
                                             onRecordPaymentClick = { payingDebt = it },
                                             onToggleDebtPaid = viewModel::toggleDebtPaid,
-                                            onDeleteDebtClick = { deletingDebt = it },
-                                            onDeletePaymentClick = { deletingPayment = it },
+                                            onDeleteDebtClick = { debt ->
+                                                if (activeRole.canDeleteRecords) {
+                                                    deletingDebt = debt
+                                                } else {
+                                                    viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                                                }
+                                            },
+                                            onDeletePaymentClick = { payment ->
+                                                if (activeRole.canDeleteRecords) {
+                                                    deletingPayment = payment
+                                                } else {
+                                                    viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                                                }
+                                            },
                                             onOpenSuppliersClick = { showSuppliersScreen = true }
                                         )
                                     }
