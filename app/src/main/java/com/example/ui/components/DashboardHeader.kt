@@ -112,87 +112,113 @@ fun StoreDashboardHeader(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        Surface(
+                            color = Color.White,
+                            shape = CircleShape,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Surface(
-                                color = Color.White,
-                                shape = CircleShape,
-                                shadowElevation = 4.dp,
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Storefront,
-                                        contentDescription = "متجر المصنعة",
-                                        tint = EmeraldPrimary,
-                                        modifier = Modifier.size(26.dp)
-                                    )
-                                }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "متجر المصنعة",
-                                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Storefront,
+                                    contentDescription = "متجر المصنعة",
+                                    tint = EmeraldPrimary,
+                                    modifier = Modifier.size(26.dp)
                                 )
-                                val isOffline = uiState.syncStatus == com.example.data.model.CloudSyncStatus.OFFLINE ||
-                                    uiState.syncStatus == com.example.data.model.CloudSyncStatus.ERROR
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "متجر المصنعة",
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val isOffline = uiState.syncStatus == com.example.data.model.CloudSyncStatus.OFFLINE ||
+                                uiState.syncStatus == com.example.data.model.CloudSyncStatus.ERROR
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dashboard_sync_status")
+                            ) {
+                                if (isOffline) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFFFD54F))
+                                    )
+                                } else {
+                                    AnimatedPulseDot()
+                                }
+                                Text(
+                                    text = "${uiState.syncStatus.shortLabel} • أدوات مكتبية وإلكترونيات وألعاب",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isOffline) Color(0xFFFFF59D) else Color.White.copy(alpha = 0.92f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    if (uiState.totalRealizedProfit > 0.0) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("realized_profit_strip")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Row(
+                                    modifier = Modifier.weight(1f),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    modifier = Modifier.testTag("dashboard_sync_status")
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (isOffline) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(8.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFFFD54F))
-                                        )
-                                    } else {
-                                        AnimatedPulseDot()
-                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                                        contentDescription = null,
+                                        tint = Color(0xFFB9F6CA),
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Text(
-                                        text = "${uiState.syncStatus.shortLabel} • أدوات مكتبية وإلكترونيات وألعاب",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isOffline) Color(0xFFFFF59D) else Color.White.copy(alpha = 0.92f),
+                                        text = "ربح المبيعات المحقق",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White.copy(alpha = 0.92f),
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                            }
-                        }
-
-                        if (uiState.totalRealizedProfit > 0.0) {
-                            Surface(
-                                color = Color.White.copy(alpha = 0.16f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalAlignment = Alignment.End
-                                ) {
-                                    Text(
-                                        text = "ربح المبيعات",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White.copy(alpha = 0.85f)
-                                    )
-                                    Text(
-                                        text = FormatUtils.formatCurrency(animatedRealizedProfit),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = Color(0xFFB9F6CA)
-                                    )
-                                }
+                                Text(
+                                    text = FormatUtils.formatCurrency(animatedRealizedProfit),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color(0xFFB9F6CA),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -415,7 +441,9 @@ private fun DashboardKpiCard(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
