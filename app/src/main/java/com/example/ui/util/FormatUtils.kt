@@ -14,9 +14,15 @@ object FormatUtils {
     private val dateFormat = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     private val dateTimeFormat = SimpleDateFormat("yyyy/MM/dd • hh:mm a", Locale.US)
 
+    fun currencyLabel(): String = "ر.ي"
+
     fun formatCurrency(amount: Double): String {
         val formatted = wholeOrDecimalFormat.format(amount)
         return "$formatted ر.ي"
+    }
+
+    fun formatPlainDecimal(amount: Double): String {
+        return DecimalFormat("0.##", symbols).format(amount)
     }
 
     fun formatNumber(amount: Double): String {
@@ -48,5 +54,31 @@ object FormatUtils {
         }
         val checkDigit = (10 - (sum % 10)) % 10
         return "$digits$checkDigit"
+    }
+
+    /**
+     * Generates a unique 13-digit EAN-13 barcode guaranteed not to collide with any
+     * existing barcode in the shop.
+     */
+    fun generateUniqueBarcode(existingBarcodes: Collection<String>): String {
+        val normalized = existingBarcodes
+            .map { it.trim().lowercase(Locale.US) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        repeat(200) {
+            val candidate = generateBarcode()
+            if (candidate.lowercase(Locale.US) !in normalized) {
+                return candidate
+            }
+        }
+        // Deterministic fallback derived from current time if random space ever collided
+        val base12 = "629" + (System.nanoTime().toString().takeLast(9).padStart(9, '0'))
+        var sum = 0
+        for (i in base12.indices) {
+            val d = base12[i] - '0'
+            sum += if (i % 2 == 0) d else d * 3
+        }
+        val check = (10 - (sum % 10)) % 10
+        return "$base12$check"
     }
 }

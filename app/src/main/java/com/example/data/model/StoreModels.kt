@@ -14,7 +14,41 @@ enum class ProductCategory(
 
     companion object {
         fun fromStorageKey(key: String): ProductCategory {
-            return entries.firstOrNull { it.storageKey == key || it.arabicLabel == key } ?: STATIONERY
+            val trimmed = key.trim()
+            return entries.firstOrNull {
+                it.storageKey.equals(trimmed, ignoreCase = true) || it.arabicLabel == trimmed
+            } ?: STATIONERY
+        }
+
+        fun displayLabelFor(rawCategory: String): String {
+            val trimmed = rawCategory.trim()
+            if (trimmed.isEmpty()) return STATIONERY.arabicLabel
+            val builtIn = entries.firstOrNull {
+                it.storageKey.equals(trimmed, ignoreCase = true) || it.arabicLabel == trimmed
+            }
+            return builtIn?.arabicLabel ?: trimmed
+        }
+    }
+}
+
+data class ShopCategory(
+    val id: String,
+    val name: String,
+    val createdBy: String = "",
+    val createdAtMillis: Long = 0L
+)
+
+enum class ProductUnit(val arabicLabel: String) {
+    PIECE("حبة"),
+    PACK("باكت"),
+    CARTON("كرتون"),
+    KILO("كيلو");
+
+    companion object {
+        fun fromLabel(raw: String?): ProductUnit {
+            val trimmed = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.arabicLabel == trimmed || it.name.equals(trimmed, ignoreCase = true) }
+                ?: PIECE
         }
     }
 }
@@ -29,9 +63,9 @@ enum class CategoryFilter(val arabicLabel: String) {
     fun matches(categoryKey: String, stockQuantity: Int): Boolean {
         return when (this) {
             ALL -> true
-            STATIONERY -> ProductCategory.fromStorageKey(categoryKey) == ProductCategory.STATIONERY
-            ELECTRONICS -> ProductCategory.fromStorageKey(categoryKey) == ProductCategory.ELECTRONICS
-            TOYS -> ProductCategory.fromStorageKey(categoryKey) == ProductCategory.TOYS
+            STATIONERY -> ProductCategory.displayLabelFor(categoryKey) == ProductCategory.STATIONERY.arabicLabel
+            ELECTRONICS -> ProductCategory.displayLabelFor(categoryKey) == ProductCategory.ELECTRONICS.arabicLabel
+            TOYS -> ProductCategory.displayLabelFor(categoryKey) == ProductCategory.TOYS.arabicLabel
             LOW_STOCK -> stockQuantity < 5
         }
     }

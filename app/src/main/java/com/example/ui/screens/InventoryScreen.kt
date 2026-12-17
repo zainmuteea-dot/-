@@ -343,8 +343,21 @@ private fun ProductInventoryCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        CategoryBadge(category = product.categoryEnum)
+                        CategoryBadge(categoryLabel = product.categoryDisplayLabel)
                         StockBadge(stockQuantity = product.stockQuantity)
+                        if (!product.isAvailableForSale) {
+                            Surface(
+                                color = com.example.ui.theme.BrandOrangeTint,
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = "مخفي",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = com.example.ui.theme.BrandOrange,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
 
                     if (product.barcode.isNotBlank()) {

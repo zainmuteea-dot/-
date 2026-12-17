@@ -22,10 +22,17 @@ data class ProductEntity(
     val packSize: Int = 1,
     val packPrice: Double = 0.0,
     val addedBy: String = "",
-    val addedByName: String = ""
+    val addedByName: String = "",
+    val unit: String = "حبة",
+    val description: String = "",
+    val isAvailableForSale: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis()
 ) {
     val categoryEnum: ProductCategory
         get() = ProductCategory.fromStorageKey(category)
+
+    val categoryDisplayLabel: String
+        get() = ProductCategory.displayLabelFor(category)
 
     val unitProfit: Double
         get() = retailPrice - wholesalePrice

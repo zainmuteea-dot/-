@@ -69,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ui.theme.BrandOrange
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
@@ -184,9 +185,9 @@ fun BarcodeScannerDialog(
                             }
                         )
 
-                        // Emerald Scan Frame Overlay
+                        // Orange Scan Frame Overlay
                         ScannerFrameOverlay(
-                            frameColor = MaterialTheme.colorScheme.primary,
+                            frameColor = BrandOrange,
                             modifier = Modifier.fillMaxSize()
                         )
 
@@ -218,7 +219,7 @@ fun BarcodeScannerDialog(
                                 .padding(bottom = 12.dp)
                         ) {
                             Text(
-                                text = "ضع الباركود داخل الإطار الأخضر",
+                                text = "ضع الباركود داخل الإطار",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)

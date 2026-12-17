@@ -109,7 +109,7 @@ fun SalesScreen(
 ) {
     val view = LocalView.current
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(CashierFilterCategory.ALL) }
+    var selectedCategoryName by remember { mutableStateOf<String?>(null) }
     var lowStockOnly by remember { mutableStateOf(false) }
     var showInvoiceSheet by remember { mutableStateOf(false) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
@@ -119,31 +119,35 @@ fun SalesScreen(
         uiState.cartLines.associateBy { it.product.id }
     }
 
-    // Show ONLY "الكل" + categories that actually exist in the shop's Firestore products (fallback to all 3 if empty)
-    val availableCategories = remember(uiState.allProducts) {
-        val present = uiState.allProducts.map { it.categoryEnum }.toSet()
-        buildList {
-            add(CashierFilterCategory.ALL)
-            if (present.isEmpty()) {
-                add(CashierFilterCategory.STATIONERY)
-                add(CashierFilterCategory.ELECTRONICS)
-                add(CashierFilterCategory.TOYS)
-            } else {
-                CashierFilterCategory.entries.filter { it != CashierFilterCategory.ALL }.forEach { cat ->
-                    if (uiState.allProducts.any { cat.matches(it) }) add(cat)
-                }
-            }
-        }
+    val sellableProducts = remember(uiState.allProducts) {
+        uiState.allProducts.filter { it.isAvailableForSale }
     }
 
-    val filteredProducts = remember(uiState.allProducts, searchQuery, selectedCategory, lowStockOnly) {
+    // Show ONLY "الكل" + real shop categories from Firestore (and existing sellable products)
+    val availableCategoryLabels = remember(uiState.shopCategories, sellableProducts) {
+        val merged = linkedMapOf<String, String>()
+        uiState.shopCategories.forEach { cat ->
+            val clean = cat.trim()
+            if (clean.isNotBlank()) merged.putIfAbsent(clean.lowercase(), clean)
+        }
+        sellableProducts.forEach { p ->
+            val clean = p.categoryDisplayLabel.trim()
+            if (clean.isNotBlank()) merged.putIfAbsent(clean.lowercase(), clean)
+        }
+        merged.values.toList()
+    }
+
+    val filteredProducts = remember(sellableProducts, searchQuery, selectedCategoryName, lowStockOnly) {
         val q = searchQuery.trim()
-        uiState.allProducts.filter { product ->
-            val matchesCat = selectedCategory.matches(product)
+        sellableProducts.filter { product ->
+            val matchesCat = selectedCategoryName == null ||
+                product.categoryDisplayLabel.equals(selectedCategoryName, ignoreCase = true) ||
+                product.category.equals(selectedCategoryName, ignoreCase = true)
             val matchesLow = if (lowStockOnly) product.stockQuantity in 1..4 else true
             val matchesSearch = if (q.isEmpty()) true else {
                 product.name.contains(q, ignoreCase = true) ||
-                    product.barcode.contains(q, ignoreCase = true)
+                    product.barcode.contains(q, ignoreCase = true) ||
+                    product.categoryDisplayLabel.contains(q, ignoreCase = true)
             }
             matchesCat && matchesLow && matchesSearch
         }
@@ -257,17 +261,11 @@ fun SalesScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(availableCategories) { filter ->
-                    val isSelected = selectedCategory == filter
-                    val chipIcon = when (filter) {
-                        CashierFilterCategory.ALL -> Icons.Filled.GridView
-                        CashierFilterCategory.STATIONERY -> Icons.Filled.EditNote
-                        CashierFilterCategory.ELECTRONICS -> Icons.Filled.Devices
-                        CashierFilterCategory.TOYS -> Icons.Filled.ChildCare
-                    }
+                item(key = "cat_all") {
+                    val isSelected = selectedCategoryName == null
                     Surface(
                         onClick = {
-                            selectedCategory = filter
+                            selectedCategoryName = null
                             lowStockOnly = false
                         },
                         shape = RoundedCornerShape(16.dp),
@@ -276,7 +274,51 @@ fun SalesScreen(
                         shadowElevation = if (isSelected) 4.dp else 1.dp,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .testTag("cashier_filter_${filter.name.lowercase()}")
+                            .testTag("cashier_filter_all")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.GridView,
+                                contentDescription = null,
+                                tint = if (isSelected) Color.White else BrandBlue,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = "الكل",
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
+                                ),
+                                color = if (isSelected) Color.White else BrandNavy,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                items(availableCategoryLabels, key = { it }) { catLabel ->
+                    val isSelected = selectedCategoryName.equals(catLabel, ignoreCase = true)
+                    val chipIcon = when (catLabel) {
+                        "أدوات مكتبية" -> Icons.Filled.EditNote
+                        "إلكترونيات" -> Icons.Filled.Devices
+                        "ألعاب أطفال" -> Icons.Filled.ChildCare
+                        else -> Icons.Filled.ShoppingBag
+                    }
+                    Surface(
+                        onClick = {
+                            selectedCategoryName = catLabel
+                            lowStockOnly = false
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) BrandOrange else BrandSurface,
+                        border = if (isSelected) null else BorderStroke(1.dp, BrandOutline),
+                        shadowElevation = if (isSelected) 4.dp else 1.dp,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("cashier_filter_cat_$catLabel")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -290,7 +332,7 @@ fun SalesScreen(
                                 modifier = Modifier.size(17.dp)
                             )
                             Text(
-                                text = filter.label,
+                                text = catLabel,
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                 ),
@@ -341,10 +383,10 @@ fun SalesScreen(
                                 color = BrandNavy,
                                 textAlign = TextAlign.Center
                             )
-                            if (selectedCategory != CashierFilterCategory.ALL || searchQuery.isNotBlank() || lowStockOnly) {
+                            if (selectedCategoryName != null || searchQuery.isNotBlank() || lowStockOnly) {
                                 Button(
                                     onClick = {
-                                        selectedCategory = CashierFilterCategory.ALL
+                                        selectedCategoryName = null
                                         searchQuery = ""
                                         lowStockOnly = false
                                     },

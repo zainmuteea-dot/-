@@ -17,6 +17,7 @@ import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.DevicePinLockGateway
 import com.example.data.model.DevicePinValidator
 import com.example.data.model.ProductCategory
+import com.example.data.model.ShopCategory
 import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
 import com.example.data.repository.DebtPaymentResult
@@ -26,6 +27,7 @@ import com.example.data.repository.SaleResult
 import com.example.data.repository.StoreDataSource
 import com.example.data.repository.SupplierPaymentResult
 import com.example.ui.StoreViewModel
+import com.example.ui.util.FormatUtils
 import com.example.ui.util.ReceiptExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -609,6 +611,126 @@ class ShopRbacSecurityTest {
         assertEquals(CashHandoverStatus.CONFIRMED, cashier1Vm.uiState.value.cashHandovers.single().status)
     }
 
+    @Test
+    fun `4-step Add Product E2E - auto 13-digit barcode, shared custom category, manager visibility, sales barcode scan, duplicate rejection`() = runTest {
+        val managerVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashierVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.CASHIER, cashierSession.userId),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        // Step 1: Cashier adds a new shared category & adds product with auto-generated unique 13-digit barcode
+        cashierVm.selectTab(AppTab.CASHIER_ADD_PRODUCT)
+        assertEquals(AppTab.CASHIER_ADD_PRODUCT, cashierVm.selectedTab.value)
+
+        var createdCategoryName: String? = null
+        cashierVm.addShopCategory("عطور وهدايا") { res ->
+            createdCategoryName = res.getOrNull()
+        }
+        assertEquals("عطور وهدايا", createdCategoryName)
+        assertTrue(cashierVm.uiState.value.shopCategories.contains("عطور وهدايا"))
+        assertTrue(managerVm.uiState.value.shopCategories.contains("عطور وهدايا"))
+
+        val autoBarcode = FormatUtils.generateUniqueBarcode(
+            cashierVm.uiState.value.allProducts.map { it.barcode }
+        )
+        assertEquals(13, autoBarcode.length)
+        assertTrue(autoBarcode.all { it.isDigit() })
+
+        var addResult: Result<Unit>? = null
+        cashierVm.addProductByCashier(
+            name = "عطر مسك اختبار",
+            categoryName = "عطور وهدايا",
+            retailPrice = 350.0,
+            stockQuantity = 10,
+            barcode = autoBarcode,
+            pickedPhotoUri = null,
+            packSize = 6,
+            packPrice = 1900.0,
+            unit = "حبة",
+            description = "عبوة 50 مل",
+            isAvailableForSale = true,
+            navigateToSalesOnSuccess = true
+        ) { addResult = it }
+
+        assertTrue(addResult?.isSuccess == true)
+        assertEquals(AppTab.SALES, cashierVm.selectedTab.value)
+        assertEquals("تمت إضافة المنتج بنجاح", cashierVm.statusMessage.value)
+
+        // Step 2: Product appears IMMEDIATELY at Manager with exact same 13-digit barcode & custom category
+        val seenByManager = managerVm.uiState.value.allProducts.single()
+        assertEquals("عطر مسك اختبار", seenByManager.name)
+        assertEquals(autoBarcode, seenByManager.barcode)
+        assertEquals("عطور وهدايا", seenByManager.category)
+        assertEquals("عطور وهدايا", seenByManager.categoryDisplayLabel)
+        assertEquals("حبة", seenByManager.unit)
+        assertEquals(true, seenByManager.isAvailableForSale)
+        assertEquals(0.0, seenByManager.wholesalePrice, 0.01)
+        assertEquals(cashierSession.userId, seenByManager.addedBy)
+
+        // Step 3: Scanning that exact 13-digit barcode from Sales screen finds the product and adds it to cart
+        assertTrue(cashierVm.addByBarcode(autoBarcode))
+        assertEquals(1, cashierVm.uiState.value.cartLines.size)
+        assertEquals("عطر مسك اختبار", cashierVm.uiState.value.cartLines.single().product.name)
+        assertEquals(350.0, cashierVm.uiState.value.cartTotalAmount, 0.01)
+
+        // Step 4: Attempting to save another product with the SAME duplicate barcode is REJECTED with clear warning
+        var duplicateCashierResult: Result<Unit>? = null
+        cashierVm.addProductByCashier(
+            name = "منتج مكرر الباركود",
+            categoryName = "عطور وهدايا",
+            retailPrice = 100.0,
+            stockQuantity = 5,
+            barcode = autoBarcode,
+            pickedPhotoUri = null
+        ) { duplicateCashierResult = it }
+        assertTrue(duplicateCashierResult?.isFailure == true)
+        assertTrue(duplicateCashierResult?.exceptionOrNull()?.message?.contains("مستخدم بالفعل") == true)
+
+        var duplicateManagerResult: Result<Unit>? = null
+        managerVm.saveProduct(
+            existingProduct = null,
+            name = "منتج مدير مكرر",
+            categoryName = "عطور وهدايا",
+            wholesalePrice = 50.0,
+            retailPrice = 100.0,
+            stockQuantity = 5,
+            barcode = autoBarcode,
+            pickedPhotoUri = null,
+            removeExistingPhoto = false
+        ) { duplicateManagerResult = it }
+        assertTrue(duplicateManagerResult?.isFailure == true)
+        assertEquals(1, managerVm.uiState.value.allProducts.size)
+
+        // Bonus check: product marked unavailable for sale cannot be added by barcode scan
+        val secondBarcode = FormatUtils.generateUniqueBarcode(listOf(autoBarcode))
+        assertFalse(secondBarcode == autoBarcode)
+        var hiddenAddResult: Result<Unit>? = null
+        managerVm.saveProduct(
+            existingProduct = null,
+            name = "منتج مخفي عن البيع",
+            categoryName = "عطور وهدايا",
+            wholesalePrice = 40.0,
+            retailPrice = 90.0,
+            stockQuantity = 4,
+            barcode = secondBarcode,
+            pickedPhotoUri = null,
+            removeExistingPhoto = false,
+            isAvailableForSale = false
+        ) { hiddenAddResult = it }
+        assertTrue(hiddenAddResult?.isSuccess == true)
+        assertFalse(cashierVm.addByBarcode(secondBarcode))
+    }
+
     private class InMemoryDevicePinLock : DevicePinLockGateway {
         private val salts = mutableMapOf<String, String>()
         private val hashes = mutableMapOf<String, String>()
@@ -663,6 +785,7 @@ class ShopRbacSecurityTest {
         private val _supplierDebts = MutableStateFlow<List<SupplierDebtEntity>>(emptyList())
         private val _supplierPayments = MutableStateFlow<List<SupplierPaymentEntity>>(emptyList())
         private val _cashHandovers = MutableStateFlow<List<CashHandover>>(emptyList())
+        private val _categories = MutableStateFlow<List<ShopCategory>>(emptyList())
 
         fun forRole(role: UserRole, userId: String = if (role == UserRole.MANAGER) "manager-uid-1" else "cashier-uid-2"): StoreDataSource = object : StoreDataSource {
             override val hasPendingWrites: StateFlow<Boolean> = MutableStateFlow(false)
@@ -675,6 +798,8 @@ class ShopRbacSecurityTest {
                     list.map { it.copy(wholesalePrice = 0.0) }
                 }
             }
+
+            override val shopCategories: Flow<List<ShopCategory>> = _categories.asStateFlow()
 
             override val allSales: Flow<List<SaleEntity>> =
                 if (role.canViewProfits) {
@@ -712,8 +837,27 @@ class ShopRbacSecurityTest {
                     _cashHandovers.map { list -> list.filter { it.cashierUid == userId } }
                 }
 
+            override suspend fun addShopCategory(name: String): Result<ShopCategory> {
+                val clean = name.trim()
+                if (clean.isEmpty()) return Result.failure(IllegalArgumentException("empty"))
+                val existing = _categories.value.firstOrNull { it.name.equals(clean, ignoreCase = true) }
+                if (existing != null) return Result.success(existing)
+                val cat = ShopCategory(
+                    id = "cat_${idGen.incrementAndGet()}",
+                    name = clean,
+                    createdBy = userId,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+                _categories.value = _categories.value + cat
+                return Result.success(cat)
+            }
+
             override suspend fun saveProduct(product: ProductEntity, previousImagePath: String?): Result<Unit> {
                 if (!role.canManageInventory) return Result.failure(SecurityException("denied"))
+                val cleanBarcode = product.barcode.trim()
+                if (cleanBarcode.isNotEmpty() && _products.value.any { it.id != product.id && it.barcode.equals(cleanBarcode, ignoreCase = true) }) {
+                    return Result.failure(IllegalArgumentException("الباركود ($cleanBarcode) مستخدم بالفعل"))
+                }
                 val id = if (product.id == 0L) idGen.incrementAndGet() else product.id
                 val publicProduct = product.copy(id = id, wholesalePrice = 0.0, addedBy = product.addedBy.ifBlank { userId })
                 val list = _products.value.toMutableList()
@@ -725,6 +869,10 @@ class ShopRbacSecurityTest {
             }
 
             override suspend fun addProductByCashier(product: ProductEntity, addedByName: String): Result<Unit> {
+                val cleanBarcode = product.barcode.trim()
+                if (cleanBarcode.isNotEmpty() && _products.value.any { it.barcode.equals(cleanBarcode, ignoreCase = true) }) {
+                    return Result.failure(IllegalArgumentException("الباركود ($cleanBarcode) مستخدم بالفعل"))
+                }
                 val id = idGen.incrementAndGet()
                 val publicProduct = product.copy(
                     id = id,

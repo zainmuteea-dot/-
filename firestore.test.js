@@ -1203,4 +1203,104 @@ test("Cash Handover E2E: Cashier creates pending -> Manager confirms or rejects 
   );
 });
 
+test("Shared shop categories & Add Product extended fields (unit, description, isAvailableForSale) enforce RBAC", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const oDb = outsiderDb();
+  const ts = pastDate(1500);
+
+  // Cashier creates a new shared shop category -> readable by BOTH Cashier and Manager
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("categories").doc("cat_perfumes").set({
+      name: "عطور فاخرة",
+      createdBy: CASHIER_UID,
+      createdAt: ts,
+    })
+  );
+  const managerCats = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("categories").get()
+  );
+  assert.equal(managerCats.size, 1);
+  assert.equal(managerCats.docs[0].data().name, "عطور فاخرة");
+
+  // Cashier CANNOT forge createdBy or delete categories; outsider CANNOT read or create
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("categories").doc("cat_forged").set({
+      name: "مزور",
+      createdBy: MANAGER_UID,
+      createdAt: ts,
+    })
+  );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("categories").doc("cat_perfumes").delete()
+  );
+  await assertFails(
+    oDb.collection("shops").doc(MANAGER_UID).collection("categories").get()
+  );
+
+  // Cashier adds product with auto-generated 13-digit barcode, custom category, unit, description, isAvailableForSale
+  const autoBarcode = "6291234567890";
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("prod_cat_1").set({
+      name: "عطر مسك أبيض",
+      category: "عطور فاخرة",
+      retailPrice: 450,
+      stockQuantity: 12,
+      barcode: autoBarcode,
+      imagePath: "",
+      packSize: 6,
+      packPrice: 2500,
+      unit: "حبة",
+      description: "عطر ثابت لمدة طويلة",
+      isAvailableForSale: true,
+      addedBy: CASHIER_UID,
+      addedByName: "أحمد الكاشير",
+      createdAtMillis: Date.now() - 1000,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Manager reads exact same product with same barcode & custom category, and can toggle isAvailableForSale
+  const managerDoc = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("prod_cat_1").get()
+  );
+  assert.equal(managerDoc.data().barcode, autoBarcode);
+  assert.equal(managerDoc.data().category, "عطور فاخرة");
+  assert.equal(managerDoc.data().unit, "حبة");
+  assert.equal(managerDoc.data().isAvailableForSale, true);
+
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("prod_cat_1").update({
+      isAvailableForSale: false,
+      unit: "باكت",
+      description: "تحديث المدير",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Cashier STILL cannot touch product_costs or edit product price/availability
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("prod_cat_1").set({
+      wholesalePrice: 200,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("prod_cat_1").update({
+      isAvailableForSale: true,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Manager CAN delete a category
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("categories").doc("cat_perfumes").delete()
+  );
+});
+
+
 

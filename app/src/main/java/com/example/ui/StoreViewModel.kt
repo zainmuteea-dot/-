@@ -30,6 +30,7 @@ import com.example.data.model.FinancialReportCalculator
 import com.example.data.model.FinancialReportSnapshot
 import com.example.data.model.InventoryViewMode
 import com.example.data.model.ProductCategory
+import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
@@ -138,6 +139,7 @@ data class StoreUiState(
     val cashierConfirmedHandoversTotal: Double = 0.0,
     val cashierPendingHandoversTotal: Double = 0.0,
     val cashierRemainingCash: Double = 0.0,
+    val shopCategories: List<String> = emptyList(),
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
     val syncErrorMessage: String? = null
 )
@@ -245,6 +247,9 @@ class StoreViewModel(
     private val sharedProductsFlow: StateFlow<List<ProductEntity>> =
         repository.products.resilientState("products", emptyList())
 
+    private val sharedCategoriesFlow: StateFlow<List<ShopCategory>> =
+        repository.shopCategories.resilientState("categories", emptyList())
+
     private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
         if (activeRole.canViewProfits) {
             repository.allSales.resilientState("sales", emptyList())
@@ -329,7 +334,8 @@ class StoreViewModel(
     private data class AccountsSummary(
         val debtSummary: DebtSummary,
         val supplierSummary: SupplierSummary,
-        val cashHandovers: List<CashHandover>
+        val cashHandovers: List<CashHandover>,
+        val shopCategories: List<ShopCategory>
     )
 
     private val syncMetaFlow = combine(syncStatusFlow, _syncError) { status, err -> status to err }
@@ -407,9 +413,10 @@ class StoreViewModel(
     private val accountsSummaryFlow = combine(
         debtSummaryFlow,
         supplierSummaryFlow,
-        sharedCashHandoversFlow
-    ) { d, s, handovers ->
-        AccountsSummary(d, s, handovers)
+        sharedCashHandoversFlow,
+        sharedCategoriesFlow
+    ) { d, s, handovers, categories ->
+        AccountsSummary(d, s, handovers, categories)
     }
 
     val uiState: StateFlow<StoreUiState> = combine(
@@ -422,12 +429,27 @@ class StoreViewModel(
         val debtSummary = accountsSummary.debtSummary
         val supplierSummary = accountsSummary.supplierSummary
         val allHandovers = accountsSummary.cashHandovers
+        val mergedCategories = linkedMapOf<String, String>()
+        accountsSummary.shopCategories.forEach { cat ->
+            val label = cat.name.trim()
+            if (label.isNotBlank()) {
+                mergedCategories.putIfAbsent(label.lowercase(), label)
+            }
+        }
+        products.forEach { product ->
+            val label = product.categoryDisplayLabel.trim()
+            if (label.isNotBlank()) {
+                mergedCategories.putIfAbsent(label.lowercase(), label)
+            }
+        }
+        val shopCategoryNames = mergedCategories.values.toList()
         val query = filters.searchQuery.trim()
         val filtered = products.filter { product ->
             val matchesFilter = filters.selectedFilter.matches(product.category, product.stockQuantity)
             val matchesSearch = if (query.isEmpty()) true else {
                 product.name.contains(query, ignoreCase = true) ||
-                    product.barcode.contains(query, ignoreCase = true)
+                    product.barcode.contains(query, ignoreCase = true) ||
+                    product.categoryDisplayLabel.contains(query, ignoreCase = true)
             }
             matchesFilter && matchesSearch
         }
@@ -566,6 +588,7 @@ class StoreViewModel(
             cashierConfirmedHandoversTotal = confirmedHandoversTotal,
             cashierPendingHandoversTotal = pendingHandoversTotal,
             cashierRemainingCash = cashierRemainingCash,
+            shopCategories = shopCategoryNames,
             syncStatus = filters.syncStatus,
             syncErrorMessage = filters.syncError
         )
@@ -726,6 +749,34 @@ class StoreViewModel(
     fun setInventoryViewMode(mode: InventoryViewMode) { _inventoryViewMode.value = mode }
     fun setShowPaidDebts(show: Boolean) { _showPaidDebts.value = show }
 
+    fun findDuplicateBarcodeProduct(barcode: String, excludeProductId: Long? = null): ProductEntity? {
+        val clean = barcode.trim()
+        if (clean.isEmpty()) return null
+        return uiState.value.allProducts.firstOrNull { product ->
+            product.id != excludeProductId &&
+                product.barcode.trim().equals(clean, ignoreCase = true)
+        }
+    }
+
+    fun addShopCategory(name: String, onResult: (Result<String>) -> Unit = {}) {
+        val cleanName = name.trim().take(60)
+        if (cleanName.isEmpty()) {
+            val err = IllegalArgumentException("يرجى إدخال اسم القسم الجديد")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.addShopCategory(cleanName)
+            val mapped = result.map { it.name }
+            _statusMessage.value = mapped.fold(
+                onSuccess = { "تمت إضافة القسم \"$it\" بنجاح" },
+                onFailure = { it.message ?: "تعذر إضافة القسم الجديد" }
+            )
+            onResult(mapped)
+        }
+    }
+
     fun saveProduct(
         existingProduct: ProductEntity?,
         name: String,
@@ -739,8 +790,67 @@ class StoreViewModel(
         packSize: Int = existingProduct?.packSize ?: 1,
         packPrice: Double = existingProduct?.packPrice ?: 0.0
     ) {
+        saveProduct(
+            existingProduct = existingProduct,
+            name = name,
+            categoryName = category.arabicLabel,
+            wholesalePrice = wholesalePrice,
+            retailPrice = retailPrice,
+            stockQuantity = stockQuantity,
+            barcode = barcode,
+            pickedPhotoUri = pickedPhotoUri,
+            removeExistingPhoto = removeExistingPhoto,
+            packSize = packSize,
+            packPrice = packPrice,
+            unit = existingProduct?.unit ?: "حبة",
+            description = existingProduct?.description ?: "",
+            isAvailableForSale = existingProduct?.isAvailableForSale ?: true,
+            navigateToSalesOnCreate = false
+        )
+    }
+
+    fun saveProduct(
+        existingProduct: ProductEntity?,
+        name: String,
+        categoryName: String,
+        wholesalePrice: Double,
+        retailPrice: Double,
+        stockQuantity: Int,
+        barcode: String,
+        pickedPhotoUri: Uri?,
+        removeExistingPhoto: Boolean,
+        packSize: Int = existingProduct?.packSize ?: 1,
+        packPrice: Double = existingProduct?.packPrice ?: 0.0,
+        unit: String = existingProduct?.unit ?: "حبة",
+        description: String = existingProduct?.description ?: "",
+        isAvailableForSale: Boolean = existingProduct?.isAvailableForSale ?: true,
+        navigateToSalesOnCreate: Boolean = true,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
         if (!activeRole.canManageInventory) {
-            _statusMessage.value = "إضافة وتعديل الأصناف والأسعار متاحة للمدير فقط"
+            val err = SecurityException("إضافة وتعديل الأصناف والأسعار متاحة للمدير فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val cleanName = name.trim()
+        val cleanCategory = categoryName.trim().take(60)
+        val cleanBarcode = barcode.trim()
+        val duplicate = findDuplicateBarcodeProduct(cleanBarcode, excludeProductId = existingProduct?.id)
+        if (duplicate != null) {
+            val err = IllegalArgumentException(
+                "الباركود ($cleanBarcode) مستخدم بالفعل للمنتج \"${duplicate.name}\"، يرجى توليد رقم جديد"
+            )
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val hasPackSize = packSize > 1
+        val hasPackPrice = packPrice > 0.0
+        if (hasPackSize != hasPackPrice) {
+            val err = IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
             return
         }
         viewModelScope.launch {
@@ -752,28 +862,38 @@ class StoreViewModel(
             }
             val entity = ProductEntity(
                 id = existingProduct?.id ?: 0L,
-                name = name,
-                category = category.storageKey,
-                wholesalePrice = wholesalePrice,
-                retailPrice = retailPrice,
-                stockQuantity = stockQuantity,
-                barcode = barcode,
+                name = cleanName,
+                category = cleanCategory,
+                wholesalePrice = wholesalePrice.coerceAtLeast(0.0),
+                retailPrice = retailPrice.coerceAtLeast(0.0),
+                stockQuantity = stockQuantity.coerceAtLeast(0),
+                barcode = cleanBarcode,
                 imagePath = finalImagePath,
                 packSize = packSize.coerceIn(1, 10000),
-                packPrice = packPrice.coerceAtLeast(0.0)
+                packPrice = packPrice.coerceAtLeast(0.0),
+                addedBy = existingProduct?.addedBy?.ifBlank { shopSession.userId } ?: shopSession.userId,
+                addedByName = existingProduct?.addedByName?.ifBlank { currentSellerLabel() } ?: currentSellerLabel(),
+                unit = unit.trim().take(30).ifBlank { "حبة" },
+                description = description.trim().take(200),
+                isAvailableForSale = isAvailableForSale,
+                createdAt = existingProduct?.createdAt ?: System.currentTimeMillis()
             )
             val result = repository.saveProduct(entity, previousImagePath = previousPath)
             _statusMessage.value = result.fold(
                 onSuccess = {
                     if (existingProduct == null) {
                         resetInventoryFilters()
-                        "تمت إضافة الصنف ومزامنته سحابياً"
+                        if (navigateToSalesOnCreate && AppTab.SALES in activeRole.allowedTabs) {
+                            _selectedTab.value = AppTab.SALES
+                        }
+                        "تمت إضافة المنتج بنجاح"
                     } else {
-                        "تم تحديث الصنف ومزامنته"
+                        "تم تحديث المنتج بنجاح"
                     }
                 },
-                onFailure = { it.message ?: "تعذر حفظ الصنف" }
+                onFailure = { it.message ?: "تعذر حفظ المنتج" }
             )
+            onResult(result)
         }
     }
 
@@ -788,29 +908,90 @@ class StoreViewModel(
         packPrice: Double = 0.0,
         onResult: (Result<Unit>) -> Unit = {}
     ) {
+        addProductByCashier(
+            name = name,
+            categoryName = category.arabicLabel,
+            retailPrice = retailPrice,
+            stockQuantity = stockQuantity,
+            barcode = barcode,
+            pickedPhotoUri = pickedPhotoUri,
+            packSize = packSize,
+            packPrice = packPrice,
+            unit = "حبة",
+            description = "",
+            isAvailableForSale = true,
+            navigateToSalesOnSuccess = true,
+            onResult = onResult
+        )
+    }
+
+    fun addProductByCashier(
+        name: String,
+        categoryName: String,
+        retailPrice: Double,
+        stockQuantity: Int,
+        barcode: String,
+        pickedPhotoUri: Uri?,
+        packSize: Int = 1,
+        packPrice: Double = 0.0,
+        unit: String = "حبة",
+        description: String = "",
+        isAvailableForSale: Boolean = true,
+        navigateToSalesOnSuccess: Boolean = true,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        val cleanName = name.trim()
+        val cleanCategory = categoryName.trim().take(60)
+        val cleanBarcode = barcode.trim()
+        val duplicate = findDuplicateBarcodeProduct(cleanBarcode, excludeProductId = null)
+        if (duplicate != null) {
+            val err = IllegalArgumentException(
+                "الباركود ($cleanBarcode) مستخدم بالفعل للمنتج \"${duplicate.name}\"، يرجى توليد رقم جديد"
+            )
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val hasPackSize = packSize > 1
+        val hasPackPrice = packPrice > 0.0
+        if (hasPackSize != hasPackPrice) {
+            val err = IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
         viewModelScope.launch {
             val finalImagePath = pickedPhotoUri?.let { imageStorage?.copyImageToInternalStorage(it) }
             val entity = ProductEntity(
                 id = 0L,
-                name = name.trim(),
-                category = category.storageKey,
+                name = cleanName,
+                category = cleanCategory,
                 wholesalePrice = 0.0,
                 retailPrice = retailPrice.coerceAtLeast(0.0),
                 stockQuantity = stockQuantity.coerceAtLeast(0),
-                barcode = barcode.trim(),
+                barcode = cleanBarcode,
                 imagePath = finalImagePath,
                 packSize = packSize.coerceIn(1, 10000),
                 packPrice = packPrice.coerceAtLeast(0.0),
                 addedBy = shopSession.userId,
-                addedByName = currentSellerLabel()
+                addedByName = currentSellerLabel(),
+                unit = unit.trim().take(30).ifBlank { "حبة" },
+                description = description.trim().take(200),
+                isAvailableForSale = isAvailableForSale,
+                createdAt = System.currentTimeMillis()
             )
             val result = repository.addProductByCashier(
                 product = entity,
                 addedByName = currentSellerLabel()
             )
             _statusMessage.value = result.fold(
-                onSuccess = { "تمت إضافة \"${entity.name}\" إلى مخزون المتجر بنجاح" },
-                onFailure = { it.message ?: "تعذر إضافة الصنف" }
+                onSuccess = {
+                    if (navigateToSalesOnSuccess && AppTab.SALES in activeRole.allowedTabs) {
+                        _selectedTab.value = AppTab.SALES
+                    }
+                    "تمت إضافة المنتج بنجاح"
+                },
+                onFailure = { it.message ?: "تعذر إضافة المنتج" }
             )
             onResult(result)
         }
@@ -1140,6 +1321,10 @@ class StoreViewModel(
     }
 
     fun addToCart(product: ProductEntity): Boolean {
+        if (!product.isAvailableForSale) {
+            _statusMessage.value = "المنتج \"${product.name}\" غير متاح للبيع حالياً"
+            return false
+        }
         if (product.stockQuantity <= 0) {
             _statusMessage.value = "الصنف \"${product.name}\" نفد من المخزون"
             return false
@@ -1193,6 +1378,10 @@ class StoreViewModel(
         }
         if (matched == null) {
             _statusMessage.value = "لم يتم العثور على منتج بالباركود: $code"
+            return false
+        }
+        if (!matched.isAvailableForSale) {
+            _statusMessage.value = "المنتج \"${matched.name}\" غير متاح للبيع حالياً"
             return false
         }
         val added = addToCart(matched)

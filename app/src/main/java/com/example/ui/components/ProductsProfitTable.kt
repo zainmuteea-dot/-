@@ -125,7 +125,7 @@ fun ProductsProfitTable(
                         modifier = Modifier.width(104.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CategoryBadge(category = product.categoryEnum)
+                        CategoryBadge(categoryLabel = product.categoryDisplayLabel)
                     }
 
                     TableValueCell(

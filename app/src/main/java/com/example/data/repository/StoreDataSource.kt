@@ -10,6 +10,7 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.CashHandover
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.ShopCategory
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -25,6 +26,8 @@ interface StoreDataSource {
     val hasPendingWrites: StateFlow<Boolean>
 
     val products: Flow<List<ProductEntity>>
+    val shopCategories: Flow<List<ShopCategory>>
+        get() = flowOf(emptyList())
     val allSales: Flow<List<SaleEntity>>
     val invoicesWithItems: Flow<List<InvoiceWithItems>>
     val cashHandovers: Flow<List<CashHandover>>
@@ -35,6 +38,8 @@ interface StoreDataSource {
     val supplierDebtsList: Flow<List<SupplierDebtEntity>>
     val supplierPaymentsList: Flow<List<SupplierPaymentEntity>>
 
+    suspend fun addShopCategory(name: String): Result<ShopCategory> =
+        Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
     suspend fun saveProduct(product: ProductEntity, previousImagePath: String? = null): Result<Unit>
     suspend fun addProductByCashier(product: ProductEntity, addedByName: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))

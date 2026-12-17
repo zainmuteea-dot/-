@@ -14,6 +14,8 @@ val BrandBlueTint = Color(0xFFE0ECFF)
 val BrandOrangeTint = Color(0xFFFFEFE0)
 val BrandOutline = Color(0xFFD0E1FA)
 val BrandMutedText = Color(0xFF5A6F90)
+val SoftBorder = BrandOutline
+val TextMuted = BrandMutedText
 
 // Semantic tokens (mapped strictly to the Navy / Blue / Orange / Ice-Blue / White system)
 val EmeraldDeep = BrandNavy
@@ -45,10 +47,10 @@ val InkOnSurface = BrandNavy
 val MutedOnSurface = BrandMutedText
 val HairlineOutline = BrandOutline
 
-val AlertError = Color(0xFFC62828)
+val AlertError = BrandOrange
 val AlertOnError = Color(0xFFFFFFFF)
-val AlertErrorContainer = Color(0xFFFFEBEE)
-val AlertOnErrorContainer = Color(0xFF690005)
+val AlertErrorContainer = BrandOrangeTint
+val AlertOnErrorContainer = BrandNavy
 
 // Dark Mode Navy/Blue/Orange Palette (no green/beige)
 val EmeraldDarkPrimary = BrandBlue

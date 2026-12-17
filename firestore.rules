@@ -156,20 +156,33 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'name', 'category', 'retailPrice', 'stockQuantity',
           'barcode', 'imagePath', 'packSize', 'packPrice',
-          'addedBy', 'addedByName', 'createdAt', 'updatedAt'
+          'unit', 'description', 'isAvailableForSale',
+          'addedBy', 'addedByName', 'createdAtMillis', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
-        && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.retailPrice is number && data.retailPrice >= 0
         && data.stockQuantity is int && data.stockQuantity >= 0
         && data.barcode is string && data.barcode.size() <= 80
         && data.imagePath is string && data.imagePath.size() <= 500
         && (!('packSize' in data) || (data.packSize is int && data.packSize >= 1 && data.packSize <= 10000))
         && (!('packPrice' in data) || (data.packPrice is number && data.packPrice >= 0))
+        && (!('unit' in data) || (data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 200))
+        && (!('isAvailableForSale' in data) || (data.isAvailableForSale is bool))
         && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 128))
         && (!('addedByName' in data) || (data.addedByName is string && data.addedByName.size() <= 120))
+        && (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidShopCategory(data) {
+      return data.keys().hasAll(['name', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['name', 'createdBy', 'createdAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.createdBy is string && isValidId(data.createdBy)
+        && isValidTimestamp(data.createdAt);
     }
 
     function isValidProductCost(data) {
@@ -568,6 +581,26 @@ service cloud.firestore {
           && isShopManager(shopId);
       }
 
+      // Shared Shop Categories (Manager & Cashier read/create; Manager deletes)
+      match /categories/{categoryId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(categoryId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(categoryId)
+          && isShopMember(shopId)
+          && isValidShopCategory(incoming())
+          && incoming().createdBy == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(categoryId)
+          && isShopManager(shopId);
+      }
+
       // Shared Products Catalog (Cashier-Safe: NO wholesalePrice)
       match /products/{productId} {
         allow get: if isSignedIn() && isValidId(shopId) && isValidId(productId) && isShopMember(shopId);
@@ -601,7 +634,8 @@ service cloud.firestore {
               isShopManager(shopId)
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'category', 'retailPrice', 'stockQuantity',
-                'barcode', 'imagePath', 'packSize', 'packPrice', 'updatedAt'
+                'barcode', 'imagePath', 'packSize', 'packPrice',
+                'unit', 'description', 'isAvailableForSale', 'updatedAt'
               ])
             ) ||
             // Tier 2A: Cashier can deduct stockQuantity during a sale on any product

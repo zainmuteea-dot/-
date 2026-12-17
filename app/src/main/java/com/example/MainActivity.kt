@@ -108,8 +108,8 @@ import com.example.ui.dialogs.RecordSupplierPaymentDialog
 import com.example.ui.dialogs.SellProductDialog
 import com.example.ui.dialogs.SupplierDebtFormDialog
 import com.example.ui.dialogs.SupplierFormDialog
+import com.example.ui.screens.AddProductScreen
 import com.example.ui.screens.AiAssistantScreen
-import com.example.ui.screens.CashierAddProductScreen
 import com.example.ui.screens.CashierHandoverScreen
 import com.example.ui.screens.CashierStatementScreen
 import com.example.ui.screens.DebtsScreen
@@ -619,6 +619,47 @@ fun AlmasnaaStoreApp(
                 )
             }
 
+            showProductForm && activeRole.canManageInventory -> {
+                AddProductScreen(
+                    existingProduct = editingProduct,
+                    canEditWholesaleCost = true,
+                    allProducts = uiState.allProducts,
+                    shopCategories = uiState.shopCategories,
+                    onAddShopCategory = viewModel::addShopCategory,
+                    onSaveProduct = { name, categoryName, wholesale, retail, stock, barcode, pickedUri, removeExisting, packSize, packPrice, unit, description, isAvailable, onResult ->
+                        viewModel.saveProduct(
+                            existingProduct = editingProduct,
+                            name = name,
+                            categoryName = categoryName,
+                            wholesalePrice = wholesale,
+                            retailPrice = retail,
+                            stockQuantity = stock,
+                            barcode = barcode,
+                            pickedPhotoUri = pickedUri,
+                            removeExistingPhoto = removeExisting,
+                            packSize = packSize,
+                            packPrice = packPrice,
+                            unit = unit,
+                            description = description,
+                            isAvailableForSale = isAvailable,
+                            navigateToSalesOnCreate = true,
+                            onResult = { result ->
+                                onResult(result)
+                                if (result.isSuccess) {
+                                    showProductForm = false
+                                    editingProduct = null
+                                }
+                            }
+                        )
+                    },
+                    onCancel = {
+                        showProductForm = false
+                        editingProduct = null
+                    },
+                    onShowMessage = viewModel::showStatusMessage
+                )
+            }
+
             showSettingsScreen && activeRole.canAccessSettings -> {
                 SettingsScreen(
                     shopSession = shopSession,
@@ -976,11 +1017,37 @@ fun AlmasnaaStoreApp(
                                     }
 
                                     AppTab.CASHIER_ADD_PRODUCT -> {
-                                        CashierAddProductScreen(
-                                            uiState = uiState,
-                                            cashierName = shopSession.displayName.ifBlank { shopSession.email },
-                                            onAddProduct = viewModel::addProductByCashier,
-                                            onUpdateOwnStock = viewModel::updateCashierOwnProductStock
+                                        AddProductScreen(
+                                            existingProduct = null,
+                                            canEditWholesaleCost = false,
+                                            allProducts = uiState.allProducts,
+                                            shopCategories = uiState.shopCategories,
+                                            cashierAddedProducts = uiState.cashierAddedProducts,
+                                            onAddShopCategory = viewModel::addShopCategory,
+                                            onSaveProduct = { name, categoryName, _, retail, stock, barcode, pickedUri, _, packSize, packPrice, unit, description, isAvailable, onResult ->
+                                                viewModel.addProductByCashier(
+                                                    name = name,
+                                                    categoryName = categoryName,
+                                                    retailPrice = retail,
+                                                    stockQuantity = stock,
+                                                    barcode = barcode,
+                                                    pickedPhotoUri = pickedUri,
+                                                    packSize = packSize,
+                                                    packPrice = packPrice,
+                                                    unit = unit,
+                                                    description = description,
+                                                    isAvailableForSale = isAvailable,
+                                                    navigateToSalesOnSuccess = true,
+                                                    onResult = onResult
+                                                )
+                                            },
+                                            onUpdateCashierOwnStock = { product, newStock ->
+                                                viewModel.updateCashierOwnProductStock(product, newStock)
+                                            },
+                                            onCancel = {
+                                                viewModel.selectTab(AppTab.SALES)
+                                            },
+                                            onShowMessage = viewModel::showStatusMessage
                                         )
                                     }
 
@@ -1009,29 +1076,6 @@ fun AlmasnaaStoreApp(
     }
 
     // Dialogs (strictly gated by role permissions)
-    if (showProductForm && activeRole.canManageInventory) {
-        ProductFormDialog(
-            existingProduct = editingProduct,
-            onDismiss = { showProductForm = false; editingProduct = null },
-            onSave = { name, category, wholesale, retail, stock, barcode, pickedUri, removeExisting, packSize, packPrice ->
-                viewModel.saveProduct(
-                    existingProduct = editingProduct,
-                    name = name,
-                    category = category,
-                    wholesalePrice = wholesale,
-                    retailPrice = retail,
-                    stockQuantity = stock,
-                    barcode = barcode,
-                    pickedPhotoUri = pickedUri,
-                    removeExistingPhoto = removeExisting,
-                    packSize = packSize,
-                    packPrice = packPrice
-                )
-                showProductForm = false
-                editingProduct = null
-            }
-        )
-    }
 
     sellingProduct?.let { product ->
         SellProductDialog(

@@ -12,6 +12,7 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.CashHandover
 import com.example.data.model.CashHandoverStatus
+import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
 import com.example.data.model.UserRole
@@ -89,6 +90,27 @@ object FirestoreMappers {
     }
 
     // -------------------------------------------------------------------------
+    // Shop Categories (Shared across Manager & Cashier)
+    // -------------------------------------------------------------------------
+    fun DocumentSnapshot.toShopCategory(): ShopCategory? {
+        if (!exists()) return null
+        val name = strVal("name").trim()
+        if (name.isBlank()) return null
+        return ShopCategory(
+            id = id,
+            name = name,
+            createdBy = strVal("createdBy"),
+            createdAtMillis = timestampMillis("createdAt")
+        )
+    }
+
+    fun shopCategoryCreateMap(name: String, createdBy: String): Map<String, Any> = mapOf(
+        "name" to name.trim().take(60),
+        "createdBy" to createdBy.trim().take(128),
+        "createdAt" to FieldValue.serverTimestamp()
+    )
+
+    // -------------------------------------------------------------------------
     // Product (Cashier-Safe Catalog) & ProductCost (Manager-Only)
     // -------------------------------------------------------------------------
     fun DocumentSnapshot.toProductEntity(wholesalePriceOverride: Double? = null): ProductEntity? {
@@ -98,10 +120,11 @@ object FirestoreMappers {
             .trim()
         if (name.isBlank()) return null
         val resolvedWholesale = wholesalePriceOverride ?: doubleVal("wholesalePrice", 0.0)
+        val createdMillis = longVal("createdAtMillis", timestampMillis("createdAt"))
         return ProductEntity(
             id = docIdToLong(id),
             name = name,
-            category = strVal("category", "STATIONERY"),
+            category = strVal("category", "STATIONERY").trim().ifBlank { "STATIONERY" },
             wholesalePrice = resolvedWholesale.coerceAtLeast(0.0),
             retailPrice = doubleVal("retailPrice").coerceAtLeast(0.0),
             stockQuantity = intVal("stockQuantity").coerceAtLeast(0),
@@ -111,7 +134,11 @@ object FirestoreMappers {
             packSize = intVal("packSize", 1).coerceAtLeast(1),
             packPrice = doubleVal("packPrice", 0.0).coerceAtLeast(0.0),
             addedBy = strVal("addedBy"),
-            addedByName = strVal("addedByName")
+            addedByName = strVal("addedByName"),
+            unit = strVal("unit", "حبة").trim().ifBlank { "حبة" },
+            description = strVal("description"),
+            isAvailableForSale = boolVal("isAvailableForSale", true),
+            createdAt = createdMillis
         )
     }
 
@@ -129,13 +156,17 @@ object FirestoreMappers {
     ): Map<String, Any> {
         val map = linkedMapOf<String, Any>(
             "name" to product.name.trim().take(150),
-            "category" to product.category.trim().take(40).ifBlank { "STATIONERY" },
+            "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
             "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
             "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
             "barcode" to product.barcode.trim().take(80),
             "imagePath" to product.imagePath.orEmpty().take(500),
             "packSize" to product.packSize.coerceIn(1, 10000),
             "packPrice" to product.packPrice.coerceAtLeast(0.0),
+            "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
+            "description" to product.description.trim().take(200),
+            "isAvailableForSale" to product.isAvailableForSale,
+            "createdAtMillis" to product.createdAt.coerceAtLeast(0L),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -152,13 +183,16 @@ object FirestoreMappers {
 
     fun productUpdateMap(product: ProductEntity): Map<String, Any> = mapOf(
         "name" to product.name.trim().take(150),
-        "category" to product.category.trim().take(40).ifBlank { "STATIONERY" },
+        "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
         "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
         "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
         "barcode" to product.barcode.trim().take(80),
         "imagePath" to product.imagePath.orEmpty().take(500),
         "packSize" to product.packSize.coerceIn(1, 10000),
         "packPrice" to product.packPrice.coerceAtLeast(0.0),
+        "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
+        "description" to product.description.trim().take(200),
+        "isAvailableForSale" to product.isAvailableForSale,
         "updatedAt" to FieldValue.serverTimestamp()
     )
 

@@ -98,21 +98,51 @@ fun ProductThumbnail(
 }
 
 @Composable
+fun ProductThumbnail(
+    imagePath: String?,
+    category: String,
+    productName: String = "",
+    size: Dp = 64.dp,
+    modifier: Modifier = Modifier
+) {
+    ProductThumbnail(
+        imagePath = imagePath,
+        category = ProductCategory.fromStorageKey(category),
+        productName = productName,
+        size = size,
+        modifier = modifier
+    )
+}
+
+@Composable
 fun CategoryBadge(
     category: ProductCategory,
     modifier: Modifier = Modifier
 ) {
-    val bgColor = when (category) {
+    CategoryBadge(
+        categoryLabel = category.arabicLabel,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun CategoryBadge(
+    categoryLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val label = ProductCategory.displayLabelFor(categoryLabel)
+    val resolvedEnum = ProductCategory.fromStorageKey(categoryLabel)
+    val bgColor = when (resolvedEnum) {
         ProductCategory.STATIONERY -> MaterialTheme.colorScheme.primaryContainer
         ProductCategory.ELECTRONICS -> MaterialTheme.colorScheme.secondaryContainer
         ProductCategory.TOYS -> MaterialTheme.colorScheme.tertiaryContainer
     }
-    val textColor = when (category) {
+    val textColor = when (resolvedEnum) {
         ProductCategory.STATIONERY -> MaterialTheme.colorScheme.onPrimaryContainer
         ProductCategory.ELECTRONICS -> MaterialTheme.colorScheme.onSecondaryContainer
         ProductCategory.TOYS -> MaterialTheme.colorScheme.onTertiaryContainer
     }
-    val icon = when (category) {
+    val icon = when (resolvedEnum) {
         ProductCategory.STATIONERY -> Icons.Filled.EditNote
         ProductCategory.ELECTRONICS -> Icons.Filled.Devices
         ProductCategory.TOYS -> Icons.Filled.ChildCare
@@ -135,7 +165,7 @@ fun CategoryBadge(
                 modifier = Modifier.size(13.dp)
             )
             Text(
-                text = category.arabicLabel,
+                text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = textColor,
                 maxLines = 1,

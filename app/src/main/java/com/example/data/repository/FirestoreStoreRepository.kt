@@ -13,6 +13,7 @@ import com.example.data.firebase.FirestoreMappers.productCostUpdateMap
 import com.example.data.firebase.FirestoreMappers.productCreateMap
 import com.example.data.firebase.FirestoreMappers.productUpdateMap
 import com.example.data.firebase.FirestoreMappers.saleCreateMap
+import com.example.data.firebase.FirestoreMappers.shopCategoryCreateMap
 import com.example.data.firebase.FirestoreMappers.toCashHandover
 import com.example.data.firebase.FirestoreMappers.toDebtEntity
 import com.example.data.firebase.FirestoreMappers.toDebtPaymentEntity
@@ -20,6 +21,7 @@ import com.example.data.firebase.FirestoreMappers.toInvoiceWithItems
 import com.example.data.firebase.FirestoreMappers.toProductCostValue
 import com.example.data.firebase.FirestoreMappers.toProductEntity
 import com.example.data.firebase.FirestoreMappers.toSaleEntity
+import com.example.data.firebase.FirestoreMappers.toShopCategory
 import com.example.data.firebase.OperationType
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
@@ -36,6 +38,7 @@ import com.example.data.model.CashHandover
 import com.example.data.model.CashHandoverStatus
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ProductCategory
+import com.example.data.model.ShopCategory
 import com.example.data.model.UserRole
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
@@ -193,6 +196,13 @@ class FirestoreStoreRepository(
 
     override val products: Flow<List<ProductEntity>> = observeShopProducts()
 
+    override val shopCategories: Flow<List<ShopCategory>> = col("categories")
+        .snapshots(MetadataChanges.INCLUDE)
+        .map { snap ->
+            snap.documents.mapNotNull { it.toShopCategory() }
+                .sortedBy { it.name.lowercase(Locale.getDefault()) }
+        }
+
     // Sales & realized profits are Manager-only reads; Cashier never attaches a listener here.
     override val allSales: Flow<List<SaleEntity>> =
         if (userRole == UserRole.MANAGER) {
@@ -275,6 +285,63 @@ class FirestoreStoreRepository(
         get() = suppliers.supplierPayments
 
     // -------------------------------------------------------------------------
+    // Shared Shop Categories (Manager & Cashier)
+    // -------------------------------------------------------------------------
+    override suspend fun addShopCategory(name: String): Result<ShopCategory> {
+        val cleanName = name.trim().take(60)
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال اسم القسم"))
+        }
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "shops/$shopId/categories"
+        return try {
+            val existing = col("categories").get().await()
+                .documents.mapNotNull { it.toShopCategory() }
+                .firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+            if (existing != null) {
+                return Result.success(existing)
+            }
+            val docId = generateNumericId().toString()
+            col("categories").document(docId)
+                .set(shopCategoryCreateMap(name = cleanName, createdBy = uid))
+                .awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
+            Result.success(
+                ShopCategory(
+                    id = docId,
+                    name = cleanName,
+                    createdBy = uid,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun checkDuplicateBarcode(barcode: String, excludeDocId: String? = null) {
+        val cleanBarcode = barcode.trim()
+        if (cleanBarcode.isEmpty()) return
+        val matches = col("products")
+            .whereEqualTo("barcode", cleanBarcode)
+            .get()
+            .await()
+        val conflict = matches.documents.firstOrNull { it.id != excludeDocId }
+        if (conflict != null) {
+            val existingName = conflict.getString("name").orEmpty().ifBlank { "منتج آخر" }
+            throw IllegalArgumentException(
+                "الباركود ($cleanBarcode) مستخدم بالفعل للمنتج \"$existingName\"، يرجى توليد رقم جديد"
+            )
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Products (Manager CRUD: writes products + product_costs atomically)
     // -------------------------------------------------------------------------
     override suspend fun saveProduct(product: ProductEntity, previousImagePath: String?): Result<Unit> {
@@ -284,10 +351,39 @@ class FirestoreStoreRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        val cleanName = product.name.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال اسم المنتج"))
+        }
+        val cleanCategory = product.category.trim().take(60)
+        if (cleanCategory.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى اختيار القسم"))
+        }
+        if (product.retailPrice <= 0.0) {
+            return Result.failure(IllegalArgumentException("سعر البيع بالحبة يجب أن يكون أكبر من صفر"))
+        }
+        if (product.stockQuantity < 0) {
+            return Result.failure(IllegalArgumentException("الكمية المتوفرة يجب أن تكون 0 أو أكثر"))
+        }
+        val hasPackSize = product.packSize > 1
+        val hasPackPrice = product.packPrice > 0.0
+        if (hasPackSize != hasPackPrice) {
+            return Result.failure(
+                IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
+            )
+        }
         val isCreate = product.id == 0L
         val docId = if (isCreate) generateNumericId().toString() else resolveProductDocId(product.id)
         val path = "shops/$shopId/products/$docId"
         return try {
+            checkDuplicateBarcode(product.barcode, excludeDocId = if (isCreate) null else docId)
+            val normalizedProduct = product.copy(
+                name = cleanName,
+                category = cleanCategory,
+                barcode = product.barcode.trim(),
+                unit = product.unit.trim().take(30).ifBlank { "حبة" },
+                description = product.description.trim().take(200)
+            )
             val productRef = col("products").document(docId)
             val costRef = col("product_costs").document(docId)
             val batch = db.batch()
@@ -295,28 +391,28 @@ class FirestoreStoreRepository(
                 batch.set(
                     productRef,
                     productCreateMap(
-                        product = product,
+                        product = normalizedProduct,
                         addedBy = userId,
-                        addedByName = product.addedByName.ifBlank { "المدير" }
+                        addedByName = normalizedProduct.addedByName.ifBlank { "المدير" }
                     )
                 )
-                batch.set(costRef, productCostCreateMap(product.wholesalePrice))
+                batch.set(costRef, productCostCreateMap(normalizedProduct.wholesalePrice))
             } else {
-                batch.update(productRef, productUpdateMap(product))
+                batch.update(productRef, productUpdateMap(normalizedProduct))
                 val costExists = runCatching { costRef.get().await().exists() }.getOrDefault(false)
                 if (costExists) {
-                    batch.update(costRef, productCostUpdateMap(product.wholesalePrice))
+                    batch.update(costRef, productCostUpdateMap(normalizedProduct.wholesalePrice))
                 } else {
-                    batch.set(costRef, productCostCreateMap(product.wholesalePrice))
+                    batch.set(costRef, productCostCreateMap(normalizedProduct.wholesalePrice))
                 }
             }
             batch.commit().awaitOrQueueOffline(
                 if (isCreate) OperationType.CREATE else OperationType.UPDATE,
                 path
             )
-            latestCostsByDocId[docId] = product.wholesalePrice.coerceAtLeast(0.0)
-            docId.toLongOrNull()?.let { latestCostsByNumericId[it] = product.wholesalePrice.coerceAtLeast(0.0) }
-            if (previousImagePath != null && previousImagePath != product.imagePath) {
+            latestCostsByDocId[docId] = normalizedProduct.wholesalePrice.coerceAtLeast(0.0)
+            docId.toLongOrNull()?.let { latestCostsByNumericId[it] = normalizedProduct.wholesalePrice.coerceAtLeast(0.0) }
+            if (previousImagePath != null && previousImagePath != normalizedProduct.imagePath) {
                 imageStorage.deleteLocalImageIfOwned(previousImagePath)
             }
             Result.success(Unit)
@@ -350,20 +446,35 @@ class FirestoreStoreRepository(
         if (cleanName.isEmpty()) {
             return Result.failure(IllegalArgumentException("يرجى إدخال اسم المنتج"))
         }
-        if (product.retailPrice < 0.0) {
-            return Result.failure(IllegalArgumentException("سعر البيع غير صالح"))
+        val cleanCategory = product.category.trim().take(60)
+        if (cleanCategory.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى اختيار القسم"))
+        }
+        if (product.retailPrice <= 0.0) {
+            return Result.failure(IllegalArgumentException("سعر البيع بالحبة يجب أن يكون أكبر من صفر"))
         }
         if (product.stockQuantity < 0) {
             return Result.failure(IllegalArgumentException("الكمية غير صالحة"))
         }
+        val hasPackSize = product.packSize > 1
+        val hasPackPrice = product.packPrice > 0.0
+        if (hasPackSize != hasPackPrice) {
+            return Result.failure(
+                IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
+            )
+        }
         val docId = generateNumericId().toString()
         val path = "shops/$shopId/products/$docId"
         return try {
+            checkDuplicateBarcode(product.barcode, excludeDocId = null)
             val cashierSafeProduct = product.copy(
                 id = 0L,
                 name = cleanName,
-                category = ProductCategory.fromStorageKey(product.category).storageKey,
+                category = cleanCategory,
                 wholesalePrice = 0.0,
+                barcode = product.barcode.trim(),
+                unit = product.unit.trim().take(30).ifBlank { "حبة" },
+                description = product.description.trim().take(200),
                 addedBy = uid,
                 addedByName = addedByName.trim().take(120).ifBlank { "الكاشير" }
             )
