@@ -18,7 +18,6 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.local.SupplierWithDebts
 import com.example.data.model.AppTab
-import com.example.data.model.CashierUser
 import com.example.data.model.CategoryFilter
 import com.example.data.model.CloudSyncStatus
 import com.example.data.model.DebtPaymentMethod
@@ -122,8 +121,6 @@ data class StoreUiState(
     val totalSupplierDebtsRemaining: Double = 0.0,
     val totalPaidToSuppliers: Double = 0.0,
     val unsettledSupplierDebtsCount: Int = 0,
-    val activeCashier: CashierUser = CashierUser.CASHIER_1,
-    val isCashierLocked: Boolean = false,
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
     val syncErrorMessage: String? = null
 )
@@ -177,9 +174,6 @@ class StoreViewModel(
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
     private val _syncError = MutableStateFlow<String?>(null)
-
-    private val _activeCashier = MutableStateFlow(CashierUser.CASHIER_1)
-    private val _isCashierLocked = MutableStateFlow(false)
 
     private fun <T> Flow<T>.resilientState(path: String, initialValue: T): StateFlow<T> =
         this
@@ -268,8 +262,6 @@ class StoreViewModel(
         val selectedFilter: CategoryFilter,
         val viewMode: InventoryViewMode,
         val showPaidDebts: Boolean,
-        val activeCashier: CashierUser,
-        val isCashierLocked: Boolean,
         val syncStatus: CloudSyncStatus,
         val syncError: String?
     )
@@ -299,24 +291,21 @@ class StoreViewModel(
     )
 
     private val syncMetaFlow = combine(syncStatusFlow, _syncError) { status, err -> status to err }
-    private val cashierStateFlow = combine(_activeCashier, _isCashierLocked) { user, locked -> user to locked }
 
     private val filterInputsFlow = combine(
         _searchQuery,
         _selectedFilter,
         _inventoryViewMode,
         _showPaidDebts,
-        combine(cashierStateFlow, syncMetaFlow) { c, s -> c to s }
-    ) { query, filter, viewMode, showPaid, meta ->
+        syncMetaFlow
+    ) { query, filter, viewMode, showPaid, syncMeta ->
         FilterInputs(
             searchQuery = query,
             selectedFilter = filter,
             viewMode = viewMode,
             showPaidDebts = showPaid,
-            activeCashier = meta.first.first,
-            isCashierLocked = meta.first.second,
-            syncStatus = meta.second.first,
-            syncError = meta.second.second
+            syncStatus = syncMeta.first,
+            syncError = syncMeta.second
         )
     }
 
@@ -483,8 +472,6 @@ class StoreViewModel(
                 .sumOf { it.debt.remainingAmount },
             totalPaidToSuppliers = supplierSummary.totalPaidToSuppliers,
             unsettledSupplierDebtsCount = supplierSummary.supplierDebtsWithPayments.count { !it.debt.isSettled },
-            activeCashier = filters.activeCashier,
-            isCashierLocked = filters.isCashierLocked,
             syncStatus = filters.syncStatus,
             syncErrorMessage = filters.syncError
         )
@@ -498,9 +485,9 @@ class StoreViewModel(
 
     private fun currentSellerLabel(): String = when (_activeRole.value) {
         UserRole.MANAGER -> "المدير"
-        UserRole.CASHIER -> "الكاشير (${_activeCashier.value.arabicName})"
+        UserRole.CASHIER -> "الكاشير"
         UserRole.INVENTORY -> UserRole.INVENTORY.arabicTitle
-        null -> _activeCashier.value.arabicName
+        null -> "الكاشير"
     }
 
     // -------------------------------------------------------------------------
@@ -626,19 +613,6 @@ class StoreViewModel(
             result.onSuccess { _lastSaleResult.value = it }
                 .onFailure { _statusMessage.value = it.message ?: "حدث خطأ أثناء إتمام البيع" }
         }
-    }
-
-    fun loginCashier(user: CashierUser, pin: String): Boolean {
-        if (!CashierUser.verifyCredentials(user, pin)) return false
-        _activeCashier.value = user
-        _isCashierLocked.value = false
-        _statusMessage.value = "تم تسجيل دخول ${user.arabicName} إلى الكاشير"
-        return true
-    }
-
-    fun lockCashier() {
-        _isCashierLocked.value = true
-        _statusMessage.value = "تم قفل جلسة الكاشير"
     }
 
     fun quickCashierSell(product: ProductEntity, quantity: Int = 1) {

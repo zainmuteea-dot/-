@@ -117,7 +117,7 @@ class StoreRepository(
         quantitySold: Int,
         debtCustomerName: String? = null,
         debtDueDateMillis: Long? = null,
-        cashierName: String = "كاشير 1"
+        cashierName: String = "الكاشير"
     ): Result<SaleResult> {
         if (quantitySold <= 0) {
             return Result.failure(IllegalArgumentException("الكمية المباعة يجب أن تكون 1 على الأقل"))
@@ -191,7 +191,7 @@ class StoreRepository(
         recordAsDebt: Boolean = false,
         debtDueDateMillis: Long? = null,
         notes: String = "",
-        cashierName: String = "كاشير 1"
+        cashierName: String = "الكاشير"
     ): Result<InvoiceResult> {
         if (items.isEmpty()) {
             return Result.failure(IllegalArgumentException("السلة فارغة، أضف صنفاً واحداً على الأقل"))

@@ -7,7 +7,9 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierWithDebts
-import com.example.data.model.CashierUser
+import com.example.data.model.AppTab
+import com.example.data.model.StorePinConfig
+import com.example.data.model.UserRole
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.FinancialReportCalculator
 import com.example.data.model.ProductCategory
@@ -154,17 +156,16 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun cashierUsers_verifyPin123AndRejectInvalidPins() {
-    assertEquals(3, CashierUser.entries.size)
-    assertEquals("كاشير 1", CashierUser.CASHIER_1.arabicName)
-    assertEquals("كاشير 2", CashierUser.CASHIER_2.arabicName)
-    assertEquals("كاشير 3", CashierUser.CASHIER_3.arabicName)
+  fun storePinConfig_resolvesSingleCashierDirectlyWithLimitedPermissions() {
+    val config = StorePinConfig()
+    assertEquals(UserRole.MANAGER, config.resolveRole("1111"))
+    assertEquals(UserRole.CASHIER, config.resolveRole("2222"))
+    assertEquals(UserRole.INVENTORY, config.resolveRole("3333"))
+    assertEquals(null, config.resolveRole("123"))
 
-    CashierUser.entries.forEach { cashier ->
-      assertTrue(CashierUser.verifyCredentials(cashier, "123"))
-      assertFalse(CashierUser.verifyCredentials(cashier, "000"))
-      assertFalse(CashierUser.verifyCredentials(cashier, ""))
-    }
+    assertEquals(listOf(AppTab.SALES, AppTab.DEBTS), UserRole.CASHIER.allowedTabs)
+    assertFalse(UserRole.CASHIER.canDeleteRecords)
+    assertFalse(UserRole.CASHIER.canManageInventory)
   }
 
   @Test

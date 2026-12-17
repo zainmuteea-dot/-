@@ -89,7 +89,8 @@ fun SalesScreen(
         dueDateMillis: Long?,
         notes: String
     ) -> Unit,
-    onDeleteInvoice: (Long) -> Unit
+    onDeleteInvoice: (Long) -> Unit,
+    canDeleteRecords: Boolean = true
 ) {
     val view = LocalView.current
     var searchQuery by remember { mutableStateOf("") }
@@ -445,6 +446,7 @@ fun SalesScreen(
     if (showHistoryDialog) {
         CashierInvoiceHistoryDialog(
             invoices = uiState.invoices,
+            canDeleteRecords = canDeleteRecords,
             onDismiss = { showHistoryDialog = false },
             onDeleteInvoice = onDeleteInvoice
         )

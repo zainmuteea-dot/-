@@ -102,6 +102,7 @@ class SharedInventoryRoleSwitchTest {
         val cashierRole = viewModel.loginWithPin("2222")
         assertEquals(UserRole.CASHIER, cashierRole)
         assertEquals(UserRole.CASHIER, viewModel.activeRole.value)
+        assertEquals(AppTab.SALES, viewModel.selectedTab.value)
         assertEquals(listOf(AppTab.SALES, AppTab.DEBTS), cashierRole?.allowedTabs)
         assertFalse(cashierRole!!.canDeleteRecords)
         assertFalse(cashierRole.canManageInventory)
@@ -146,10 +147,8 @@ class SharedInventoryRoleSwitchTest {
         assertEquals(3, recordedSale.quantitySold)
         assertEquals(450.0, recordedSale.totalAmount, 0.01)
         assertEquals(150.0, recordedSale.totalProfit, 0.01)
-        assertTrue(
-            "Expected cashier attribution in sale cashierName, got: ${recordedSale.cashierName}",
-            recordedSale.cashierName.contains("الكاشير")
-        )
+        assertEquals("الكاشير", recordedSale.cashierName)
+        assertEquals("الكاشير", finalState.invoices.first().invoice.cashierName)
         assertEquals(150.0, finalState.totalRealizedProfit, 0.01)
     }
 

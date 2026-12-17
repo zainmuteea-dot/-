@@ -113,7 +113,7 @@ data class SaleEntity(
     val unitRetailPrice: Double,
     val totalAmount: Double,
     val totalProfit: Double,
-    val cashierName: String = "كاشير 1",
+    val cashierName: String = "الكاشير",
     val soldAt: Long = System.currentTimeMillis()
 )
 
@@ -128,7 +128,7 @@ data class InvoiceEntity(
     val totalAmount: Double,
     val totalProfit: Double,
     val itemCount: Int,
-    val cashierName: String = "كاشير 1",
+    val cashierName: String = "الكاشير",
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )

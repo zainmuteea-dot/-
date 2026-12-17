@@ -68,7 +68,6 @@ import com.example.ui.components.StoreBottomBar
 import com.example.ui.components.StoreNavigationRail
 import com.example.ui.components.StoreRoleTopBar
 import com.example.ui.components.emeraldAmbientBackdrop
-import com.example.ui.dialogs.CashierLoginDialog
 import com.example.ui.dialogs.ConfirmDeleteDialog
 import com.example.ui.dialogs.DebtFormDialog
 import com.example.ui.dialogs.ProductFormDialog
@@ -261,8 +260,6 @@ fun AlmasnaaStoreApp(
     var deletingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
-
-    var showCashierLoginDialog by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showSuppliersScreen && !showSettingsScreen) {
         showSuppliersScreen = false
@@ -485,7 +482,8 @@ fun AlmasnaaStoreApp(
                                                 } else {
                                                     viewModel.showStatusMessage("الحذف متاح للمدير فقط")
                                                 }
-                                            }
+                                            },
+                                            canDeleteRecords = activeRole.canDeleteRecords
                                         )
                                     }
 
@@ -638,18 +636,6 @@ fun AlmasnaaStoreApp(
             message = "هل تريد حذف دفعة \"${payment.customerName}\" وإعادة إضافتها إلى المتبقي من الدين؟",
             onDismiss = { deletingPayment = null },
             onConfirm = { viewModel.deleteDebtPayment(payment); deletingPayment = null }
-        )
-    }
-
-    if (showCashierLoginDialog) {
-        CashierLoginDialog(
-            currentCashier = uiState.activeCashier,
-            onDismiss = { showCashierLoginDialog = false },
-            onLogin = { cashierUser, pin ->
-                val ok = viewModel.loginCashier(cashierUser, pin)
-                if (ok) showCashierLoginDialog = false
-                ok
-            }
         )
     }
 

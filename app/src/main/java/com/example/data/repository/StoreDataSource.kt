@@ -39,7 +39,7 @@ interface StoreDataSource {
         quantitySold: Int,
         debtCustomerName: String? = null,
         debtDueDateMillis: Long? = null,
-        cashierName: String = "كاشير 1"
+        cashierName: String = "الكاشير"
     ): Result<SaleResult>
 
     suspend fun recordInvoice(
@@ -49,7 +49,7 @@ interface StoreDataSource {
         recordAsDebt: Boolean = false,
         debtDueDateMillis: Long? = null,
         notes: String = "",
-        cashierName: String = "كاشير 1"
+        cashierName: String = "الكاشير"
     ): Result<InvoiceResult>
 
     suspend fun deleteInvoice(invoiceId: Long): Result<Unit>

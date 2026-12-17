@@ -103,7 +103,7 @@ object FirestoreMappers {
             unitRetailPrice = doubleVal("unitRetailPrice"),
             totalAmount = doubleVal("totalAmount"),
             totalProfit = doubleVal("totalProfit"),
-            cashierName = strVal("cashierName", "كاشير 1"),
+            cashierName = strVal("cashierName", "الكاشير"),
             soldAt = longVal("soldAt", timestampMillis("createdAt"))
         )
     }
@@ -116,7 +116,7 @@ object FirestoreMappers {
         "unitRetailPrice" to sale.unitRetailPrice.coerceAtLeast(0.0),
         "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
         "totalProfit" to sale.totalProfit,
-        "cashierName" to sale.cashierName.trim().take(80).ifBlank { "كاشير 1" },
+        "cashierName" to sale.cashierName.trim().take(80).ifBlank { "الكاشير" },
         "soldAt" to sale.soldAt.coerceAtLeast(1L),
         "createdAt" to FieldValue.serverTimestamp()
     )
@@ -139,7 +139,7 @@ object FirestoreMappers {
             totalAmount = doubleVal("totalAmount"),
             totalProfit = doubleVal("totalProfit"),
             itemCount = intVal("itemCount", 1),
-            cashierName = strVal("cashierName", "كاشير 1"),
+            cashierName = strVal("cashierName", "الكاشير"),
             notes = strVal("notes"),
             createdAt = longVal("createdAtMillis", timestampMillis("createdAt"))
         )
@@ -183,7 +183,7 @@ object FirestoreMappers {
             "totalAmount" to invoice.totalAmount.coerceAtLeast(0.0),
             "totalProfit" to invoice.totalProfit,
             "itemCount" to invoice.itemCount.coerceAtLeast(1),
-            "cashierName" to invoice.cashierName.trim().take(80).ifBlank { "كاشير 1" },
+            "cashierName" to invoice.cashierName.trim().take(80).ifBlank { "الكاشير" },
             "notes" to invoice.notes.trim().take(500),
             "items" to itemMaps,
             "createdAtMillis" to invoice.createdAt.coerceAtLeast(1L),

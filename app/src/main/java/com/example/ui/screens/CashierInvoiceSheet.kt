@@ -766,6 +766,7 @@ private fun PaymentModeChipButton(
 @Composable
 fun CashierInvoiceHistoryDialog(
     invoices: List<InvoiceWithItems>,
+    canDeleteRecords: Boolean = true,
     onDismiss: () -> Unit,
     onDeleteInvoice: (Long) -> Unit
 ) {
@@ -841,13 +842,15 @@ fun CashierInvoiceHistoryDialog(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        IconButton(onClick = { onDeleteInvoice(inv.id) }) {
-                                            Icon(
-                                                imageVector = Icons.Filled.DeleteOutline,
-                                                contentDescription = "حذف الفاتورة",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(19.dp)
-                                            )
+                                        if (canDeleteRecords) {
+                                            IconButton(onClick = { onDeleteInvoice(inv.id) }) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DeleteOutline,
+                                                    contentDescription = "حذف الفاتورة",
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
                                         }
                                     }
 
