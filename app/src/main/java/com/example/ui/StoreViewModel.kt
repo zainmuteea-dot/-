@@ -29,14 +29,15 @@ import com.example.data.model.PinSessionStorage
 import com.example.data.model.ProductCategory
 import com.example.data.model.StorePinConfig
 import com.example.data.model.UserRole
-import com.example.data.repository.FirestoreStoreRepository
 import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.InvoiceResult
 import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.SaleResult
+import com.example.data.repository.StoreDataSource
 import com.example.ui.util.FormatUtils
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -45,16 +46,38 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
+data class CartSelection(
+    val quantity: Int,
+    val isPack: Boolean = false
+)
+
 data class CartLineUi(
     val product: ProductEntity,
-    val quantity: Int
+    val quantity: Int,
+    val isPack: Boolean = false
 ) {
-    val lineTotal: Double get() = product.retailPrice * quantity
-    val lineProfit: Double get() = product.unitProfit * quantity
+    val unitsPerStep: Int
+        get() = if (isPack && product.packSize > 1) product.packSize else 1
+
+    val totalBaseUnits: Int
+        get() = quantity * unitsPerStep
+
+    val unitSellingPrice: Double
+        get() = if (isPack && product.packSize > 1) product.effectivePackPrice else product.retailPrice
+
+    val unitCostPrice: Double
+        get() = product.wholesalePrice * unitsPerStep
+
+    val lineTotal: Double
+        get() = unitSellingPrice * quantity
+
+    val lineProfit: Double
+        get() = (unitSellingPrice - unitCostPrice) * quantity
 }
 
 data class StoreUiState(
@@ -106,17 +129,34 @@ data class StoreUiState(
 )
 
 class StoreViewModel(
-    private val repository: FirestoreStoreRepository,
+    private val repository: StoreDataSource,
     private val currentUserId: String,
-    private val imageStorage: ProductImageStorage,
-    private val networkMonitor: NetworkSyncMonitor,
-    private val pinSessionStorage: PinSessionStorage
+    private val imageStorage: ProductImageStorage?,
+    private val isOnlineFlow: StateFlow<Boolean>,
+    private val pinSessionStorage: PinSessionStorage?,
+    private val onReleaseResources: () -> Unit = {}
 ) : ViewModel() {
 
-    private val _activeRole = MutableStateFlow<UserRole?>(null)
+    constructor(
+        repository: StoreDataSource,
+        currentUserId: String,
+        imageStorage: ProductImageStorage,
+        networkMonitor: NetworkSyncMonitor,
+        pinSessionStorage: PinSessionStorage
+    ) : this(
+        repository = repository,
+        currentUserId = currentUserId,
+        imageStorage = imageStorage,
+        isOnlineFlow = networkMonitor.isOnline,
+        pinSessionStorage = pinSessionStorage,
+        onReleaseResources = { networkMonitor.release() }
+    )
+
+    private val initialRole = pinSessionStorage?.getSavedRole(currentUserId)
+    private val _activeRole = MutableStateFlow<UserRole?>(initialRole)
     val activeRole: StateFlow<UserRole?> = _activeRole.asStateFlow()
 
-    private val _selectedTab = MutableStateFlow(AppTab.INVENTORY)
+    private val _selectedTab = MutableStateFlow(initialRole?.allowedTabs?.firstOrNull() ?: AppTab.INVENTORY)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
@@ -124,7 +164,7 @@ class StoreViewModel(
     private val _inventoryViewMode = MutableStateFlow(InventoryViewMode.CARDS)
     private val _showPaidDebts = MutableStateFlow(false)
 
-    private val _cartQuantities = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    private val _cartSelections = MutableStateFlow<Map<Long, CartSelection>>(emptyMap())
     private val _cartDiscount = MutableStateFlow(0.0)
 
     private val _lastSaleResult = MutableStateFlow<SaleResult?>(null)
@@ -141,38 +181,77 @@ class StoreViewModel(
     private val _activeCashier = MutableStateFlow(CashierUser.CASHIER_1)
     private val _isCashierLocked = MutableStateFlow(false)
 
-    private fun <T> Flow<T>.safeFirestore(path: String, fallback: T): Flow<T> = catch { e ->
-        val firestoreEx = when {
-            e is FirebaseFirestoreException -> e
-            e is CancellationException && e.cause is FirebaseFirestoreException ->
-                e.cause as FirebaseFirestoreException
-            e is CancellationException -> throw e
-            else -> null
-        }
-        val reported = firestoreEx ?: (e as? Exception ?: Exception(e.message))
-        FirestoreErrorHandler.handleFirestoreError(reported, OperationType.LIST, "users/$currentUserId/$path")
-        _syncError.value = firestoreEx?.localizedMessage ?: reported.localizedMessage
-        emit(fallback)
-    }
-
-    val pinConfig: StateFlow<StorePinConfig> = repository.pinConfigFlow
-        .onEach { remoteConfig ->
-            if (remoteConfig != null) {
-                pinSessionStorage.cachePins(remoteConfig)
+    private fun <T> Flow<T>.resilientState(path: String, initialValue: T): StateFlow<T> =
+        this
+            .onEach { _syncError.value = null }
+            .retryWhen { cause, attempt ->
+                if (cause is CancellationException) return@retryWhen false
+                val firestoreEx = cause as? FirebaseFirestoreException
+                val reported = firestoreEx ?: (cause as? Exception ?: Exception(cause.message))
+                FirestoreErrorHandler.handleFirestoreError(reported, OperationType.LIST, "users/$currentUserId/$path")
+                _syncError.value = firestoreEx?.localizedMessage ?: reported.localizedMessage
+                if (attempt < 5L) {
+                    delay(1500L * (attempt + 1L))
+                    true
+                } else {
+                    false
+                }
             }
-        }
-        .safeFirestore("store_config/pins", pinSessionStorage.getCachedPins())
-        .combine(MutableStateFlow(pinSessionStorage.getCachedPins())) { remote, cached ->
-            remote ?: cached
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = pinSessionStorage.getCachedPins()
-        )
+            .catch { emit(initialValue) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = initialValue
+            )
+
+    private val cachedPins = MutableStateFlow(pinSessionStorage?.getCachedPins() ?: StorePinConfig())
+
+    val pinConfig: StateFlow<StorePinConfig> = combine(
+        repository.pinConfigFlow
+            .onEach { remoteConfig ->
+                if (remoteConfig != null) {
+                    pinSessionStorage?.cachePins(remoteConfig)
+                    cachedPins.value = remoteConfig
+                }
+            }
+            .resilientState("store_config/pins", null),
+        cachedPins
+    ) { remote, cached ->
+        remote ?: cached
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = cachedPins.value
+    )
+
+    // Single shared Eagerly StateFlow per Firestore collection (strictly scoped to store UID).
+    // Never restarts or drops products when switching between Manager (1111), Cashier (2222), and Inventory (3333).
+    private val sharedProductsFlow: StateFlow<List<ProductEntity>> =
+        repository.products.resilientState("products", emptyList())
+
+    private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
+        repository.allSales.resilientState("sales", emptyList())
+
+    private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
+        repository.invoicesWithItems.resilientState("invoices", emptyList())
+
+    private val sharedDebtsFlow: StateFlow<List<DebtEntity>> =
+        repository.debts.resilientState("debts", emptyList())
+
+    private val sharedDebtPaymentsFlow: StateFlow<List<DebtPaymentEntity>> =
+        repository.debtPayments.resilientState("debt_payments", emptyList())
+
+    private val sharedSuppliersFlow: StateFlow<List<SupplierEntity>> =
+        repository.suppliersList.resilientState("suppliers", emptyList())
+
+    private val sharedSupplierDebtsFlow: StateFlow<List<SupplierDebtEntity>> =
+        repository.supplierDebtsList.resilientState("supplier_debts", emptyList())
+
+    private val sharedSupplierPaymentsFlow: StateFlow<List<SupplierPaymentEntity>> =
+        repository.supplierPaymentsList.resilientState("supplier_payments", emptyList())
 
     private val syncStatusFlow: Flow<CloudSyncStatus> = combine(
-        networkMonitor.isOnline,
+        isOnlineFlow,
         repository.hasPendingWrites,
         _syncError
     ) { isOnline, hasPending, syncError ->
@@ -195,18 +274,9 @@ class StoreViewModel(
         val syncError: String?
     )
 
-    private data class SalesSummary(
-        val recentSales: List<SaleEntity>,
-        val allSales: List<SaleEntity>,
-        val totalSalesCount: Int,
-        val totalRealizedProfit: Double
-    )
-
     private data class InvoiceSummary(
         val invoices: List<InvoiceWithItems>,
-        val invoicesCount: Int,
-        val totalInvoicesRevenue: Double,
-        val cartQuantities: Map<Long, Int>,
+        val cartSelections: Map<Long, CartSelection>,
         val cartDiscount: Double
     )
 
@@ -250,42 +320,57 @@ class StoreViewModel(
         )
     }
 
-    private val productsFlow = repository.products.safeFirestore("products", emptyList())
-
-    private val salesSummaryFlow = combine(
-        repository.recentSales.safeFirestore("sales", emptyList()),
-        repository.allSales.safeFirestore("sales", emptyList()),
-        repository.totalSalesCount.safeFirestore("sales", 0),
-        repository.totalRealizedProfit.safeFirestore("sales", 0.0)
-    ) { recentSales, allSales, totalCount, totalProfit ->
-        SalesSummary(recentSales, allSales, totalCount, totalProfit)
-    }
-
     private val invoiceAndCartFlow = combine(
-        repository.invoicesWithItems.safeFirestore("invoices", emptyList()),
-        repository.invoicesCount.safeFirestore("invoices", 0),
-        repository.totalInvoicesRevenue.safeFirestore("invoices", 0.0),
-        _cartQuantities,
+        sharedInvoicesFlow,
+        _cartSelections,
         _cartDiscount
-    ) { invoices, invoicesCount, totalRevenue, cartQty, discount ->
-        InvoiceSummary(invoices, invoicesCount, totalRevenue, cartQty, discount)
+    ) { invoices, cartSel, discount ->
+        InvoiceSummary(invoices, cartSel, discount)
     }
 
     private val debtSummaryFlow = combine(
-        repository.debtsWithPayments.safeFirestore("debts", emptyList()),
-        repository.debtPayments.safeFirestore("debt_payments", emptyList()),
-        repository.totalCollectedDebtPayments.safeFirestore("debt_payments", 0.0)
-    ) { debtsWithPayments, payments, totalCollected ->
-        DebtSummary(debtsWithPayments, payments, totalCollected)
+        sharedDebtsFlow,
+        sharedDebtPaymentsFlow
+    ) { debtList, payList ->
+        val grouped = payList.groupBy { it.debtId }
+        val debtsWithPayments = debtList.map { debt ->
+            DebtWithPayments(
+                debt = debt,
+                payments = grouped[debt.id].orEmpty().sortedByDescending { it.paidAt }
+            )
+        }
+        DebtSummary(
+            debtsWithPayments = debtsWithPayments,
+            debtPayments = payList,
+            totalCollected = payList.sumOf { it.amountPaid }
+        )
     }
 
     private val supplierSummaryFlow = combine(
-        repository.suppliers.suppliersWithDebts.safeFirestore("suppliers", emptyList()),
-        repository.suppliers.supplierDebtsWithPayments.safeFirestore("supplier_debts", emptyList()),
-        repository.suppliers.supplierPayments.safeFirestore("supplier_payments", emptyList()),
-        repository.suppliers.totalPaidToSuppliers.safeFirestore("supplier_payments", 0.0)
-    ) { suppliers, debts, payments, totalPaid ->
-        SupplierSummary(suppliers, debts, payments, totalPaid)
+        sharedSuppliersFlow,
+        sharedSupplierDebtsFlow,
+        sharedSupplierPaymentsFlow
+    ) { suppliersList, debtsList, paymentsList ->
+        val debtsBySupplier = debtsList.groupBy { it.supplierId }
+        val suppliersWithDebts = suppliersList.map { supplier ->
+            SupplierWithDebts(
+                supplier = supplier,
+                debts = debtsBySupplier[supplier.id].orEmpty()
+            )
+        }
+        val paymentsByDebt = paymentsList.groupBy { it.supplierDebtId }
+        val supplierDebtsWithPayments = debtsList.map { debt ->
+            SupplierDebtWithPayments(
+                debt = debt,
+                payments = paymentsByDebt[debt.id].orEmpty().sortedByDescending { it.paidAt }
+            )
+        }
+        SupplierSummary(
+            suppliersWithDebts = suppliersWithDebts,
+            supplierDebtsWithPayments = supplierDebtsWithPayments,
+            supplierPayments = paymentsList,
+            totalPaidToSuppliers = paymentsList.sumOf { it.amountPaid }
+        )
     }
 
     private val accountsSummaryFlow = combine(debtSummaryFlow, supplierSummaryFlow) { d, s ->
@@ -293,12 +378,12 @@ class StoreViewModel(
     }
 
     val uiState: StateFlow<StoreUiState> = combine(
-        productsFlow,
+        sharedProductsFlow,
         accountsSummaryFlow,
-        salesSummaryFlow,
+        sharedSalesFlow,
         invoiceAndCartFlow,
         filterInputsFlow
-    ) { products, accountsSummary, salesSummary, invoiceSummary, filters ->
+    ) { products, accountsSummary, allSales, invoiceSummary, filters ->
         val debtSummary = accountsSummary.debtSummary
         val supplierSummary = accountsSummary.supplierSummary
         val query = filters.searchQuery.trim()
@@ -330,12 +415,16 @@ class StoreViewModel(
         val visibleDebts = visibleDebtsWithPayments.map { it.debt }
 
         val productsById = products.associateBy { it.id }
-        val cartLines = invoiceSummary.cartQuantities.mapNotNull { (productId, requestedQty) ->
+        val cartLines = invoiceSummary.cartSelections.mapNotNull { (productId, sel) ->
             val product = productsById[productId] ?: return@mapNotNull null
-            if (product.stockQuantity <= 0 || requestedQty <= 0) return@mapNotNull null
+            if (product.stockQuantity <= 0 || sel.quantity <= 0) return@mapNotNull null
+            val effectivePack = sel.isPack && product.packSize > 1 && product.stockQuantity >= product.packSize
+            val step = if (effectivePack) product.packSize else 1
+            val maxQty = (product.stockQuantity / step).coerceAtLeast(1)
             CartLineUi(
                 product = product,
-                quantity = requestedQty.coerceAtMost(product.stockQuantity)
+                quantity = sel.quantity.coerceAtMost(maxQty),
+                isPack = effectivePack
             )
         }
         val cartSubtotal = cartLines.sumOf { it.lineTotal }
@@ -344,7 +433,7 @@ class StoreViewModel(
         val cartExpectedProfit = cartLines.sumOf { it.lineProfit } - effectiveDiscount
 
         val financialReport = FinancialReportCalculator.calculate(
-            sales = salesSummary.allSales,
+            sales = allSales,
             products = products,
             invoices = invoiceSummary.invoices,
             debtPayments = debtSummary.debtPayments
@@ -368,10 +457,10 @@ class StoreViewModel(
             totalUnpaidDebts = unpaidDebts.sumOf { it.remainingAmount },
             unpaidDebtsCount = unpaidDebts.size,
             overdueDebtsCount = unpaidDebts.count { it.dueDateMillis < startOfToday },
-            recentSales = salesSummary.recentSales,
-            allSales = salesSummary.allSales,
-            totalSalesCount = salesSummary.totalSalesCount,
-            totalRealizedProfit = salesSummary.totalRealizedProfit,
+            recentSales = allSales.take(30),
+            allSales = allSales,
+            totalSalesCount = allSales.size,
+            totalRealizedProfit = allSales.sumOf { it.totalProfit },
             financialReport = financialReport,
             cartLines = cartLines,
             cartTotalUnits = cartLines.sumOf { it.quantity },
@@ -380,8 +469,8 @@ class StoreViewModel(
             cartTotalAmount = cartTotalAmount,
             cartExpectedProfit = cartExpectedProfit,
             invoices = invoiceSummary.invoices,
-            invoicesCount = invoiceSummary.invoicesCount,
-            totalInvoicesRevenue = invoiceSummary.totalInvoicesRevenue,
+            invoicesCount = invoiceSummary.invoices.size,
+            totalInvoicesRevenue = invoiceSummary.invoices.sumOf { it.invoice.totalAmount },
             searchQuery = filters.searchQuery,
             selectedFilter = filters.selectedFilter,
             inventoryViewMode = filters.viewMode,
@@ -401,18 +490,27 @@ class StoreViewModel(
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = StoreUiState(
-            syncStatus = if (networkMonitor.isOnline.value) CloudSyncStatus.SYNCED else CloudSyncStatus.OFFLINE
+            syncStatus = if (isOnlineFlow.value) CloudSyncStatus.SYNCED else CloudSyncStatus.OFFLINE
         )
     )
+
+    private fun currentSellerLabel(): String = when (_activeRole.value) {
+        UserRole.MANAGER -> "المدير"
+        UserRole.CASHIER -> "الكاشير (${_activeCashier.value.arabicName})"
+        UserRole.INVENTORY -> UserRole.INVENTORY.arabicTitle
+        null -> _activeCashier.value.arabicName
+    }
 
     // -------------------------------------------------------------------------
     // PIN Login, Role Session & PIN Management
     // -------------------------------------------------------------------------
     fun loginWithPin(enteredPin: String): UserRole? {
         val matchedRole = pinConfig.value.resolveRole(enteredPin) ?: return null
-        pinSessionStorage.saveRoleSession(currentUserId, matchedRole)
+        pinSessionStorage?.saveRoleSession(currentUserId, matchedRole)
+        _searchQuery.value = ""
+        _selectedFilter.value = CategoryFilter.ALL
         _activeRole.value = matchedRole
         _selectedTab.value = matchedRole.allowedTabs.first()
         _statusMessage.value = "مرحباً بك! تم الدخول بصلاحية: ${matchedRole.arabicTitle}"
@@ -420,8 +518,10 @@ class StoreViewModel(
     }
 
     fun logoutPinSession() {
-        pinSessionStorage.clearRoleSession()
+        pinSessionStorage?.clearRoleSession()
         _activeRole.value = null
+        _searchQuery.value = ""
+        _selectedFilter.value = CategoryFilter.ALL
         clearCart()
     }
 
@@ -435,7 +535,8 @@ class StoreViewModel(
         viewModelScope.launch {
             val result = repository.savePinConfig(newConfig)
             result.onSuccess {
-                pinSessionStorage.cachePins(newConfig)
+                pinSessionStorage?.cachePins(newConfig)
+                cachedPins.value = newConfig
                 _statusMessage.value = "تم حفظ أكواد PIN ومزامنتها سحابياً بنجاح"
             }.onFailure { err ->
                 _statusMessage.value = err.message ?: "تعذر حفظ أكواد PIN"
@@ -465,12 +566,14 @@ class StoreViewModel(
         stockQuantity: Int,
         barcode: String,
         pickedPhotoUri: Uri?,
-        removeExistingPhoto: Boolean
+        removeExistingPhoto: Boolean,
+        packSize: Int = existingProduct?.packSize ?: 1,
+        packPrice: Double = existingProduct?.packPrice ?: 0.0
     ) {
         viewModelScope.launch {
             val previousPath = existingProduct?.imagePath
             val finalImagePath = when {
-                pickedPhotoUri != null -> imageStorage.copyImageToInternalStorage(pickedPhotoUri)
+                pickedPhotoUri != null -> imageStorage?.copyImageToInternalStorage(pickedPhotoUri)
                 removeExistingPhoto -> null
                 else -> previousPath
             }
@@ -482,7 +585,9 @@ class StoreViewModel(
                 retailPrice = retailPrice,
                 stockQuantity = stockQuantity,
                 barcode = barcode,
-                imagePath = finalImagePath
+                imagePath = finalImagePath,
+                packSize = packSize.coerceIn(1, 10000),
+                packPrice = packPrice.coerceAtLeast(0.0)
             )
             val result = repository.saveProduct(entity, previousImagePath = previousPath)
             _statusMessage.value = result.fold(
@@ -516,7 +621,7 @@ class StoreViewModel(
                 quantitySold = quantitySold,
                 debtCustomerName = debtCustomerName,
                 debtDueDateMillis = debtDueDateMillis,
-                cashierName = _activeRole.value?.arabicTitle ?: _activeCashier.value.arabicName
+                cashierName = currentSellerLabel()
             )
             result.onSuccess { _lastSaleResult.value = it }
                 .onFailure { _statusMessage.value = it.message ?: "حدث خطأ أثناء إتمام البيع" }
@@ -537,11 +642,7 @@ class StoreViewModel(
     }
 
     fun quickCashierSell(product: ProductEntity, quantity: Int = 1) {
-        if (_isCashierLocked.value) {
-            _statusMessage.value = "يرجى تسجيل دخول الكاشير أولاً بالرمز 123"
-            return
-        }
-        val cashierName = _activeCashier.value.arabicName
+        val seller = currentSellerLabel()
         viewModelScope.launch {
             val result = repository.recordInvoice(
                 items = listOf(InvoiceCartRequestItem(productId = product.id, quantity = quantity)),
@@ -549,12 +650,12 @@ class StoreViewModel(
                 customerName = "",
                 recordAsDebt = false,
                 debtDueDateMillis = null,
-                notes = "بيع سريع عبر $cashierName",
-                cashierName = cashierName
+                notes = "بيع سريع عبر $seller",
+                cashierName = seller
             )
             result.onSuccess { invoiceResult ->
                 _lastInvoiceResult.value = invoiceResult
-                _statusMessage.value = "تم بيع \"${product.name}\" عبر $cashierName (${FormatUtils.formatCurrency(invoiceResult.totalAmount)})"
+                _statusMessage.value = "تم بيع \"${product.name}\" عبر $seller (${FormatUtils.formatCurrency(invoiceResult.totalAmount)})"
             }.onFailure { _statusMessage.value = it.message ?: "تعذر إتمام البيع عبر الكاشير" }
         }
     }
@@ -630,7 +731,7 @@ class StoreViewModel(
                 notes = notes,
                 createdAt = existingSupplier?.createdAt ?: System.currentTimeMillis()
             )
-            val result = repository.suppliers.saveSupplier(entity)
+            val result = repository.saveSupplier(entity)
             _statusMessage.value = result.fold(
                 onSuccess = { if (existingSupplier == null) "تمت إضافة المورد $name بنجاح" else "تم تحديث بيانات المورد" },
                 onFailure = { it.message ?: "تعذر حفظ بيانات المورد" }
@@ -640,7 +741,7 @@ class StoreViewModel(
 
     fun deleteSupplier(supplier: SupplierEntity) {
         viewModelScope.launch {
-            repository.suppliers.deleteSupplier(supplier.id)
+            repository.deleteSupplier(supplier.id)
             _statusMessage.value = "تم حذف المورد: ${supplier.name}"
         }
     }
@@ -661,7 +762,7 @@ class StoreViewModel(
                 notes = notes,
                 createdAt = existingDebt?.createdAt ?: System.currentTimeMillis()
             )
-            val result = repository.suppliers.saveSupplierDebt(entity)
+            val result = repository.saveSupplierDebt(entity)
             _statusMessage.value = result.fold(
                 onSuccess = { if (existingDebt == null) "تم تسجيل فاتورة/دين للمورد ${supplier.name}" else "تم تحديث حساب المورد" },
                 onFailure = { it.message ?: "تعذر حفظ فاتورة المورد" }
@@ -671,14 +772,14 @@ class StoreViewModel(
 
     fun deleteSupplierDebt(debt: SupplierDebtEntity) {
         viewModelScope.launch {
-            repository.suppliers.deleteSupplierDebt(debt.id)
+            repository.deleteSupplierDebt(debt.id)
             _statusMessage.value = "تم حذف فاتورة المورد"
         }
     }
 
     fun recordSupplierPayment(debt: SupplierDebtEntity, amountPaid: Double, method: DebtPaymentMethod, referenceNumber: String, notes: String) {
         viewModelScope.launch {
-            val result = repository.suppliers.recordSupplierPayment(debt.id, amountPaid, method, referenceNumber, notes)
+            val result = repository.recordSupplierPayment(debt.id, amountPaid, method, referenceNumber, notes)
             result.onSuccess { p ->
                 _statusMessage.value = if (p.isFullySettled) {
                     "${p.method.paidLabel} • تم سداد مستحق ${p.supplierName} بالكامل"
@@ -691,40 +792,92 @@ class StoreViewModel(
 
     fun deleteSupplierPayment(payment: SupplierPaymentEntity) {
         viewModelScope.launch {
-            repository.suppliers.deleteSupplierPayment(payment.id)
+            repository.deleteSupplierPayment(payment.id)
             _statusMessage.value = "تم حذف الدفعة وإعادة احتساب رصيد المورد"
         }
     }
 
-    fun addToCart(product: ProductEntity) {
+    fun addToCart(product: ProductEntity): Boolean {
         if (product.stockQuantity <= 0) {
             _statusMessage.value = "الصنف \"${product.name}\" نفد من المخزون"
-            return
+            return false
         }
-        val currentMap = _cartQuantities.value.toMutableMap()
-        val currentQty = currentMap[product.id] ?: 0
-        if (currentQty >= product.stockQuantity) {
-            _statusMessage.value = "وصلت للحد الأقصى المتوفر في المخزون (${product.stockQuantity})"
-            return
+        val currentMap = _cartSelections.value.toMutableMap()
+        val current = currentMap[product.id]
+        val isPack = current?.isPack == true && product.packSize > 1
+        val step = if (isPack) product.packSize else 1
+        val nextQty = (current?.quantity ?: 0) + 1
+        val requiredUnits = nextQty * step
+        if (requiredUnits > product.stockQuantity) {
+            _statusMessage.value = "الكمية المتوفرة ${product.stockQuantity} فقط"
+            return false
         }
-        currentMap[product.id] = currentQty + 1
-        _cartQuantities.value = currentMap
+        currentMap[product.id] = CartSelection(quantity = nextQty, isPack = isPack)
+        _cartSelections.value = currentMap
+        return true
+    }
+
+    fun toggleCartItemPackMode(productId: Long, toPack: Boolean) {
+        val product = uiState.value.allProducts.firstOrNull { it.id == productId } ?: return
+        val currentMap = _cartSelections.value.toMutableMap()
+        val current = currentMap[productId] ?: return
+        if (toPack) {
+            if (product.packSize <= 1) {
+                _statusMessage.value = "يرجى تحديد عدد حبات الباكت للصنف من المخزون أولاً"
+                return
+            }
+            if (product.stockQuantity < product.packSize) {
+                _statusMessage.value = "الكمية المتوفرة ${product.stockQuantity} فقط (الباكت يحتاج ${product.packSize} حبة)"
+                return
+            }
+            val maxPacks = product.stockQuantity / product.packSize
+            val adjustedQty = current.quantity.coerceAtMost(maxPacks).coerceAtLeast(1)
+            if (current.quantity > maxPacks) {
+                _statusMessage.value = "الكمية المتوفرة ${product.stockQuantity} فقط — تم ضبط العدد إلى $adjustedQty باكت"
+            }
+            currentMap[productId] = CartSelection(quantity = adjustedQty, isPack = true)
+        } else {
+            val clampedQty = current.quantity.coerceIn(1, product.stockQuantity.coerceAtLeast(1))
+            currentMap[productId] = CartSelection(quantity = clampedQty, isPack = false)
+        }
+        _cartSelections.value = currentMap
+    }
+
+    fun addByBarcode(rawBarcode: String): Boolean {
+        val code = rawBarcode.trim()
+        if (code.isBlank()) return false
+        val matched = uiState.value.allProducts.firstOrNull {
+            it.barcode.trim().equals(code, ignoreCase = true)
+        }
+        if (matched == null) {
+            _statusMessage.value = "لم يتم العثور على منتج بالباركود: $code"
+            return false
+        }
+        val added = addToCart(matched)
+        if (added) {
+            _statusMessage.value = "تمت إضافة \"${matched.name}\" إلى الفاتورة"
+        }
+        return added
     }
 
     fun decrementCartItem(productId: Long) {
-        val currentMap = _cartQuantities.value.toMutableMap()
-        val currentQty = currentMap[productId] ?: return
-        if (currentQty <= 1) currentMap.remove(productId) else currentMap[productId] = currentQty - 1
-        _cartQuantities.value = currentMap
+        val currentMap = _cartSelections.value.toMutableMap()
+        val current = currentMap[productId] ?: return
+        if (current.quantity <= 1) {
+            currentMap.remove(productId)
+        } else {
+            currentMap[productId] = current.copy(quantity = current.quantity - 1)
+        }
+        _cartSelections.value = currentMap
     }
 
     fun removeFromCart(productId: Long) {
-        val currentMap = _cartQuantities.value.toMutableMap()
-        if (currentMap.remove(productId) != null) _cartQuantities.value = currentMap
+        val currentMap = _cartSelections.value.toMutableMap()
+        if (currentMap.remove(productId) != null) _cartSelections.value = currentMap
     }
 
     fun updateCartDiscount(discount: Double) { _cartDiscount.value = discount.coerceAtLeast(0.0) }
-    fun clearCart() { _cartQuantities.value = emptyMap(); _cartDiscount.value = 0.0 }
+    fun clearCart() { _cartSelections.value = emptyMap(); _cartDiscount.value = 0.0 }
 
     fun submitCartInvoice(customerName: String, recordAsDebt: Boolean, dueDateMillis: Long?, notes: String) {
         val cartLines = uiState.value.cartLines
@@ -732,8 +885,15 @@ class StoreViewModel(
             _statusMessage.value = "السلة فارغة، أضف صنفاً واحداً على الأقل"
             return
         }
-        val requestItems = cartLines.map { InvoiceCartRequestItem(it.product.id, it.quantity) }
+        val requestItems = cartLines.map {
+            InvoiceCartRequestItem(
+                productId = it.product.id,
+                quantity = it.quantity,
+                isPack = it.isPack
+            )
+        }
         val discount = uiState.value.cartDiscount
+        val sellerLabel = currentSellerLabel()
         viewModelScope.launch {
             val result = repository.recordInvoice(
                 items = requestItems,
@@ -742,10 +902,10 @@ class StoreViewModel(
                 recordAsDebt = recordAsDebt,
                 debtDueDateMillis = dueDateMillis,
                 notes = notes,
-                cashierName = _activeCashier.value.arabicName
+                cashierName = sellerLabel
             )
             result.onSuccess { invoiceResult ->
-                _cartQuantities.value = emptyMap()
+                _cartSelections.value = emptyMap()
                 _cartDiscount.value = 0.0
                 _lastInvoiceResult.value = invoiceResult
                 _statusMessage.value = "تم تسجيل الفاتورة ${invoiceResult.invoiceNumber} ومزامنتها سحابياً"
@@ -767,6 +927,6 @@ class StoreViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        networkMonitor.release()
+        onReleaseResources()
     }
 }

@@ -315,4 +315,36 @@ test("rejects invalid schemas, ghost fields, immutable createdAt changes, and du
   await assertFails(
     dbA.doc(`users/${USER_A}/store_config/other`).set(validPinsConfig(now))
   );
+
+  // Valid product with packSize and packPrice allowed, and legacy product update adding pack fields allowed
+  await assertSucceeds(
+    dbA.doc(`users/${USER_A}/products/1007`).set({
+      ...validProduct(now),
+      packSize: 12,
+      packPrice: 6500,
+    })
+  );
+  await assertSucceeds(
+    dbA.doc(`users/${USER_A}/products/1006`).update({
+      packSize: 10,
+      packPrice: 5500,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Invalid packSize (0) and negative packPrice rejected
+  await assertFails(
+    dbA.doc(`users/${USER_A}/products/1008`).set({
+      ...validProduct(now),
+      packSize: 0,
+      packPrice: 5000,
+    })
+  );
+  await assertFails(
+    dbA.doc(`users/${USER_A}/products/1009`).set({
+      ...validProduct(now),
+      packSize: 12,
+      packPrice: -10,
+    })
+  );
 });

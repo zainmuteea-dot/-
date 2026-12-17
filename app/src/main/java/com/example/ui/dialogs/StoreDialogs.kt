@@ -91,7 +91,9 @@ fun ProductFormDialog(
         stockQuantity: Int,
         barcode: String,
         pickedPhotoUri: Uri?,
-        removeExistingPhoto: Boolean
+        removeExistingPhoto: Boolean,
+        packSize: Int,
+        packPrice: Double
     ) -> Unit
 ) {
     var name by remember(existingProduct) { mutableStateOf(existingProduct?.name ?: "") }
@@ -103,6 +105,16 @@ fun ProductFormDialog(
     }
     var retailText by remember(existingProduct) {
         mutableStateOf(existingProduct?.retailPrice?.let { FormatUtils.formatNumber(it).replace(",", "") } ?: "")
+    }
+    var packSizeText by remember(existingProduct) {
+        mutableStateOf(
+            existingProduct?.packSize?.takeIf { it > 1 }?.toString() ?: ""
+        )
+    }
+    var packPriceText by remember(existingProduct) {
+        mutableStateOf(
+            existingProduct?.packPrice?.takeIf { it > 0.0 }?.let { FormatUtils.formatNumber(it).replace(",", "") } ?: ""
+        )
     }
     var stockText by remember(existingProduct) {
         mutableStateOf(existingProduct?.stockQuantity?.toString() ?: "")
@@ -354,6 +366,44 @@ fun ProductFormDialog(
                     }
                 }
 
+                // Pack Size & Pack Price Row (Optional for Pack Sales)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = packSizeText,
+                        onValueChange = {
+                            packSizeText = it.filter { ch -> ch.isDigit() }
+                            validationError = null
+                        },
+                        label = { Text("عدد حبات الباكت") },
+                        placeholder = { Text("مثال: 12") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("product_pack_size_input")
+                    )
+
+                    OutlinedTextField(
+                        value = packPriceText,
+                        onValueChange = {
+                            packPriceText = it.filter { ch -> ch.isDigit() || ch == '.' }
+                            validationError = null
+                        },
+                        label = { Text("سعر الباكت (ر.ي)") },
+                        placeholder = { Text("اختياري") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("product_pack_price_input")
+                    )
+                }
+
                 // Stock Quantity & Barcode
                 OutlinedTextField(
                     value = stockText,
@@ -361,7 +411,7 @@ fun ProductFormDialog(
                         stockText = it.filter { ch -> ch.isDigit() }
                         validationError = null
                     },
-                    label = { Text("الكمية في المخزون *") },
+                    label = { Text("الكمية في المخزون (بالحبة) *") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -423,6 +473,8 @@ fun ProductFormDialog(
                             val parsedWholesale = wholesaleText.toDoubleOrNull()
                             val parsedRetail = retailText.toDoubleOrNull()
                             val parsedStock = stockText.toIntOrNull()
+                            val parsedPackSize = if (packSizeText.isBlank()) 1 else packSizeText.toIntOrNull()
+                            val parsedPackPrice = if (packPriceText.isBlank()) 0.0 else packPriceText.toDoubleOrNull()
                             when {
                                 name.isBlank() -> validationError = "يرجى إدخال اسم الصنف"
                                 parsedWholesale == null || parsedWholesale <= 0.0 ->
@@ -431,6 +483,10 @@ fun ProductFormDialog(
                                     validationError = "يرجى إدخال سعر تجزئة صحيح"
                                 parsedStock == null || parsedStock < 0 ->
                                     validationError = "يرجى إدخال كمية مخزون صحيحة"
+                                parsedPackSize == null || parsedPackSize < 1 ->
+                                    validationError = "عدد حبات الباكت يجب أن يكون 1 أو أكثر"
+                                parsedPackPrice == null || parsedPackPrice < 0.0 ->
+                                    validationError = "يرجى إدخال سعر باكت صحيح"
                                 else -> onSave(
                                     name,
                                     category,
@@ -439,7 +495,9 @@ fun ProductFormDialog(
                                     parsedStock,
                                     barcode,
                                     pickedPhotoUri,
-                                    removeExistingPhoto
+                                    removeExistingPhoto,
+                                    parsedPackSize,
+                                    parsedPackPrice
                                 )
                             }
                         },

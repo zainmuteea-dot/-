@@ -55,7 +55,9 @@ object FirestoreMappers {
             stockQuantity = intVal("stockQuantity"),
             barcode = strVal("barcode"),
             imagePath = strVal("imagePath").takeIf { it.isNotBlank() },
-            updatedAt = timestampMillis("updatedAt")
+            updatedAt = timestampMillis("updatedAt"),
+            packSize = intVal("packSize", 1).coerceAtLeast(1),
+            packPrice = doubleVal("packPrice", 0.0).coerceAtLeast(0.0)
         )
     }
 
@@ -67,6 +69,8 @@ object FirestoreMappers {
         "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
         "barcode" to product.barcode.trim().take(80),
         "imagePath" to product.imagePath.orEmpty().take(500),
+        "packSize" to product.packSize.coerceIn(1, 10000),
+        "packPrice" to product.packPrice.coerceAtLeast(0.0),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -79,6 +83,8 @@ object FirestoreMappers {
         "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
         "barcode" to product.barcode.trim().take(80),
         "imagePath" to product.imagePath.orEmpty().take(500),
+        "packSize" to product.packSize.coerceIn(1, 10000),
+        "packPrice" to product.packPrice.coerceAtLeast(0.0),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 

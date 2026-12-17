@@ -51,7 +51,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'category', 'wholesalePrice', 'retailPrice',
-          'stockQuantity', 'barcode', 'imagePath', 'createdAt', 'updatedAt'
+          'stockQuantity', 'barcode', 'imagePath', 'packSize', 'packPrice',
+          'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
@@ -60,6 +61,8 @@ service cloud.firestore {
         && data.stockQuantity is int && data.stockQuantity >= 0
         && data.barcode is string && data.barcode.size() <= 80
         && data.imagePath is string && data.imagePath.size() <= 500
+        && (!('packSize' in data) || (data.packSize is int && data.packSize >= 1 && data.packSize <= 10000))
+        && (!('packPrice' in data) || (data.packPrice is number && data.packPrice >= 0))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -250,7 +253,8 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'category', 'wholesalePrice', 'retailPrice',
-            'stockQuantity', 'barcode', 'imagePath', 'updatedAt'
+            'stockQuantity', 'barcode', 'imagePath', 'packSize', 'packPrice',
+            'updatedAt'
           ]);
         allow delete: if isOwner(userId) && isValidId(productId);
       }

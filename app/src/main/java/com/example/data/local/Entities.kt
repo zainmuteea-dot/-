@@ -18,7 +18,9 @@ data class ProductEntity(
     val stockQuantity: Int,
     val barcode: String = "",
     val imagePath: String? = null,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val packSize: Int = 1,
+    val packPrice: Double = 0.0
 ) {
     val categoryEnum: ProductCategory
         get() = ProductCategory.fromStorageKey(category)
@@ -40,6 +42,16 @@ data class ProductEntity(
 
     val isLowStock: Boolean
         get() = stockQuantity < 5
+
+    val hasPackConfig: Boolean
+        get() = packSize > 1
+
+    val effectivePackPrice: Double
+        get() = when {
+            packPrice > 0.0 -> packPrice
+            packSize > 1 -> retailPrice * packSize
+            else -> retailPrice
+        }
 }
 
 @Entity(tableName = "debts")

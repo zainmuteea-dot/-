@@ -32,7 +32,8 @@ data class SaleResult(
 
 data class InvoiceCartRequestItem(
     val productId: Long,
-    val quantity: Int
+    val quantity: Int,
+    val isPack: Boolean = false
 )
 
 data class InvoiceResult(

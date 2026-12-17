@@ -12,6 +12,8 @@
         "stockQuantity": { "type": "integer" },
         "barcode": { "type": "string" },
         "imagePath": { "type": "string" },
+        "packSize": { "type": "integer" },
+        "packPrice": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

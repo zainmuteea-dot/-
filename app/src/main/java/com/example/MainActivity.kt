@@ -474,6 +474,8 @@ fun AlmasnaaStoreApp(
                                             onAddToCart = viewModel::addToCart,
                                             onDecrementCartItem = viewModel::decrementCartItem,
                                             onRemoveFromCart = viewModel::removeFromCart,
+                                            onToggleCartPackMode = viewModel::toggleCartItemPackMode,
+                                            onScanBarcode = viewModel::addByBarcode,
                                             onDiscountChange = viewModel::updateCartDiscount,
                                             onClearCart = viewModel::clearCart,
                                             onSubmitInvoice = viewModel::submitCartInvoice,
@@ -483,11 +485,7 @@ fun AlmasnaaStoreApp(
                                                 } else {
                                                     viewModel.showStatusMessage("الحذف متاح للمدير فقط")
                                                 }
-                                            },
-                                            onQuickCashierSell = { viewModel.quickCashierSell(it) },
-                                            onOpenCashierLogin = { showCashierLoginDialog = true },
-                                            onLockCashier = viewModel::lockCashier,
-                                            onUnlockCashier = viewModel::loginCashier
+                                            }
                                         )
                                     }
 
@@ -562,7 +560,7 @@ fun AlmasnaaStoreApp(
         ProductFormDialog(
             existingProduct = editingProduct,
             onDismiss = { showProductForm = false; editingProduct = null },
-            onSave = { name, category, wholesale, retail, stock, barcode, pickedUri, removeExisting ->
+            onSave = { name, category, wholesale, retail, stock, barcode, pickedUri, removeExisting, packSize, packPrice ->
                 viewModel.saveProduct(
                     existingProduct = editingProduct,
                     name = name,
@@ -572,7 +570,9 @@ fun AlmasnaaStoreApp(
                     stockQuantity = stock,
                     barcode = barcode,
                     pickedPhotoUri = pickedUri,
-                    removeExistingPhoto = removeExisting
+                    removeExistingPhoto = removeExisting,
+                    packSize = packSize,
+                    packPrice = packPrice
                 )
                 showProductForm = false
                 editingProduct = null

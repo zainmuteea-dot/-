@@ -29,12 +29,13 @@ class FirestoreSupplierDelegate(
     private val repo: FirestoreStoreRepository
 ) {
     val suppliersFlow: Flow<List<SupplierEntity>> = repo.col("suppliers")
-        .orderBy("name")
         .snapshots(MetadataChanges.INCLUDE)
-        .map { snap -> snap.documents.mapNotNull { it.toSupplierEntity() } }
+        .map { snap ->
+            snap.documents.mapNotNull { it.toSupplierEntity() }
+                .sortedBy { it.name.lowercase() }
+        }
 
     val supplierDebtsFlow: Flow<List<SupplierDebtEntity>> = repo.col("supplier_debts")
-        .orderBy("dueDateMillis")
         .snapshots(MetadataChanges.INCLUDE)
         .map { snap ->
             snap.documents.mapNotNull { it.toSupplierDebtEntity() }
@@ -42,9 +43,11 @@ class FirestoreSupplierDelegate(
         }
 
     val supplierPayments: Flow<List<SupplierPaymentEntity>> = repo.col("supplier_payments")
-        .orderBy("paidAt", Query.Direction.DESCENDING)
         .snapshots(MetadataChanges.INCLUDE)
-        .map { snap -> snap.documents.mapNotNull { it.toSupplierPaymentEntity() } }
+        .map { snap ->
+            snap.documents.mapNotNull { it.toSupplierPaymentEntity() }
+                .sortedByDescending { it.paidAt }
+        }
 
     val totalPaidToSuppliers: Flow<Double> =
         supplierPayments.map { list -> list.sumOf { it.amountPaid } }
