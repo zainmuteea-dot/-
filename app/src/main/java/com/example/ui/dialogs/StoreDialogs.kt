@@ -1,8 +1,9 @@
 package com.example.ui.dialogs
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,11 +14,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +35,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
@@ -40,6 +45,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -67,14 +73,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.local.DebtEntity
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
+import com.example.data.repository.ProductImageStorage
 import com.example.ui.util.FormatUtils
 import java.io.File
 
@@ -120,16 +129,81 @@ fun ProductFormDialog(
         mutableStateOf(existingProduct?.stockQuantity?.toString() ?: "")
     }
     var barcode by remember(existingProduct) { mutableStateOf(existingProduct?.barcode ?: "") }
+    val context = LocalContext.current
     var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var removeExistingPhoto by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var photoStatusMessage by remember { mutableStateOf<String?>(null) }
+    var pendingCameraFile by remember { mutableStateOf<File?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             pickedPhotoUri = uri
             removeExistingPhoto = false
+            photoStatusMessage = null
+        }
+    }
+
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val capturedUri = pendingCameraUri
+        val capturedFile = pendingCameraFile
+        if (success && capturedUri != null) {
+            pickedPhotoUri = capturedUri
+            removeExistingPhoto = false
+            photoStatusMessage = null
+        } else {
+            runCatching { capturedFile?.delete() }
+        }
+        pendingCameraUri = null
+        pendingCameraFile = null
+    }
+
+    fun launchDirectCamera() {
+        runCatching {
+            val (tempFile, tempUri) = ProductImageStorage.createTempCameraCapture(context)
+            pendingCameraFile = tempFile
+            pendingCameraUri = tempUri
+            cameraCaptureLauncher.launch(tempUri)
+        }.onFailure {
+            pendingCameraFile = null
+            pendingCameraUri = null
+            photoStatusMessage = "تعذر فتح الكاميرا على هذا الجهاز"
+        }
+    }
+
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            photoStatusMessage = null
+            launchDirectCamera()
+        } else {
+            photoStatusMessage = "يرجى السماح بإذن الكاميرا للتصوير المباشر"
+        }
+    }
+
+    fun requestCameraAndCapture() {
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasCameraPermission) {
+            launchDirectCamera()
+        } else {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    fun launchFilePicker() {
+        runCatching {
+            filePickerLauncher.launch(arrayOf("image/*"))
+        }.onFailure {
+            photoStatusMessage = "تعذر فتح مدير الملفات لاختيار الصورة"
         }
     }
 
@@ -170,79 +244,140 @@ fun ProductFormDialog(
                     }
                 }
 
-                // Product Image Picker Row
+                // Product Image Section: Direct Camera Capture + Pick From Files
                 val existingPath = if (!removeExistingPhoto) existingProduct?.imagePath else null
                 val hasPreview = pickedPhotoUri != null || (!existingPath.isNullOrBlank() && File(existingPath).exists())
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(76.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-                            .clickable {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        if (hasPreview) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(pickedPhotoUri ?: File(existingPath!!))
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = "صورة الصنف",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Filled.AddAPhoto,
-                                contentDescription = "اختيار صورة",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(80.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                                .clickable { requestCameraAndCapture() }
+                                .testTag("product_photo_preview_box"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (hasPreview) {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(pickedPhotoUri ?: File(existingPath!!))
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = "صورة الصنف",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.AddAPhoto,
+                                    contentDescription = "تصوير الصنف",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "صورة الصنف (اختياري)",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                if (hasPreview) {
+                                    TextButton(
+                                        onClick = {
+                                            pickedPhotoUri = null
+                                            removeExistingPhoto = true
+                                            photoStatusMessage = null
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("product_remove_photo_button")
+                                    ) {
+                                        Text("إزالة", color = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                            Text(
+                                text = "صوّر المنتج مباشرة بالكاميرا أو اختر صورة من الملفات",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "صورة الصنف (اختياري)",
-                            style = MaterialTheme.typography.labelLarge
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.height(40.dp)
-                            ) {
-                                Text(if (hasPreview) "تغيير الصورة" else "اختيار صورة")
-                            }
-                            if (hasPreview) {
-                                TextButton(
-                                    onClick = {
-                                        pickedPhotoUri = null
-                                        removeExistingPhoto = true
-                                    },
-                                    modifier = Modifier.height(40.dp)
-                                ) {
-                                    Text("إزالة", color = MaterialTheme.colorScheme.error)
-                                }
-                            }
+                        FilledTonalButton(
+                            onClick = { requestCameraAndCapture() },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("product_camera_capture_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PhotoCamera,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "تصوير مباشر",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+
+                        OutlinedButton(
+                            onClick = { launchFilePicker() },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("product_file_picker_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "اختيار من الملف",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (!photoStatusMessage.isNullOrBlank()) {
+                        Text(
+                            text = photoStatusMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
                     }
                 }
 

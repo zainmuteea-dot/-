@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import android.net.Uri
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,6 +35,18 @@ class ProductImageStorage(private val context: Context) {
             if (file.exists() && file.parentFile?.absolutePath == imagesDir.absolutePath) {
                 file.delete()
             }
+        }
+    }
+
+    companion object {
+        fun createTempCameraCapture(context: Context): Pair<File, Uri> {
+            val capturesDir = File(context.cacheDir, "camera_captures").apply {
+                if (!exists()) mkdirs()
+            }
+            val tempFile = File(capturesDir, "camera_product_${UUID.randomUUID()}.jpg")
+            val authority = "${context.packageName}.fileprovider"
+            val uri = FileProvider.getUriForFile(context, authority, tempFile)
+            return tempFile to uri
         }
     }
 }
