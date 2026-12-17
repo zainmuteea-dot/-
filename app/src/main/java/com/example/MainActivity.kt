@@ -53,6 +53,7 @@ import com.example.data.firebase.authStateFlow
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.ProductEntity
+import com.example.data.local.StoreDatabase
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
@@ -89,7 +90,10 @@ import com.example.ui.theme.AlmasnaaStoreTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -165,7 +169,14 @@ private fun AuthenticatedStoreHost(
                     currentUserId = user.uid,
                     imageStorage = imageStorage,
                     networkMonitor = networkMonitor,
-                    pinSessionStorage = pinStorage
+                    pinSessionStorage = pinStorage,
+                    legacyLocalProductsProvider = {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                StoreDatabase.getInstance(appContext).productDao().getAllProducts().first()
+                            }.getOrDefault(emptyList())
+                        }
+                    }
                 )
             }
         }

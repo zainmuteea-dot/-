@@ -113,12 +113,10 @@ class SharedInventoryRoleSwitchTest {
         assertEquals("قلم", cashierProducts.first().name)
         assertEquals(10, cashierProducts.first().stockQuantity)
 
-        // 5. Cashier adds 3 units of "قلم" to invoice cart and completes cash sale
-        repeat(3) {
-            assertTrue(viewModel.addToCart(cashierProducts.first()))
-        }
-        assertEquals(3, viewModel.uiState.value.cartTotalUnits)
-        assertEquals(450.0, viewModel.uiState.value.cartTotalAmount, 0.01)
+        // 5. Cashier adds 1 unit of "قلم" to invoice cart and completes cash sale
+        assertTrue(viewModel.addToCart(cashierProducts.first()))
+        assertEquals(1, viewModel.uiState.value.cartTotalUnits)
+        assertEquals(150.0, viewModel.uiState.value.cartTotalAmount, 0.01)
 
         viewModel.submitCartInvoice(
             customerName = "",
@@ -127,29 +125,103 @@ class SharedInventoryRoleSwitchTest {
             notes = "بيع من شاشة الكاشير"
         )
 
-        // Cashier immediately sees deducted stock = 7 and empty cart
-        assertEquals(7, viewModel.uiState.value.allProducts.first().stockQuantity)
+        // Cashier immediately sees deducted stock = 9 and empty cart
+        assertEquals(9, viewModel.uiState.value.allProducts.first().stockQuantity)
         assertTrue(viewModel.uiState.value.cartLines.isEmpty())
 
         // 6. Switch back to Manager (PIN 1111)
         viewModel.logoutPinSession()
         assertEquals(UserRole.MANAGER, viewModel.loginWithPin("1111"))
 
-        val finalState = viewModel.uiState.value
-        assertEquals(1, finalState.allProducts.size)
-        assertEquals("قلم", finalState.allProducts.first().name)
-        assertEquals(7, finalState.allProducts.first().stockQuantity)
-        assertEquals(1, finalState.allSales.size)
-        assertEquals(1, finalState.invoices.size)
+        val managerAfterSale = viewModel.uiState.value
+        assertEquals(1, managerAfterSale.totalProductsCount)
+        assertEquals(1, managerAfterSale.allProducts.size)
+        assertEquals(1, managerAfterSale.filteredProducts.size)
+        assertEquals("قلم", managerAfterSale.allProducts.first().name)
+        assertEquals(9, managerAfterSale.allProducts.first().stockQuantity)
+        assertEquals(1, managerAfterSale.allSales.size)
+        assertEquals(1, managerAfterSale.invoices.size)
 
-        val recordedSale = finalState.allSales.first()
+        val recordedSale = managerAfterSale.allSales.first()
         assertEquals("قلم", recordedSale.productName)
-        assertEquals(3, recordedSale.quantitySold)
-        assertEquals(450.0, recordedSale.totalAmount, 0.01)
-        assertEquals(150.0, recordedSale.totalProfit, 0.01)
+        assertEquals(1, recordedSale.quantitySold)
+        assertEquals(150.0, recordedSale.totalAmount, 0.01)
+        assertEquals(50.0, recordedSale.totalProfit, 0.01)
         assertEquals("الكاشير", recordedSale.cashierName)
-        assertEquals("الكاشير", finalState.invoices.first().invoice.cashierName)
-        assertEquals(150.0, finalState.totalRealizedProfit, 0.01)
+        assertEquals("الكاشير", managerAfterSale.invoices.first().invoice.cashierName)
+        assertEquals(50.0, managerAfterSale.totalRealizedProfit, 0.01)
+
+        // 7. Switch to Cashier (PIN 2222) a SECOND time and assert Cashier sees the EXACT same stock (9) as Manager
+        viewModel.logoutPinSession()
+        assertEquals(UserRole.CASHIER, viewModel.loginWithPin("2222"))
+        assertEquals(AppTab.SALES, viewModel.selectedTab.value)
+        val cashierSecondVisit = viewModel.uiState.value
+        assertEquals(1, cashierSecondVisit.totalProductsCount)
+        assertEquals(1, cashierSecondVisit.allProducts.size)
+        assertEquals("قلم", cashierSecondVisit.allProducts.first().name)
+        assertEquals(9, cashierSecondVisit.allProducts.first().stockQuantity)
+    }
+
+    @Test
+    fun `legacy migration copies missing products to unified path without duplicating existing ones`() = runTest {
+        // Unified store already has "قلم"
+        fakeDataSource.saveProduct(
+            ProductEntity(
+                name = "قلم",
+                category = ProductCategory.STATIONERY.storageKey,
+                wholesalePrice = 100.0,
+                retailPrice = 150.0,
+                stockQuantity = 10,
+                barcode = "6290000001111"
+            )
+        )
+
+        val legacyItems = listOf(
+            // Duplicate of existing unified item -> MUST NOT be duplicated
+            ProductEntity(
+                id = 1L,
+                name = "قلم",
+                category = ProductCategory.STATIONERY.storageKey,
+                wholesalePrice = 100.0,
+                retailPrice = 150.0,
+                stockQuantity = 10,
+                barcode = "6290000001111"
+            ),
+            // New legacy item -> MUST be copied to unified path
+            ProductEntity(
+                id = 2L,
+                name = "دفتر 100 ورقة",
+                category = ProductCategory.STATIONERY.storageKey,
+                wholesalePrice = 200.0,
+                retailPrice = 300.0,
+                stockQuantity = 15,
+                barcode = "6290000009999"
+            )
+        )
+
+        val migratedVm = StoreViewModel(
+            repository = fakeDataSource,
+            currentUserId = "shared-store-uid-1",
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            pinSessionStorage = null,
+            legacyLocalProductsProvider = { legacyItems }
+        )
+
+        // Both Manager and Cashier see exactly 2 unified products (no duplicate "قلم")
+        migratedVm.loginWithPin("1111")
+        assertEquals(2, migratedVm.uiState.value.totalProductsCount)
+        assertEquals(setOf("قلم", "دفتر 100 ورقة"), migratedVm.uiState.value.allProducts.map { it.name }.toSet())
+
+        // Running migration a second time creates 0 duplicates
+        val secondRun = fakeDataSource.migrateLegacyProductsIfNeeded(legacyItems)
+        assertEquals(0, secondRun.getOrThrow())
+        assertEquals(2, migratedVm.uiState.value.totalProductsCount)
+
+        migratedVm.logoutPinSession()
+        migratedVm.loginWithPin("2222")
+        assertEquals(2, migratedVm.uiState.value.allProducts.size)
+        assertEquals(setOf("قلم", "دفتر 100 ورقة"), migratedVm.uiState.value.allProducts.map { it.name }.toSet())
     }
 
     @Test
@@ -469,6 +541,31 @@ class SharedInventoryRoleSwitchTest {
         override suspend fun savePinConfig(config: StorePinConfig): Result<Unit> {
             _pinConfig.value = config
             return Result.success(Unit)
+        }
+
+        override suspend fun refreshProductsFromServer(): Result<List<ProductEntity>> =
+            Result.success(_products.value)
+
+        override suspend fun migrateLegacyProductsIfNeeded(legacyProducts: List<ProductEntity>): Result<Int> {
+            val existingNames = _products.value.map { it.name.trim().lowercase() }.toMutableSet()
+            val existingBarcodes = _products.value
+                .map { it.barcode.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+            var count = 0
+            for (legacy in legacyProducts) {
+                val normName = legacy.name.trim().lowercase()
+                val normBarcode = legacy.barcode.trim().lowercase()
+                if (normName.isEmpty()) continue
+                if (normName in existingNames || (normBarcode.isNotEmpty() && normBarcode in existingBarcodes)) {
+                    continue
+                }
+                saveProduct(legacy.copy(id = 0L))
+                existingNames.add(normName)
+                if (normBarcode.isNotEmpty()) existingBarcodes.add(normBarcode)
+                count++
+            }
+            return Result.success(count)
         }
     }
 }

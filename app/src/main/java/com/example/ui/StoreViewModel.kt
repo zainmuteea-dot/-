@@ -131,7 +131,8 @@ class StoreViewModel(
     private val imageStorage: ProductImageStorage?,
     private val isOnlineFlow: StateFlow<Boolean>,
     private val pinSessionStorage: PinSessionStorage?,
-    private val onReleaseResources: () -> Unit = {}
+    private val onReleaseResources: () -> Unit = {},
+    private val legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null
 ) : ViewModel() {
 
     constructor(
@@ -139,14 +140,16 @@ class StoreViewModel(
         currentUserId: String,
         imageStorage: ProductImageStorage,
         networkMonitor: NetworkSyncMonitor,
-        pinSessionStorage: PinSessionStorage
+        pinSessionStorage: PinSessionStorage,
+        legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null
     ) : this(
         repository = repository,
         currentUserId = currentUserId,
         imageStorage = imageStorage,
         isOnlineFlow = networkMonitor.isOnline,
         pinSessionStorage = pinSessionStorage,
-        onReleaseResources = { networkMonitor.release() }
+        onReleaseResources = { networkMonitor.release() },
+        legacyLocalProductsProvider = legacyLocalProductsProvider
     )
 
     private val initialRole = pinSessionStorage?.getSavedRole(currentUserId)
@@ -191,7 +194,7 @@ class StoreViewModel(
                     false
                 }
             }
-            .catch { emit(initialValue) }
+            .catch { /* Preserve last emitted StateFlow value; never wipe loaded inventory to emptyList */ }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.Eagerly,
@@ -490,6 +493,24 @@ class StoreViewModel(
         null -> "الكاشير"
     }
 
+    init {
+        viewModelScope.launch {
+            val legacyProducts = runCatching {
+                legacyLocalProductsProvider?.invoke().orEmpty()
+            }.getOrDefault(emptyList())
+            if (legacyProducts.isNotEmpty()) {
+                repository.migrateLegacyProductsIfNeeded(legacyProducts)
+            }
+            repository.refreshProductsFromServer()
+        }
+    }
+
+    fun refreshSharedInventory() {
+        viewModelScope.launch {
+            repository.refreshProductsFromServer()
+        }
+    }
+
     // -------------------------------------------------------------------------
     // PIN Login, Role Session & PIN Management
     // -------------------------------------------------------------------------
@@ -501,6 +522,7 @@ class StoreViewModel(
         _activeRole.value = matchedRole
         _selectedTab.value = matchedRole.allowedTabs.first()
         _statusMessage.value = "مرحباً بك! تم الدخول بصلاحية: ${matchedRole.arabicTitle}"
+        refreshSharedInventory()
         return matchedRole
     }
 
@@ -536,6 +558,13 @@ class StoreViewModel(
         val allowed = _activeRole.value?.allowedTabs ?: AppTab.entries
         if (tab in allowed) {
             _selectedTab.value = tab
+            if (tab == AppTab.INVENTORY || tab == AppTab.SALES) {
+                if (tab == AppTab.INVENTORY && uiState.value.filteredProducts.isEmpty() && uiState.value.allProducts.isNotEmpty()) {
+                    _searchQuery.value = ""
+                    _selectedFilter.value = CategoryFilter.ALL
+                }
+                refreshSharedInventory()
+            }
         }
     }
 

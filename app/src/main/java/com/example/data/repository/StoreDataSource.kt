@@ -80,4 +80,8 @@ interface StoreDataSource {
     suspend fun deleteSupplierPayment(paymentId: Long): Result<Unit>
 
     suspend fun savePinConfig(config: StorePinConfig): Result<Unit>
+
+    suspend fun refreshProductsFromServer(): Result<List<ProductEntity>> = Result.success(emptyList())
+
+    suspend fun migrateLegacyProductsIfNeeded(legacyProducts: List<ProductEntity>): Result<Int> = Result.success(0)
 }

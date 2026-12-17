@@ -39,6 +39,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -46,7 +47,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -99,19 +102,39 @@ class FirestoreStoreRepository(
         }
     }
 
+    private val _refreshedProducts = MutableStateFlow<List<ProductEntity>?>(null)
+
+    private fun parseProductSnapshots(documents: List<com.google.firebase.firestore.DocumentSnapshot>): List<ProductEntity> {
+        return documents.mapNotNull { doc ->
+            doc.toProductEntity()?.also { entity ->
+                productDocIds[entity.id] = doc.id
+            }
+        }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+    }
+
     // -------------------------------------------------------------------------
     // Real-time Firestore Streams (strictly scoped to store UID; shared across all PIN roles)
+    // Single unified product path: users/{uid}/products
     // -------------------------------------------------------------------------
-    override val products: Flow<List<ProductEntity>> = col("products")
+    private val liveProductsStream: Flow<List<ProductEntity>> = col("products")
         .snapshots(MetadataChanges.INCLUDE)
         .map { snap ->
             markPending(snap.metadata.hasPendingWrites())
-            snap.documents.mapNotNull { doc ->
-                doc.toProductEntity()?.also { entity ->
-                    productDocIds[entity.id] = doc.id
-                }
-            }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+            val parsed = parseProductSnapshots(snap.documents)
+            // Never clobber already-loaded products with an empty cold-cache snapshot while server sync is pending
+            val currentCached = _refreshedProducts.value
+            if (parsed.isEmpty() && snap.metadata.isFromCache && !currentCached.isNullOrEmpty()) {
+                currentCached
+            } else {
+                _refreshedProducts.value = parsed
+                parsed
+            }
         }
+
+    override val products: Flow<List<ProductEntity>> = merge(
+        liveProductsStream,
+        _refreshedProducts.filterNotNull()
+    )
 
     override val allSales: Flow<List<SaleEntity>> = col("sales")
         .snapshots(MetadataChanges.INCLUDE)
@@ -850,6 +873,79 @@ class FirestoreStoreRepository(
             }
             task.awaitOrQueueOffline(if (exists) OperationType.UPDATE else OperationType.CREATE, path)
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun refreshProductsFromServer(): Result<List<ProductEntity>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/products"
+        return try {
+            val snap = if (isOnlineProvider()) {
+                runCatching { col("products").get(Source.SERVER).await() }
+                    .getOrElse { col("products").get(Source.DEFAULT).await() }
+            } else {
+                col("products").get(Source.DEFAULT).await()
+            }
+            val parsed = parseProductSnapshots(snap.documents)
+            _refreshedProducts.value = parsed
+            Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun migrateLegacyProductsIfNeeded(legacyProducts: List<ProductEntity>): Result<Int> {
+        if (legacyProducts.isEmpty()) return Result.success(0)
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "users/$uid/products"
+        return try {
+            val existing = refreshProductsFromServer().getOrElse {
+                parseProductSnapshots(col("products").get(Source.DEFAULT).await().documents)
+            }
+            val existingNames = existing.map { it.name.trim().lowercase(Locale.ROOT) }.toMutableSet()
+            val existingBarcodes = existing
+                .map { it.barcode.trim().lowercase(Locale.ROOT) }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+
+            var migratedCount = 0
+            for (legacy in legacyProducts) {
+                val normName = legacy.name.trim().lowercase(Locale.ROOT)
+                val normBarcode = legacy.barcode.trim().lowercase(Locale.ROOT)
+                if (normName.isEmpty()) continue
+                val alreadyExists = normName in existingNames ||
+                    (normBarcode.isNotEmpty() && normBarcode in existingBarcodes)
+                if (alreadyExists) continue
+
+                val docId = generateNumericId().toString()
+                col("products").document(docId)
+                    .set(productCreateMap(legacy.copy(id = 0L)))
+                    .awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
+
+                existingNames.add(normName)
+                if (normBarcode.isNotEmpty()) existingBarcodes.add(normBarcode)
+                migratedCount++
+            }
+            if (migratedCount > 0) {
+                refreshProductsFromServer()
+            }
+            Result.success(migratedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -183,8 +183,8 @@ fun rememberAnimatedAmount(targetValue: Double): Double {
 fun rememberAnimatedCount(targetValue: Int): Int {
     val animated by animateFloatAsState(
         targetValue = targetValue.toFloat(),
-        animationSpec = tween(durationMillis = 450, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "animated_count"
     )
-    return animated.toInt()
+    return kotlin.math.round(animated).toInt()
 }

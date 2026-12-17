@@ -20,13 +20,25 @@ object FirestoreMappers {
     private val est = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
     private fun DocumentSnapshot.doubleVal(key: String, default: Double = 0.0): Double =
-        (get(key) as? Number)?.toDouble() ?: default
+        when (val raw = get(key)) {
+            is Number -> raw.toDouble()
+            is String -> raw.trim().toDoubleOrNull() ?: default
+            else -> default
+        }
 
     private fun DocumentSnapshot.intVal(key: String, default: Int = 0): Int =
-        (get(key) as? Number)?.toInt() ?: default
+        when (val raw = get(key)) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull() ?: raw.trim().toDoubleOrNull()?.toInt() ?: default
+            else -> default
+        }
 
     private fun DocumentSnapshot.longVal(key: String, default: Long = 0L): Long =
-        (get(key) as? Number)?.toLong() ?: default
+        when (val raw = get(key)) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull() ?: default
+            else -> default
+        }
 
     private fun DocumentSnapshot.strVal(key: String, default: String = ""): String =
         (get(key) as? String) ?: default
@@ -45,6 +57,9 @@ object FirestoreMappers {
     // -------------------------------------------------------------------------
     fun DocumentSnapshot.toProductEntity(): ProductEntity? {
         val name = strVal("name")
+            .ifBlank { strVal("productName") }
+            .ifBlank { strVal("title") }
+            .trim()
         if (name.isBlank()) return null
         return ProductEntity(
             id = docIdToLong(id),
@@ -52,7 +67,7 @@ object FirestoreMappers {
             category = strVal("category", "STATIONERY"),
             wholesalePrice = doubleVal("wholesalePrice"),
             retailPrice = doubleVal("retailPrice"),
-            stockQuantity = intVal("stockQuantity"),
+            stockQuantity = intVal("stockQuantity").coerceAtLeast(0),
             barcode = strVal("barcode"),
             imagePath = strVal("imagePath").takeIf { it.isNotBlank() },
             updatedAt = timestampMillis("updatedAt"),
