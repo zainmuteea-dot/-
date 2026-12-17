@@ -9,6 +9,8 @@ import com.example.data.firebase.OperationType
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.DebtWithPayments
+import com.example.data.local.InvoiceEntity
+import com.example.data.local.InvoiceItemEntity
 import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
@@ -18,6 +20,8 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.local.SupplierWithDebts
 import com.example.data.model.AppTab
+import com.example.data.model.CashHandover
+import com.example.data.model.CashHandoverStatus
 import com.example.data.model.CategoryFilter
 import com.example.data.model.CloudSyncStatus
 import com.example.data.model.DebtPaymentMethod
@@ -125,6 +129,15 @@ data class StoreUiState(
     val totalSupplierDebtsRemaining: Double = 0.0,
     val totalPaidToSuppliers: Double = 0.0,
     val unsettledSupplierDebtsCount: Int = 0,
+    val cashHandovers: List<CashHandover> = emptyList(),
+    val pendingCashHandoversCount: Int = 0,
+    val cashierAddedProducts: List<ProductEntity> = emptyList(),
+    val cashierTotalSalesAmount: Double = 0.0,
+    val cashierCashSalesAmount: Double = 0.0,
+    val cashierDebtSalesAmount: Double = 0.0,
+    val cashierConfirmedHandoversTotal: Double = 0.0,
+    val cashierPendingHandoversTotal: Double = 0.0,
+    val cashierRemainingCash: Double = 0.0,
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
     val syncErrorMessage: String? = null
 )
@@ -190,6 +203,9 @@ class StoreViewModel(
     private val _lastInvoiceResult = MutableStateFlow<InvoiceResult?>(null)
     val lastInvoiceResult: StateFlow<InvoiceResult?> = _lastInvoiceResult.asStateFlow()
 
+    private val _activeReceipt = MutableStateFlow<InvoiceWithItems?>(null)
+    val activeReceipt: StateFlow<InvoiceWithItems?> = _activeReceipt.asStateFlow()
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -238,6 +254,9 @@ class StoreViewModel(
 
     private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
         repository.invoicesWithItems.resilientState("invoices", emptyList())
+
+    private val sharedCashHandoversFlow: StateFlow<List<CashHandover>> =
+        repository.cashHandovers.resilientState("cash_handovers", emptyList())
 
     private val sharedDebtsFlow: StateFlow<List<DebtEntity>> =
         repository.debts.resilientState("debts", emptyList())
@@ -309,7 +328,8 @@ class StoreViewModel(
 
     private data class AccountsSummary(
         val debtSummary: DebtSummary,
-        val supplierSummary: SupplierSummary
+        val supplierSummary: SupplierSummary,
+        val cashHandovers: List<CashHandover>
     )
 
     private val syncMetaFlow = combine(syncStatusFlow, _syncError) { status, err -> status to err }
@@ -384,8 +404,12 @@ class StoreViewModel(
         )
     }
 
-    private val accountsSummaryFlow = combine(debtSummaryFlow, supplierSummaryFlow) { d, s ->
-        AccountsSummary(d, s)
+    private val accountsSummaryFlow = combine(
+        debtSummaryFlow,
+        supplierSummaryFlow,
+        sharedCashHandoversFlow
+    ) { d, s, handovers ->
+        AccountsSummary(d, s, handovers)
     }
 
     val uiState: StateFlow<StoreUiState> = combine(
@@ -397,6 +421,7 @@ class StoreViewModel(
     ) { products, accountsSummary, allSales, invoiceSummary, filters ->
         val debtSummary = accountsSummary.debtSummary
         val supplierSummary = accountsSummary.supplierSummary
+        val allHandovers = accountsSummary.cashHandovers
         val query = filters.searchQuery.trim()
         val filtered = products.filter { product ->
             val matchesFilter = filters.selectedFilter.matches(product.category, product.stockQuantity)
@@ -458,6 +483,36 @@ class StoreViewModel(
             FinancialReportSnapshot()
         }
 
+        val myCashierInvoices = if (activeRole == UserRole.CASHIER) {
+            invoiceSummary.invoices.filter {
+                it.invoice.cashierUid.isBlank() || it.invoice.cashierUid == shopSession.userId
+            }
+        } else {
+            invoiceSummary.invoices
+        }
+        val cashierTotalSales = myCashierInvoices.sumOf { it.invoice.totalAmount }
+        val cashierCashSales = myCashierInvoices
+            .filter { it.invoice.paymentMethod != "DEBT" }
+            .sumOf { it.invoice.totalAmount }
+        val cashierDebtSales = myCashierInvoices
+            .filter { it.invoice.paymentMethod == "DEBT" }
+            .sumOf { it.invoice.totalAmount }
+
+        val myHandovers = if (activeRole == UserRole.CASHIER) {
+            allHandovers.filter { it.cashierUid == shopSession.userId }
+        } else {
+            allHandovers
+        }
+        val confirmedHandoversTotal = myHandovers
+            .filter { it.status == CashHandoverStatus.CONFIRMED }
+            .sumOf { it.amount }
+        val pendingHandoversTotal = myHandovers
+            .filter { it.status == CashHandoverStatus.PENDING }
+            .sumOf { it.amount }
+        val cashierRemainingCash = (cashierCashSales - confirmedHandoversTotal).coerceAtLeast(0.0)
+        val pendingHandoversCount = allHandovers.count { it.status == CashHandoverStatus.PENDING }
+        val cashierAddedProducts = products.filter { it.addedBy == shopSession.userId }
+
         StoreUiState(
             allProducts = products,
             filteredProducts = filtered,
@@ -487,9 +542,9 @@ class StoreViewModel(
             cartDiscount = effectiveDiscount,
             cartTotalAmount = cartTotalAmount,
             cartExpectedProfit = cartExpectedProfit,
-            invoices = invoiceSummary.invoices,
-            invoicesCount = invoiceSummary.invoices.size,
-            totalInvoicesRevenue = invoiceSummary.invoices.sumOf { it.invoice.totalAmount },
+            invoices = myCashierInvoices,
+            invoicesCount = myCashierInvoices.size,
+            totalInvoicesRevenue = myCashierInvoices.sumOf { it.invoice.totalAmount },
             searchQuery = filters.searchQuery,
             selectedFilter = filters.selectedFilter,
             inventoryViewMode = filters.viewMode,
@@ -502,6 +557,15 @@ class StoreViewModel(
                 .sumOf { it.debt.remainingAmount },
             totalPaidToSuppliers = supplierSummary.totalPaidToSuppliers,
             unsettledSupplierDebtsCount = supplierSummary.supplierDebtsWithPayments.count { !it.debt.isSettled },
+            cashHandovers = myHandovers,
+            pendingCashHandoversCount = pendingHandoversCount,
+            cashierAddedProducts = cashierAddedProducts,
+            cashierTotalSalesAmount = cashierTotalSales,
+            cashierCashSalesAmount = cashierCashSales,
+            cashierDebtSalesAmount = cashierDebtSales,
+            cashierConfirmedHandoversTotal = confirmedHandoversTotal,
+            cashierPendingHandoversTotal = pendingHandoversTotal,
+            cashierRemainingCash = cashierRemainingCash,
             syncStatus = filters.syncStatus,
             syncErrorMessage = filters.syncError
         )
@@ -709,6 +773,150 @@ class StoreViewModel(
                     }
                 },
                 onFailure = { it.message ?: "تعذر حفظ الصنف" }
+            )
+        }
+    }
+
+    fun addProductByCashier(
+        name: String,
+        category: ProductCategory,
+        retailPrice: Double,
+        stockQuantity: Int,
+        barcode: String,
+        pickedPhotoUri: Uri?,
+        packSize: Int = 1,
+        packPrice: Double = 0.0,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val finalImagePath = pickedPhotoUri?.let { imageStorage?.copyImageToInternalStorage(it) }
+            val entity = ProductEntity(
+                id = 0L,
+                name = name.trim(),
+                category = category.storageKey,
+                wholesalePrice = 0.0,
+                retailPrice = retailPrice.coerceAtLeast(0.0),
+                stockQuantity = stockQuantity.coerceAtLeast(0),
+                barcode = barcode.trim(),
+                imagePath = finalImagePath,
+                packSize = packSize.coerceIn(1, 10000),
+                packPrice = packPrice.coerceAtLeast(0.0),
+                addedBy = shopSession.userId,
+                addedByName = currentSellerLabel()
+            )
+            val result = repository.addProductByCashier(
+                product = entity,
+                addedByName = currentSellerLabel()
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تمت إضافة \"${entity.name}\" إلى مخزون المتجر بنجاح" },
+                onFailure = { it.message ?: "تعذر إضافة الصنف" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun updateCashierOwnProductStock(
+        product: ProductEntity,
+        newStockQuantity: Int,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        if (activeRole != UserRole.MANAGER && product.addedBy != shopSession.userId) {
+            val err = SecurityException("يمكنك تعديل كمية المنتجات التي أضفتها أنت فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.updateCashierOwnProductStock(product.id, newStockQuantity)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم تحديث كمية \"${product.name}\" إلى $newStockQuantity" },
+                onFailure = { it.message ?: "تعذر تحديث الكمية" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun submitCashHandover(
+        amount: Double,
+        notes: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        if (activeRole != UserRole.CASHIER) {
+            val err = SecurityException("تسليم النقدية متاح لحساب الكاشير فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (amount <= 0.0) {
+            val err = IllegalArgumentException("يرجى إدخال مبلغ صحيح أكبر من صفر")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val state = uiState.value
+        val availableToSubmit = (state.cashierRemainingCash - state.cashierPendingHandoversTotal).coerceAtLeast(0.0)
+        if (amount > state.cashierRemainingCash + 0.001) {
+            val err = IllegalArgumentException(
+                "ممنوع تسليم مبلغ أكبر من المتبقي عندك (${FormatUtils.formatCurrency(state.cashierRemainingCash)})"
+            )
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (amount > availableToSubmit + 0.001) {
+            val err = IllegalArgumentException(
+                "لديك تسليم معلق بقيمة ${FormatUtils.formatCurrency(state.cashierPendingHandoversTotal)} — المتاح لإرسال طلب جديد ${FormatUtils.formatCurrency(availableToSubmit)}"
+            )
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.submitCashHandover(
+                amount = amount,
+                notes = notes.trim(),
+                cashierName = currentSellerLabel()
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم إرسال طلب تسليم ${FormatUtils.formatCurrency(amount)} وبانتظار تأكيد المدير" },
+                onFailure = { it.message ?: "تعذر إرسال طلب التسليم" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun confirmCashHandover(handoverId: String) {
+        if (!activeRole.canManageTeam) {
+            _statusMessage.value = "تأكيد استلام النقدية متاح للمدير فقط"
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.confirmCashHandover(
+                handoverId = handoverId,
+                managerName = currentSellerLabel()
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم تأكيد استلام النقدية وخصمها من رصيد الكاشير" },
+                onFailure = { it.message ?: "تعذر تأكيد الاستلام" }
+            )
+        }
+    }
+
+    fun rejectCashHandover(handoverId: String, reason: String) {
+        if (!activeRole.canManageTeam) {
+            _statusMessage.value = "رفض طلبات التسليم متاح للمدير فقط"
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.rejectCashHandover(
+                handoverId = handoverId,
+                managerName = currentSellerLabel(),
+                reason = reason
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم رفض طلب التسليم مع إرسال السبب للكاشير" },
+                onFailure = { it.message ?: "تعذر رفض الطلب" }
             )
         }
     }
@@ -1027,24 +1235,72 @@ class StoreViewModel(
             )
         }
         val discount = uiState.value.cartDiscount
+        val subtotal = uiState.value.cartSubtotal
         val sellerLabel = currentSellerLabel()
+        val trimmedCustomer = customerName.trim()
+        val trimmedNotes = notes.trim()
         viewModelScope.launch {
             val result = repository.recordInvoice(
                 items = requestItems,
                 discount = discount,
-                customerName = customerName,
+                customerName = trimmedCustomer,
                 recordAsDebt = recordAsDebt,
                 debtDueDateMillis = dueDateMillis,
-                notes = notes,
+                notes = trimmedNotes,
                 cashierName = sellerLabel
             )
             result.onSuccess { invoiceResult ->
+                val createdAt = System.currentTimeMillis()
+                val receiptItems = cartLines.mapIndexed { idx, line ->
+                    InvoiceItemEntity(
+                        id = (idx + 1).toLong(),
+                        invoiceId = invoiceResult.invoiceId,
+                        productId = line.product.id,
+                        productName = if (line.isPack && line.product.packSize > 1) {
+                            "${line.product.name} (باكت ${line.product.packSize})"
+                        } else {
+                            line.product.name
+                        },
+                        quantity = line.quantity,
+                        unitWholesalePrice = if (activeRole.canViewProfits) line.unitCostPrice else 0.0,
+                        unitRetailPrice = line.unitSellingPrice,
+                        lineTotal = line.lineTotal,
+                        lineProfit = if (activeRole.canViewProfits) line.lineProfit else 0.0
+                    )
+                }
+                val receiptInvoice = InvoiceEntity(
+                    id = invoiceResult.invoiceId,
+                    invoiceNumber = invoiceResult.invoiceNumber,
+                    customerName = trimmedCustomer,
+                    paymentMethod = if (recordAsDebt) "DEBT" else "CASH",
+                    subtotal = subtotal,
+                    discount = discount.coerceIn(0.0, subtotal),
+                    totalAmount = invoiceResult.totalAmount,
+                    totalProfit = if (activeRole.canViewProfits) invoiceResult.totalProfit else 0.0,
+                    itemCount = invoiceResult.itemCount,
+                    cashierName = sellerLabel,
+                    cashierUid = shopSession.userId,
+                    notes = trimmedNotes,
+                    createdAt = createdAt
+                )
                 _cartSelections.value = emptyMap()
                 _cartDiscount.value = 0.0
                 _lastInvoiceResult.value = invoiceResult
+                _activeReceipt.value = InvoiceWithItems(
+                    invoice = receiptInvoice,
+                    items = receiptItems
+                )
                 _statusMessage.value = "تم تسجيل الفاتورة ${invoiceResult.invoiceNumber} ومزامنتها سحابياً"
             }.onFailure { _statusMessage.value = it.message ?: "تعذر تسجيل الفاتورة" }
         }
+    }
+
+    fun openReceipt(invoice: InvoiceWithItems) {
+        _activeReceipt.value = invoice
+    }
+
+    fun closeReceipt() {
+        _activeReceipt.value = null
     }
 
     fun deleteInvoice(invoiceId: Long) {

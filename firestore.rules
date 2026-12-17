@@ -156,7 +156,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'name', 'category', 'retailPrice', 'stockQuantity',
           'barcode', 'imagePath', 'packSize', 'packPrice',
-          'createdAt', 'updatedAt'
+          'addedBy', 'addedByName', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
@@ -166,6 +166,8 @@ service cloud.firestore {
         && data.imagePath is string && data.imagePath.size() <= 500
         && (!('packSize' in data) || (data.packSize is int && data.packSize >= 1 && data.packSize <= 10000))
         && (!('packPrice' in data) || (data.packPrice is number && data.packPrice >= 0))
+        && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 128))
+        && (!('addedByName' in data) || (data.addedByName is string && data.addedByName.size() <= 120))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -187,7 +189,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'productId', 'productName', 'quantitySold', 'unitWholesalePrice',
           'unitRetailPrice', 'totalAmount', 'totalProfit', 'cashierName',
-          'cashierUid', 'soldAt', 'createdAt'
+          'cashierUid', 'cashierId', 'soldAt', 'createdAt'
         ])
         && data.productId is int && data.productId >= 0
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 150
@@ -198,11 +200,12 @@ service cloud.firestore {
         && data.totalProfit is number
         && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
         && data.cashierUid is string && isValidId(data.cashierUid)
+        && (!('cashierId' in data) || (data.cashierId is string && data.cashierId == data.cashierUid))
         && data.soldAt is int && data.soldAt > 0
         && isValidTimestamp(data.createdAt);
     }
 
-    // Profit-free receipt so cashier can view invoices without accessing wholesale/profit data
+    // Profit-free receipt so cashier can view ONLY own invoices without accessing wholesale/profit data
     function isValidInvoice(data) {
       return data.keys().hasAll([
           'invoiceNumber', 'customerName', 'paymentMethod', 'subtotal',
@@ -212,7 +215,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'invoiceNumber', 'customerName', 'paymentMethod', 'subtotal',
           'discount', 'totalAmount', 'itemCount', 'cashierName',
-          'cashierUid', 'notes', 'items', 'createdAtMillis', 'createdAt'
+          'cashierUid', 'cashierId', 'notes', 'items', 'createdAtMillis', 'createdAt'
         ])
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60
         && data.customerName is string && data.customerName.size() <= 120
@@ -223,11 +226,38 @@ service cloud.firestore {
         && data.itemCount is int && data.itemCount > 0
         && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
         && data.cashierUid is string && isValidId(data.cashierUid)
+        && (!('cashierId' in data) || (data.cashierId is string && data.cashierId == data.cashierUid))
         && data.notes is string && data.notes.size() <= 500
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
         && data.items[0] is map
         && data.createdAtMillis is int && data.createdAtMillis > 0
         && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidCashHandover(data) {
+      return data.keys().hasAll([
+          'cashierUid', 'cashierId', 'cashierName', 'amount', 'notes',
+          'status', 'reviewedByUid', 'reviewedByName', 'rejectionReason',
+          'createdAtMillis', 'reviewedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'cashierUid', 'cashierId', 'cashierName', 'amount', 'notes',
+          'status', 'reviewedByUid', 'reviewedByName', 'rejectionReason',
+          'createdAtMillis', 'reviewedAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.cashierUid is string && isValidId(data.cashierUid)
+        && data.cashierId is string && data.cashierId == data.cashierUid
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+        && data.amount is number && data.amount > 0
+        && data.notes is string && data.notes.size() <= 500
+        && data.status is string && data.status in ['pending', 'confirmed', 'rejected']
+        && data.reviewedByUid is string && data.reviewedByUid.size() <= 128
+        && data.reviewedByName is string && data.reviewedByName.size() <= 120
+        && data.rejectionReason is string && data.rejectionReason.size() <= 300
+        && data.createdAtMillis is int && data.createdAtMillis > 0
+        && data.reviewedAtMillis is int && data.reviewedAtMillis >= 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
     }
 
     function isValidDebt(data) {
@@ -547,7 +577,18 @@ service cloud.firestore {
           && isValidId(shopId)
           && isValidId(productId)
           && isValidShopProduct(incoming())
-          && isShopManager(shopId);
+          && (
+            isShopManager(shopId) ||
+            (
+              isShopCashier(shopId)
+              && ('addedBy' in incoming())
+              && incoming().addedBy == request.auth.uid
+              && ('addedByName' in incoming())
+              && incoming().addedByName is string
+              && incoming().addedByName.size() >= 1
+              && incoming().addedByName.size() <= 120
+            )
+          );
 
         allow update: if isSignedIn()
           && isValidId(shopId)
@@ -563,11 +604,19 @@ service cloud.firestore {
                 'barcode', 'imagePath', 'packSize', 'packPrice', 'updatedAt'
               ])
             ) ||
-            // Tier 2: Cashier can ONLY deduct stockQuantity during a sale
+            // Tier 2A: Cashier can deduct stockQuantity during a sale on any product
             (
               isShopCashier(shopId)
               && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
               && incoming().stockQuantity < existing().stockQuantity
+              && incoming().stockQuantity >= 0
+            ) ||
+            // Tier 2B: Cashier can adjust stockQuantity (up or down) ONLY on products they added
+            (
+              isShopCashier(shopId)
+              && ('addedBy' in existing())
+              && existing().addedBy == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
               && incoming().stockQuantity >= 0
             )
           );
@@ -603,7 +652,7 @@ service cloud.firestore {
           && isShopManager(shopId);
       }
 
-      // Sales Ledger (Manager reads/deletes; Members can create on sale)
+      // Sales Ledger (Manager reads/deletes; Members can create own sales only)
       match /sales/{saleId} {
         allow get: if isSignedIn() && isValidId(shopId) && isValidId(saleId) && isShopManager(shopId);
         allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
@@ -613,7 +662,11 @@ service cloud.firestore {
           && isValidId(saleId)
           && isValidSale(incoming())
           && incoming().cashierUid == request.auth.uid
-          && isShopMember(shopId);
+          && isShopMember(shopId)
+          && (
+            isShopManager(shopId) ||
+            (incoming().unitWholesalePrice == 0 && incoming().totalProfit == 0)
+          );
 
         allow update: if false;
 
@@ -623,10 +676,22 @@ service cloud.firestore {
           && isShopManager(shopId);
       }
 
-      // Profit-Free POS Invoices (Members read/create; Manager deletes)
+      // Profit-Free POS Invoices (Manager reads all & deletes; Cashier reads/creates ONLY OWN invoices)
       match /invoices/{invoiceId} {
-        allow get: if isSignedIn() && isValidId(shopId) && isValidId(invoiceId) && isShopMember(shopId);
-        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
+        allow get: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(invoiceId)
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && existing().cashierUid == request.auth.uid)
+          );
+
+        allow list: if isSignedIn()
+          && isValidId(shopId)
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && resource.data.cashierUid == request.auth.uid)
+          );
 
         allow create: if isSignedIn()
           && isValidId(shopId)
@@ -641,6 +706,60 @@ service cloud.firestore {
           && isValidId(shopId)
           && isValidId(invoiceId)
           && isShopManager(shopId);
+      }
+
+      // Cash Handovers (Cashier creates/reads own pending; Manager reads all & confirms/rejects pending ONLY; immutable once reviewed)
+      match /cash_handovers/{handoverId} {
+        allow get: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(handoverId)
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && existing().cashierUid == request.auth.uid)
+          );
+
+        allow list: if isSignedIn()
+          && isValidId(shopId)
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && resource.data.cashierUid == request.auth.uid)
+          );
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(handoverId)
+          && isValidCashHandover(incoming())
+          && isShopCashier(shopId)
+          && incoming().cashierUid == request.auth.uid
+          && incoming().status == 'pending'
+          && incoming().reviewedByUid == ''
+          && incoming().reviewedByName == ''
+          && incoming().rejectionReason == ''
+          && incoming().reviewedAtMillis == 0;
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(handoverId)
+          && isShopManager(shopId)
+          && isValidCashHandover(incoming())
+          && existing().status == 'pending'
+          && incoming().status in ['confirmed', 'rejected']
+          && (incoming().status != 'rejected' || incoming().rejectionReason.size() >= 1)
+          && incoming().cashierUid == existing().cashierUid
+          && incoming().cashierId == existing().cashierId
+          && incoming().cashierName == existing().cashierName
+          && incoming().amount == existing().amount
+          && incoming().notes == existing().notes
+          && incoming().createdAtMillis == existing().createdAtMillis
+          && incoming().createdAt == existing().createdAt
+          && incoming().reviewedByUid == request.auth.uid
+          && incoming().reviewedAtMillis > 0
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reviewedByUid', 'reviewedByName', 'rejectionReason',
+            'reviewedAtMillis', 'updatedAt'
+          ]);
+
+        allow delete: if false;
       }
 
       // Shared Customer Debts (Cashier reads, creates, records payments; NO deletes or amount tampering)

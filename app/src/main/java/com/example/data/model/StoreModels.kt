@@ -47,7 +47,10 @@ enum class AppTab(val title: String) {
     SALES("المبيعات"),
     PROFIT_TABLE("الأرباح"),
     DEBTS("الديون"),
-    AI_ASSISTANT("المساعد")
+    AI_ASSISTANT("المساعد"),
+    CASHIER_ADD_PRODUCT("إضافة منتج"),
+    CASHIER_STATEMENT("كشف حسابي"),
+    CASHIER_HANDOVER("تسليم نقدية")
 }
 
 enum class DebtPaymentMethod(

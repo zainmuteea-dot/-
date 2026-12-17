@@ -127,7 +127,7 @@ fun ShimmeringSheenOverlay(
  */
 @Composable
 fun AnimatedPulseDot(
-    color: Color = Color(0xFFA7F7CA),
+    color: Color = com.example.ui.theme.BrandOrange,
     modifier: Modifier = Modifier
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "pulse_dot")

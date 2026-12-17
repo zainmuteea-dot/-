@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SupplierDebtEntity::class,
         SupplierPaymentEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class StoreDatabase : RoomDatabase() {
@@ -167,6 +167,14 @@ abstract class StoreDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `addedBy` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `addedByName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `invoices` ADD COLUMN `cashierUid` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): StoreDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -174,7 +182,7 @@ abstract class StoreDatabase : RoomDatabase() {
                     StoreDatabase::class.java,
                     "almasnaa_store.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

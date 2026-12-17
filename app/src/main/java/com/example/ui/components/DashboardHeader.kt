@@ -159,15 +159,15 @@ fun StoreDashboardHeader(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(Color(0xFFFFD54F))
+                                            .background(com.example.ui.theme.BrandOrange)
                                     )
                                 } else {
-                                    AnimatedPulseDot()
+                                    AnimatedPulseDot(color = com.example.ui.theme.BrandOrange)
                                 }
                                 Text(
                                     text = "${uiState.syncStatus.shortLabel} • أدوات مكتبية وإلكترونيات وألعاب",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (isOffline) Color(0xFFFFF59D) else Color.White.copy(alpha = 0.92f),
+                                    color = if (isOffline) com.example.ui.theme.BrandOrangeTint else Color.White.copy(alpha = 0.92f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -199,7 +199,7 @@ fun StoreDashboardHeader(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.TrendingUp,
                                         contentDescription = null,
-                                        tint = Color(0xFFB9F6CA),
+                                        tint = com.example.ui.theme.BrandOrange,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Text(
@@ -214,7 +214,7 @@ fun StoreDashboardHeader(
                                 Text(
                                     text = FormatUtils.formatCurrency(animatedRealizedProfit),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color(0xFFB9F6CA),
+                                    color = Color.White,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis

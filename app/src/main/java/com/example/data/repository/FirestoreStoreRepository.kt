@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import com.example.data.firebase.FirestoreErrorHandler
+import com.example.data.firebase.FirestoreMappers.cashHandoverCreateMap
+import com.example.data.firebase.FirestoreMappers.cashHandoverReviewUpdateMap
 import com.example.data.firebase.FirestoreMappers.debtCreateMap
 import com.example.data.firebase.FirestoreMappers.debtPaymentCreateMap
 import com.example.data.firebase.FirestoreMappers.debtPaymentProgressUpdateMap
@@ -11,6 +13,7 @@ import com.example.data.firebase.FirestoreMappers.productCostUpdateMap
 import com.example.data.firebase.FirestoreMappers.productCreateMap
 import com.example.data.firebase.FirestoreMappers.productUpdateMap
 import com.example.data.firebase.FirestoreMappers.saleCreateMap
+import com.example.data.firebase.FirestoreMappers.toCashHandover
 import com.example.data.firebase.FirestoreMappers.toDebtEntity
 import com.example.data.firebase.FirestoreMappers.toDebtPaymentEntity
 import com.example.data.firebase.FirestoreMappers.toInvoiceWithItems
@@ -29,6 +32,8 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import android.util.Log
+import com.example.data.model.CashHandover
+import com.example.data.model.CashHandoverStatus
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ProductCategory
 import com.example.data.model.UserRole
@@ -221,12 +226,28 @@ class FirestoreStoreRepository(
             flowOf(emptyList())
         }
 
-    override val invoicesWithItems: Flow<List<InvoiceWithItems>> = col("invoices")
-        .snapshots(MetadataChanges.INCLUDE)
-        .map { snap ->
+    // Invoices: Manager reads all shop invoices; Cashier reads ONLY their own invoices (aligned with firestore.rules)
+    override val invoicesWithItems: Flow<List<InvoiceWithItems>> =
+        (if (userRole == UserRole.MANAGER) {
+            col("invoices").snapshots(MetadataChanges.INCLUDE)
+        } else {
+            col("invoices").whereEqualTo("cashierUid", userId).snapshots(MetadataChanges.INCLUDE)
+        }).map { snap ->
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toInvoiceWithItems() }
                 .sortedByDescending { it.invoice.createdAt }
+        }
+
+    // Cash Handovers: Manager reads all shop handovers; Cashier reads ONLY their own handovers
+    override val cashHandovers: Flow<List<CashHandover>> =
+        (if (userRole == UserRole.MANAGER) {
+            col("cash_handovers").snapshots(MetadataChanges.INCLUDE)
+        } else {
+            col("cash_handovers").whereEqualTo("cashierUid", userId).snapshots(MetadataChanges.INCLUDE)
+        }).map { snap ->
+            if (snap.metadata.hasPendingWrites()) markPending(true)
+            snap.documents.mapNotNull { it.toCashHandover() }
+                .sortedByDescending { it.createdAtMillis }
         }
 
     override val debts: Flow<List<DebtEntity>> = col("debts")
@@ -271,7 +292,14 @@ class FirestoreStoreRepository(
             val costRef = col("product_costs").document(docId)
             val batch = db.batch()
             if (isCreate) {
-                batch.set(productRef, productCreateMap(product))
+                batch.set(
+                    productRef,
+                    productCreateMap(
+                        product = product,
+                        addedBy = userId,
+                        addedByName = product.addedByName.ifBlank { "المدير" }
+                    )
+                )
                 batch.set(costRef, productCostCreateMap(product.wholesalePrice))
             } else {
                 batch.update(productRef, productUpdateMap(product))
@@ -300,6 +328,102 @@ class FirestoreStoreRepository(
                 if (isCreate) OperationType.CREATE else OperationType.UPDATE,
                 path
             )
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Cashier adds a product directly into the unified shops/{shopId}/products collection
+     * WITHOUT wholesalePrice and WITHOUT touching product_costs.
+     * Records addedBy = uid and addedByName so Cashier can later adjust stock on own products only.
+     */
+    override suspend fun addProductByCashier(
+        product: ProductEntity,
+        addedByName: String
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanName = product.name.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال اسم المنتج"))
+        }
+        if (product.retailPrice < 0.0) {
+            return Result.failure(IllegalArgumentException("سعر البيع غير صالح"))
+        }
+        if (product.stockQuantity < 0) {
+            return Result.failure(IllegalArgumentException("الكمية غير صالحة"))
+        }
+        val docId = generateNumericId().toString()
+        val path = "shops/$shopId/products/$docId"
+        return try {
+            val cashierSafeProduct = product.copy(
+                id = 0L,
+                name = cleanName,
+                category = ProductCategory.fromStorageKey(product.category).storageKey,
+                wholesalePrice = 0.0,
+                addedBy = uid,
+                addedByName = addedByName.trim().take(120).ifBlank { "الكاشير" }
+            )
+            col("products").document(docId)
+                .set(
+                    productCreateMap(
+                        product = cashierSafeProduct,
+                        addedBy = uid,
+                        addedByName = cashierSafeProduct.addedByName
+                    )
+                )
+                .awaitOrQueueOffline(OperationType.CREATE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Cashier adjusts stockQuantity ONLY on a product they themselves added (addedBy == uid).
+     * Never modifies price, name, category, or any Manager-owned product.
+     */
+    override suspend fun updateCashierOwnProductStock(
+        productId: Long,
+        newStockQuantity: Int
+    ): Result<Unit> {
+        if (newStockQuantity < 0) {
+            return Result.failure(IllegalArgumentException("الكمية يجب أن تكون 0 أو أكثر"))
+        }
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val docId = resolveProductDocId(productId)
+        val path = "shops/$shopId/products/$docId"
+        return try {
+            val productRef = col("products").document(docId)
+            val snap = productRef.get().await()
+            if (!snap.exists()) {
+                return Result.failure(IllegalStateException("الصنف غير موجود"))
+            }
+            val addedBy = snap.getString("addedBy").orEmpty()
+            if (userRole != UserRole.MANAGER && addedBy != uid) {
+                return Result.failure(SecurityException("يمكنك تعديل كمية المنتجات التي أضفتها أنت فقط"))
+            }
+            productRef.update(
+                mapOf(
+                    "stockQuantity" to newStockQuantity,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).awaitOrQueueOffline(OperationType.UPDATE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -655,6 +779,155 @@ class FirestoreStoreRepository(
             throw e
         } catch (e: Exception) {
             FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Cash Handovers (Cashier Submits Pending -> Manager Confirms/Rejects)
+    // -------------------------------------------------------------------------
+    override suspend fun submitCashHandover(
+        amount: Double,
+        notes: String,
+        cashierName: String
+    ): Result<Unit> {
+        if (amount <= 0.0) {
+            return Result.failure(IllegalArgumentException("يرجى إدخال مبلغ تسليم أكبر من صفر"))
+        }
+        if (userRole != UserRole.CASHIER) {
+            return Result.failure(SecurityException("تسليم النقدية متاح لحساب الكاشير فقط"))
+        }
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val docId = generateNumericId().toString()
+        val path = "shops/$shopId/cash_handovers/$docId"
+        return try {
+            // Re-verify remaining cash balance before creating handover
+            val myInvoices = col("invoices").whereEqualTo("cashierUid", uid).get().await()
+                .documents.mapNotNull { it.toInvoiceWithItems() }
+            val myCashSales = myInvoices
+                .filter { it.invoice.paymentMethod != "DEBT" }
+                .sumOf { it.invoice.totalAmount }
+
+            val myHandovers = col("cash_handovers").whereEqualTo("cashierUid", uid).get().await()
+                .documents.mapNotNull { it.toCashHandover() }
+            val confirmedTotal = myHandovers
+                .filter { it.status == CashHandoverStatus.CONFIRMED }
+                .sumOf { it.amount }
+            val pendingTotal = myHandovers
+                .filter { it.status == CashHandoverStatus.PENDING }
+                .sumOf { it.amount }
+
+            val remainingCash = (myCashSales - confirmedTotal).coerceAtLeast(0.0)
+            val availableToSubmit = (remainingCash - pendingTotal).coerceAtLeast(0.0)
+            if (amount > remainingCash + 0.001) {
+                return Result.failure(
+                    IllegalArgumentException("ممنوع تسليم مبلغ أكبر من المتبقي عندك حالياً")
+                )
+            }
+            if (amount > availableToSubmit + 0.001) {
+                return Result.failure(
+                    IllegalArgumentException("لديك طلب تسليم معلق حالياً؛ لا يمكن تجاوز المتبقي المتاح للتسليم")
+                )
+            }
+
+            val now = System.currentTimeMillis()
+            col("cash_handovers").document(docId)
+                .set(
+                    cashHandoverCreateMap(
+                        cashierUid = uid,
+                        cashierName = cashierName,
+                        amount = amount,
+                        notes = notes,
+                        createdAtMillis = now
+                    )
+                )
+                .awaitOrQueueOffline(OperationType.CREATE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun confirmCashHandover(
+        handoverId: String,
+        managerName: String
+    ): Result<Unit> {
+        val uid = try {
+            requireManager("تأكيد استلام النقدية")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "shops/$shopId/cash_handovers/$handoverId"
+        return try {
+            val ref = col("cash_handovers").document(handoverId)
+            val current = ref.get().await().toCashHandover()
+                ?: return Result.failure(IllegalStateException("طلب التسليم غير موجود"))
+            if (current.status != CashHandoverStatus.PENDING) {
+                return Result.failure(IllegalStateException("لا يمكن تعديل عملية تسليم بعد تأكيدها أو رفضها"))
+            }
+            ref.update(
+                cashHandoverReviewUpdateMap(
+                    status = CashHandoverStatus.CONFIRMED,
+                    managerUid = uid,
+                    managerName = managerName,
+                    rejectionReason = "",
+                    reviewedAtMillis = System.currentTimeMillis()
+                )
+            ).awaitOrQueueOffline(OperationType.UPDATE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun rejectCashHandover(
+        handoverId: String,
+        managerName: String,
+        reason: String
+    ): Result<Unit> {
+        val uid = try {
+            requireManager("رفض طلب تسليم النقدية")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanReason = reason.trim()
+        if (cleanReason.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى كتابة سبب الرفض"))
+        }
+        val path = "shops/$shopId/cash_handovers/$handoverId"
+        return try {
+            val ref = col("cash_handovers").document(handoverId)
+            val current = ref.get().await().toCashHandover()
+                ?: return Result.failure(IllegalStateException("طلب التسليم غير موجود"))
+            if (current.status != CashHandoverStatus.PENDING) {
+                return Result.failure(IllegalStateException("لا يمكن تعديل عملية تسليم بعد تأكيدها أو رفضها"))
+            }
+            ref.update(
+                cashHandoverReviewUpdateMap(
+                    status = CashHandoverStatus.REJECTED,
+                    managerUid = uid,
+                    managerName = managerName,
+                    rejectionReason = cleanReason,
+                    reviewedAtMillis = System.currentTimeMillis()
+                )
+            ).awaitOrQueueOffline(OperationType.UPDATE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

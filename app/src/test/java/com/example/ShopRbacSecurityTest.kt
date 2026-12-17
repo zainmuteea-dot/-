@@ -11,6 +11,8 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.AppTab
+import com.example.data.model.CashHandover
+import com.example.data.model.CashHandoverStatus
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.DevicePinLockGateway
 import com.example.data.model.DevicePinValidator
@@ -24,6 +26,7 @@ import com.example.data.repository.SaleResult
 import com.example.data.repository.StoreDataSource
 import com.example.data.repository.SupplierPaymentResult
 import com.example.ui.StoreViewModel
+import com.example.ui.util.ReceiptExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -200,7 +203,16 @@ class ShopRbacSecurityTest {
         assertTrue(cashierVm.unlockWithPersonalPin("5937"))
         assertTrue(cashierVm.isDeviceUnlocked.value)
         assertEquals(UserRole.CASHIER, cashierVm.activeRole)
-        assertEquals(listOf(AppTab.SALES, AppTab.DEBTS), cashierVm.activeRole.allowedTabs)
+        assertEquals(
+            listOf(
+                AppTab.SALES,
+                AppTab.CASHIER_ADD_PRODUCT,
+                AppTab.CASHIER_STATEMENT,
+                AppTab.CASHIER_HANDOVER,
+                AppTab.DEBTS
+            ),
+            cashierVm.activeRole.allowedTabs
+        )
 
         cashierVm.selectTab(AppTab.INVENTORY)
         assertEquals(AppTab.SALES, cashierVm.selectedTab.value)
@@ -415,6 +427,188 @@ class ShopRbacSecurityTest {
         assertEquals(0.0, coldCashierVm.uiState.value.totalRealizedProfit, 0.01)
     }
 
+    @Test
+    fun `E2E cashier adds product (visible to manager), sells 1 unit (isolated statement), hands over cash (pending then confirmed)`() = runTest {
+        val cashier2Session = ShopSession(
+            shopId = "manager-uid-1",
+            shopName = "متجر المصنعة",
+            role = UserRole.CASHIER,
+            userId = "cashier-uid-3",
+            email = "cashier2@example.com",
+            displayName = "سعيد الكاشير"
+        )
+
+        val managerVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashier1Vm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.CASHIER, cashierSession.userId),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashier2Vm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.CASHIER, cashier2Session.userId),
+            shopSession = cashier2Session,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        // Manager also has a manager-owned product
+        managerVm.saveProduct(
+            existingProduct = null,
+            name = "قلم مدير",
+            category = ProductCategory.STATIONERY,
+            wholesalePrice = 50.0,
+            retailPrice = 100.0,
+            stockQuantity = 10,
+            barcode = "111",
+            pickedPhotoUri = null,
+            removeExistingPhoto = false
+        )
+        val managerOwnedProd = managerVm.uiState.value.allProducts.single()
+
+        // 1. Cashier 1 adds product "شاحن سريع اختبار" (retail=200, stock=5, ZERO wholesale cost)
+        var addResult: Result<Unit>? = null
+        cashier1Vm.addProductByCashier(
+            name = "شاحن سريع اختبار",
+            category = ProductCategory.ELECTRONICS,
+            retailPrice = 200.0,
+            stockQuantity = 5,
+            barcode = "629888",
+            pickedPhotoUri = null,
+            packSize = 1,
+            packPrice = 0.0
+        ) { addResult = it }
+        assertTrue(addResult?.isSuccess == true)
+
+        // Appears IMMEDIATELY for Manager and Cashier 1 in shared shops/{shopId}/products with addedBy & addedByName
+        val managerSeesCashierProd = managerVm.uiState.value.allProducts.firstOrNull { it.name == "شاحن سريع اختبار" }
+        assertNotNull(managerSeesCashierProd)
+        assertEquals(5, managerSeesCashierProd!!.stockQuantity)
+        assertEquals(200.0, managerSeesCashierProd.retailPrice, 0.01)
+        assertEquals(0.0, managerSeesCashierProd.wholesalePrice, 0.01)
+        assertEquals(cashierSession.userId, managerSeesCashierProd.addedBy)
+        assertTrue(managerSeesCashierProd.addedByName.contains("أحمد"))
+
+        // Cashier 1 sees ONLY their own added product in cashierAddedProducts & can update its stock 5 -> 8
+        assertEquals(1, cashier1Vm.uiState.value.cashierAddedProducts.size)
+        val ownProd = cashier1Vm.uiState.value.cashierAddedProducts.single()
+        var stockUpdateResult: Result<Unit>? = null
+        cashier1Vm.updateCashierOwnProductStock(ownProd, 8) { stockUpdateResult = it }
+        assertTrue(stockUpdateResult?.isSuccess == true)
+        assertEquals(8, managerVm.uiState.value.allProducts.first { it.id == ownProd.id }.stockQuantity)
+
+        // Cashier 1 CANNOT edit stock of Manager's product
+        var forbiddenStockResult: Result<Unit>? = null
+        cashier1Vm.updateCashierOwnProductStock(managerOwnedProd, 99) { forbiddenStockResult = it }
+        assertTrue(forbiddenStockResult?.isFailure == true)
+        assertEquals(10, managerVm.uiState.value.allProducts.first { it.id == managerOwnedProd.id }.stockQuantity)
+
+        // 2. Cashier 1 sells 1 unit of "شاحن سريع اختبار" (200 ر.ي cash)
+        assertNull(cashier1Vm.activeReceipt.value)
+        val prodForSale = cashier1Vm.uiState.value.allProducts.first { it.id == ownProd.id }
+        assertTrue(cashier1Vm.addToCart(prodForSale))
+        cashier1Vm.submitCartInvoice(
+            customerName = "",
+            recordAsDebt = false,
+            dueDateMillis = null,
+            notes = "بيع نقدي اختبار"
+        )
+
+        // Sale Receipt opens AUTOMATICALLY right after the single Firestore write & stock decrement
+        val openedReceipt = cashier1Vm.activeReceipt.value
+        assertNotNull(openedReceipt)
+        assertTrue(openedReceipt!!.invoice.invoiceNumber.startsWith("INV-"))
+        assertEquals(200.0, openedReceipt.invoice.totalAmount, 0.01)
+        assertEquals("CASH", openedReceipt.invoice.paymentMethod)
+        assertEquals(1, openedReceipt.items.size)
+        assertEquals("شاحن سريع اختبار", openedReceipt.items.single().productName)
+        assertEquals(1, openedReceipt.items.single().quantity)
+        assertTrue(openedReceipt.invoice.cashierName.contains("أحمد"))
+        // Cart is immediately clean & empty behind the receipt
+        assertTrue(cashier1Vm.uiState.value.cartLines.isEmpty())
+        assertEquals(0, cashier1Vm.uiState.value.cartTotalUnits)
+
+        // Save / Share formatting produces valid receipt content & filename with ZERO duplicate sales or stock deduction
+        val shareText = ReceiptExporter.buildReceiptShareText(openedReceipt, managerSession.shopName)
+        assertTrue(shareText.contains(openedReceipt.invoice.invoiceNumber))
+        assertTrue(shareText.contains("شاحن سريع اختبار"))
+        assertTrue(shareText.contains("متجر المصنعة"))
+        val safeFile = ReceiptExporter.sanitizeReceiptFileName(openedReceipt.invoice.invoiceNumber, openedReceipt.invoice.id)
+        assertTrue(safeFile.startsWith("INV-"))
+
+        // Close receipt with X -> returns cleanly to empty Sales screen; stock decremented by 1 ONLY (8 -> 7)
+        cashier1Vm.closeReceipt()
+        assertNull(cashier1Vm.activeReceipt.value)
+        assertTrue(cashier1Vm.uiState.value.cartLines.isEmpty())
+        assertEquals(7, managerVm.uiState.value.allProducts.first { it.id == ownProd.id }.stockQuantity)
+        assertEquals(7, cashier1Vm.uiState.value.allProducts.first { it.id == ownProd.id }.stockQuantity)
+        assertEquals(1, managerVm.uiState.value.allSales.size)
+
+        // Appears in Cashier 1's personal statement ONLY & can be reopened as Receipt with ZERO duplicate sale/deduction
+        assertEquals(1, cashier1Vm.uiState.value.invoices.size)
+        val statementInvoice = cashier1Vm.uiState.value.invoices.single()
+        cashier1Vm.openReceipt(statementInvoice)
+        assertEquals(statementInvoice.invoice.invoiceNumber, cashier1Vm.activeReceipt.value?.invoice?.invoiceNumber)
+        cashier1Vm.closeReceipt()
+        assertNull(cashier1Vm.activeReceipt.value)
+        assertEquals(7, managerVm.uiState.value.allProducts.first { it.id == ownProd.id }.stockQuantity)
+        assertEquals(1, cashier1Vm.uiState.value.invoices.size)
+        assertEquals(1, managerVm.uiState.value.allSales.size)
+
+        assertEquals(200.0, cashier1Vm.uiState.value.cashierTotalSalesAmount, 0.01)
+        assertEquals(200.0, cashier1Vm.uiState.value.cashierCashSalesAmount, 0.01)
+        assertEquals(0.0, cashier1Vm.uiState.value.cashierDebtSalesAmount, 0.01)
+        assertEquals(200.0, cashier1Vm.uiState.value.cashierRemainingCash, 0.01)
+
+        // Cashier 2 sees ZERO of Cashier 1's invoices/statement (strict per-cashier isolation)
+        assertTrue(cashier2Vm.uiState.value.invoices.isEmpty())
+        assertEquals(0.0, cashier2Vm.uiState.value.cashierTotalSalesAmount, 0.01)
+        assertEquals(0.0, cashier2Vm.uiState.value.cashierRemainingCash, 0.01)
+
+        // 3. Cash Handover workflow:
+        // 3a. Attempting to submit more than remaining cash (250 > 200) -> REJECTED
+        var overLimitResult: Result<Unit>? = null
+        cashier1Vm.submitCashHandover(250.0, "مبلغ زائد") { overLimitResult = it }
+        assertTrue(overLimitResult?.isFailure == true)
+        assertTrue(cashier1Vm.uiState.value.cashHandovers.isEmpty())
+
+        // 3b. Cashier 1 hands over 80 -> status PENDING; remainingCash MUST STAY 200 until Manager confirms!
+        var handoverResult: Result<Unit>? = null
+        cashier1Vm.submitCashHandover(80.0, "تسليم جزء من النقدية") { handoverResult = it }
+        assertTrue(handoverResult?.isSuccess == true)
+        val pendingHandover = cashier1Vm.uiState.value.cashHandovers.single()
+        assertEquals(CashHandoverStatus.PENDING, pendingHandover.status)
+        assertEquals(80.0, cashier1Vm.uiState.value.cashierPendingHandoversTotal, 0.01)
+        assertEquals(0.0, cashier1Vm.uiState.value.cashierConfirmedHandoversTotal, 0.01)
+        assertEquals(200.0, cashier1Vm.uiState.value.cashierRemainingCash, 0.01)
+
+        // Manager receives immediate pending notification badge count == 1; Cashier 2 sees 0 handovers
+        assertEquals(1, managerVm.uiState.value.pendingCashHandoversCount)
+        assertTrue(cashier2Vm.uiState.value.cashHandovers.isEmpty())
+
+        // 3c. Manager confirms receipt -> status CONFIRMED, remainingCash drops 200 -> 120!
+        managerVm.confirmCashHandover(pendingHandover.id)
+        assertEquals(0, managerVm.uiState.value.pendingCashHandoversCount)
+        assertEquals(CashHandoverStatus.CONFIRMED, cashier1Vm.uiState.value.cashHandovers.single().status)
+        assertEquals(80.0, cashier1Vm.uiState.value.cashierConfirmedHandoversTotal, 0.01)
+        assertEquals(0.0, cashier1Vm.uiState.value.cashierPendingHandoversTotal, 0.01)
+        assertEquals(120.0, cashier1Vm.uiState.value.cashierRemainingCash, 0.01)
+
+        // 3d. Confirmed handover is immutable (attempting to reject/re-confirm fails)
+        val repoRes = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId)
+            .rejectCashHandover(pendingHandover.id, "المدير", "تعديل بعد التأكيد")
+        assertTrue(repoRes.isFailure)
+        assertEquals(CashHandoverStatus.CONFIRMED, cashier1Vm.uiState.value.cashHandovers.single().status)
+    }
+
     private class InMemoryDevicePinLock : DevicePinLockGateway {
         private val salts = mutableMapOf<String, String>()
         private val hashes = mutableMapOf<String, String>()
@@ -468,8 +662,9 @@ class ShopRbacSecurityTest {
         private val _suppliers = MutableStateFlow<List<SupplierEntity>>(emptyList())
         private val _supplierDebts = MutableStateFlow<List<SupplierDebtEntity>>(emptyList())
         private val _supplierPayments = MutableStateFlow<List<SupplierPaymentEntity>>(emptyList())
+        private val _cashHandovers = MutableStateFlow<List<CashHandover>>(emptyList())
 
-        fun forRole(role: UserRole): StoreDataSource = object : StoreDataSource {
+        fun forRole(role: UserRole, userId: String = if (role == UserRole.MANAGER) "manager-uid-1" else "cashier-uid-2"): StoreDataSource = object : StoreDataSource {
             override val hasPendingWrites: StateFlow<Boolean> = MutableStateFlow(false)
 
             override val products: Flow<List<ProductEntity>> = _products.map { list ->
@@ -496,7 +691,12 @@ class ShopRbacSecurityTest {
                     MutableStateFlow(emptyList())
                 }
 
-            override val invoicesWithItems: Flow<List<InvoiceWithItems>> = _invoices.asStateFlow()
+            override val invoicesWithItems: Flow<List<InvoiceWithItems>> =
+                if (role.canViewProfits) {
+                    _invoices.asStateFlow()
+                } else {
+                    _invoices.map { list -> list.filter { it.invoice.cashierUid == userId } }
+                }
             override val debts: Flow<List<DebtEntity>> = _debts.asStateFlow()
             override val debtPayments: Flow<List<DebtPaymentEntity>> = _debtPayments.asStateFlow()
             override val suppliersList: Flow<List<SupplierEntity>> =
@@ -505,16 +705,46 @@ class ShopRbacSecurityTest {
                 if (role.canManageSuppliers) _supplierDebts.asStateFlow() else MutableStateFlow(emptyList())
             override val supplierPaymentsList: Flow<List<SupplierPaymentEntity>> =
                 if (role.canManageSuppliers) _supplierPayments.asStateFlow() else MutableStateFlow(emptyList())
+            override val cashHandovers: Flow<List<CashHandover>> =
+                if (role.canManageTeam) {
+                    _cashHandovers.asStateFlow()
+                } else {
+                    _cashHandovers.map { list -> list.filter { it.cashierUid == userId } }
+                }
 
             override suspend fun saveProduct(product: ProductEntity, previousImagePath: String?): Result<Unit> {
                 if (!role.canManageInventory) return Result.failure(SecurityException("denied"))
                 val id = if (product.id == 0L) idGen.incrementAndGet() else product.id
-                val publicProduct = product.copy(id = id, wholesalePrice = 0.0)
+                val publicProduct = product.copy(id = id, wholesalePrice = 0.0, addedBy = product.addedBy.ifBlank { userId })
                 val list = _products.value.toMutableList()
                 val idx = list.indexOfFirst { it.id == id }
                 if (idx >= 0) list[idx] = publicProduct else list.add(0, publicProduct)
                 _costs.value = _costs.value + (id to product.wholesalePrice)
                 _products.value = list
+                return Result.success(Unit)
+            }
+
+            override suspend fun addProductByCashier(product: ProductEntity, addedByName: String): Result<Unit> {
+                val id = idGen.incrementAndGet()
+                val publicProduct = product.copy(
+                    id = id,
+                    wholesalePrice = 0.0,
+                    addedBy = userId,
+                    addedByName = addedByName
+                )
+                _products.value = listOf(publicProduct) + _products.value
+                return Result.success(Unit)
+            }
+
+            override suspend fun updateCashierOwnProductStock(productId: Long, newStockQuantity: Int): Result<Unit> {
+                val current = _products.value.firstOrNull { it.id == productId }
+                    ?: return Result.failure(IllegalArgumentException("missing"))
+                if (role != UserRole.MANAGER && current.addedBy != userId) {
+                    return Result.failure(SecurityException("denied"))
+                }
+                _products.value = _products.value.map {
+                    if (it.id == productId) it.copy(stockQuantity = newStockQuantity.coerceAtLeast(0)) else it
+                }
                 return Result.success(Unit)
             }
 
@@ -601,6 +831,7 @@ class ShopRbacSecurityTest {
                             totalProfit = 0.0,
                             itemCount = count,
                             cashierName = cashierName,
+                            cashierUid = userId,
                             notes = notes
                         ),
                         items = newItems
@@ -658,6 +889,70 @@ class ShopRbacSecurityTest {
                     }
                 }
                 return Result.success(added)
+            }
+
+            override suspend fun submitCashHandover(
+                amount: Double,
+                notes: String,
+                cashierName: String
+            ): Result<Unit> {
+                if (amount <= 0.0) return Result.failure(IllegalArgumentException("invalid"))
+                val handover = CashHandover(
+                    id = "ho_${idGen.incrementAndGet()}",
+                    cashierUid = userId,
+                    cashierName = cashierName,
+                    amount = amount,
+                    notes = notes,
+                    status = CashHandoverStatus.PENDING,
+                    createdAtMillis = System.currentTimeMillis()
+                )
+                _cashHandovers.value = listOf(handover) + _cashHandovers.value
+                return Result.success(Unit)
+            }
+
+            override suspend fun confirmCashHandover(
+                handoverId: String,
+                managerName: String
+            ): Result<Unit> {
+                if (!role.canManageTeam) return Result.failure(SecurityException("denied"))
+                val existing = _cashHandovers.value.firstOrNull { it.id == handoverId }
+                    ?: return Result.failure(IllegalArgumentException("missing"))
+                if (existing.status != CashHandoverStatus.PENDING) {
+                    return Result.failure(IllegalStateException("immutable"))
+                }
+                _cashHandovers.value = _cashHandovers.value.map {
+                    if (it.id == handoverId) it.copy(
+                        status = CashHandoverStatus.CONFIRMED,
+                        reviewedByUid = userId,
+                        reviewedByName = managerName,
+                        reviewedAtMillis = System.currentTimeMillis()
+                    ) else it
+                }
+                return Result.success(Unit)
+            }
+
+            override suspend fun rejectCashHandover(
+                handoverId: String,
+                managerName: String,
+                reason: String
+            ): Result<Unit> {
+                if (!role.canManageTeam) return Result.failure(SecurityException("denied"))
+                val existing = _cashHandovers.value.firstOrNull { it.id == handoverId }
+                    ?: return Result.failure(IllegalArgumentException("missing"))
+                if (existing.status != CashHandoverStatus.PENDING) {
+                    return Result.failure(IllegalStateException("immutable"))
+                }
+                if (reason.isBlank()) return Result.failure(IllegalArgumentException("reason required"))
+                _cashHandovers.value = _cashHandovers.value.map {
+                    if (it.id == handoverId) it.copy(
+                        status = CashHandoverStatus.REJECTED,
+                        reviewedByUid = userId,
+                        reviewedByName = managerName,
+                        rejectionReason = reason.trim(),
+                        reviewedAtMillis = System.currentTimeMillis()
+                    ) else it
+                }
+                return Result.success(Unit)
             }
         }
     }

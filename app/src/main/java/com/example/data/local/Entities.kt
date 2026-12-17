@@ -20,7 +20,9 @@ data class ProductEntity(
     val imagePath: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val packSize: Int = 1,
-    val packPrice: Double = 0.0
+    val packPrice: Double = 0.0,
+    val addedBy: String = "",
+    val addedByName: String = ""
 ) {
     val categoryEnum: ProductCategory
         get() = ProductCategory.fromStorageKey(category)
@@ -129,6 +131,7 @@ data class InvoiceEntity(
     val totalProfit: Double,
     val itemCount: Int,
     val cashierName: String = "الكاشير",
+    val cashierUid: String = "",
     val notes: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )

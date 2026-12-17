@@ -14,18 +14,26 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
+import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PointOfSale
@@ -34,6 +42,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -56,12 +65,14 @@ import com.example.data.model.AppTab
 import com.example.data.model.CloudSyncStatus
 import com.example.data.model.UserRole
 import com.example.ui.theme.AlertError
-import com.example.ui.theme.EmeraldPrimary
-import com.example.ui.theme.WarningAmber
-
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material3.IconButton
+import com.example.ui.theme.BrandBlue
+import com.example.ui.theme.BrandBlueTint
+import com.example.ui.theme.BrandMutedText
+import com.example.ui.theme.BrandNavy
+import com.example.ui.theme.BrandOrange
+import com.example.ui.theme.BrandOrangeTint
+import com.example.ui.theme.BrandOutline
+import com.example.ui.theme.BrandSurface
 
 @Composable
 fun StoreRoleTopBar(
@@ -70,12 +81,14 @@ fun StoreRoleTopBar(
     onOpenSettingsClick: () -> Unit,
     onLockDeviceClick: () -> Unit,
     onSignOutClick: () -> Unit,
+    pendingHandoversCount: Int = 0,
+    onOpenHandoversClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val syncColor = when (syncStatus) {
-        CloudSyncStatus.SYNCED -> EmeraldPrimary
-        CloudSyncStatus.SYNCING -> EmeraldPrimary
-        CloudSyncStatus.OFFLINE -> WarningAmber
+        CloudSyncStatus.SYNCED -> BrandBlue
+        CloudSyncStatus.SYNCING -> BrandBlue
+        CloudSyncStatus.OFFLINE -> BrandOrange
         CloudSyncStatus.ERROR -> AlertError
     }
     val syncIcon = when (syncStatus) {
@@ -85,8 +98,9 @@ fun StoreRoleTopBar(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        color = BrandSurface,
+        tonalElevation = 0.dp,
+        shadowElevation = 1.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
@@ -103,7 +117,7 @@ fun StoreRoleTopBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = BrandNavy,
                         shape = RoundedCornerShape(99.dp)
                     ) {
                         Row(
@@ -118,65 +132,108 @@ fun StoreRoleTopBar(
                                     Icons.Filled.Person
                                 },
                                 contentDescription = null,
-                                tint = EmeraldPrimary,
+                                tint = Color.White,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = activeRole.arabicTitle,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = Color.White,
                                 maxLines = 1
                             )
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Surface(
+                        color = BrandBlueTint,
+                        shape = RoundedCornerShape(99.dp),
                         modifier = Modifier.testTag("top_bar_sync_status")
                     ) {
-                        Icon(
-                            imageVector = syncIcon,
-                            contentDescription = syncStatus.shortLabel,
-                            tint = syncColor,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = syncStatus.shortLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = syncColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = syncIcon,
+                                contentDescription = syncStatus.shortLabel,
+                                tint = syncColor,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = syncStatus.shortLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = BrandNavy,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
                 if (activeRole.canAccessSettings) {
-                    Surface(
-                        onClick = onOpenSettingsClick,
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("open_settings_button")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        IconButton(
+                            onClick = onOpenHandoversClick,
+                            modifier = Modifier.testTag("open_manager_handovers_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Settings,
-                                contentDescription = "الإعدادات",
-                                tint = EmeraldPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "الإعدادات",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
+                            if (pendingHandoversCount > 0) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(
+                                            containerColor = BrandOrange,
+                                            contentColor = Color.White
+                                        ) {
+                                            Text("$pendingHandoversCount")
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountBalance,
+                                        contentDescription = "تسليمات النقدية ($pendingHandoversCount بانتظار التأكيد)",
+                                        tint = BrandOrange,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.AccountBalance,
+                                    contentDescription = "تسليمات النقدية",
+                                    tint = BrandBlue,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = onOpenSettingsClick,
+                            shape = RoundedCornerShape(12.dp),
+                            color = BrandBlueTint,
+                            border = BorderStroke(1.dp, BrandOutline),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_settings_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Settings,
+                                    contentDescription = "الإعدادات",
+                                    tint = BrandBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "الإعدادات",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = BrandNavy
+                                )
+                            }
                         }
                     }
                 } else {
@@ -191,7 +248,7 @@ fun StoreRoleTopBar(
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = "قفل الجهاز",
-                                tint = EmeraldPrimary,
+                                tint = BrandNavy,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -200,16 +257,16 @@ fun StoreRoleTopBar(
                             modifier = Modifier.testTag("cashier_sign_out_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Logout,
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
                                 contentDescription = "تسجيل الخروج",
-                                tint = AlertError,
+                                tint = BrandOrange,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+            HorizontalDivider(color = BrandOutline.copy(alpha = 0.7f))
         }
     }
 }
@@ -221,18 +278,25 @@ fun StoreBottomBar(
     lowStockCount: Int,
     cartUnitsCount: Int,
     unpaidDebtsCount: Int,
+    pendingHandoversCount: Int = 0,
     onSelectTab: (AppTab) -> Unit
 ) {
     Column {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.7f))
+        HorizontalDivider(color = BrandOutline.copy(alpha = 0.8f))
         NavigationBar(
-            containerColor = MaterialTheme.colorScheme.surface,
+            containerColor = BrandSurface,
             windowInsets = WindowInsets.navigationBars,
             tonalElevation = 0.dp
         ) {
             allowedTabs.forEach { tab ->
                 val selected = selectedTab == tab
-                val badgeCount = badgeForTab(tab, lowStockCount, cartUnitsCount, unpaidDebtsCount)
+                val badgeCount = badgeForTab(
+                    tab = tab,
+                    lowStockCount = lowStockCount,
+                    cartUnitsCount = cartUnitsCount,
+                    unpaidDebtsCount = unpaidDebtsCount,
+                    pendingHandoversCount = pendingHandoversCount
+                )
                 NavigationBarItem(
                     selected = selected,
                     onClick = { onSelectTab(tab) },
@@ -246,17 +310,26 @@ fun StoreBottomBar(
                     label = {
                         Text(
                             text = tab.title,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = if (allowedTabs.size >= 5) {
+                                MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            } else {
+                                MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             softWrap = false
                         )
                     },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        selectedIconColor = BrandOrange,
+                        selectedTextColor = BrandOrange,
+                        indicatorColor = BrandOrangeTint,
+                        unselectedIconColor = BrandMutedText,
+                        unselectedTextColor = BrandMutedText
                     ),
                     modifier = Modifier.testTag("nav_${tab.name.lowercase()}")
                 )
@@ -272,14 +345,21 @@ fun StoreNavigationRail(
     lowStockCount: Int,
     cartUnitsCount: Int,
     unpaidDebtsCount: Int,
+    pendingHandoversCount: Int = 0,
     onSelectTab: (AppTab) -> Unit
 ) {
     NavigationRail(
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = BrandSurface
     ) {
         allowedTabs.forEach { tab ->
             val selected = selectedTab == tab
-            val badgeCount = badgeForTab(tab, lowStockCount, cartUnitsCount, unpaidDebtsCount)
+            val badgeCount = badgeForTab(
+                tab = tab,
+                lowStockCount = lowStockCount,
+                cartUnitsCount = cartUnitsCount,
+                unpaidDebtsCount = unpaidDebtsCount,
+                pendingHandoversCount = pendingHandoversCount
+            )
             NavigationRailItem(
                 selected = selected,
                 onClick = { onSelectTab(tab) },
@@ -293,15 +373,20 @@ fun StoreNavigationRail(
                 label = {
                     Text(
                         text = tab.title,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         softWrap = false
                     )
                 },
                 colors = NavigationRailItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                    selectedIconColor = BrandOrange,
+                    selectedTextColor = BrandOrange,
+                    indicatorColor = BrandOrangeTint,
+                    unselectedIconColor = BrandMutedText,
+                    unselectedTextColor = BrandMutedText
                 )
             )
         }
@@ -312,12 +397,17 @@ private fun badgeForTab(
     tab: AppTab,
     lowStockCount: Int,
     cartUnitsCount: Int,
-    unpaidDebtsCount: Int
+    unpaidDebtsCount: Int,
+    pendingHandoversCount: Int
 ): Int = when (tab) {
     AppTab.INVENTORY -> lowStockCount
     AppTab.SALES -> cartUnitsCount
     AppTab.DEBTS -> unpaidDebtsCount
-    AppTab.PROFIT_TABLE, AppTab.AI_ASSISTANT -> 0
+    AppTab.CASHIER_HANDOVER -> pendingHandoversCount
+    AppTab.PROFIT_TABLE,
+    AppTab.AI_ASSISTANT,
+    AppTab.CASHIER_ADD_PRODUCT,
+    AppTab.CASHIER_STATEMENT -> 0
 }
 
 @Composable
@@ -330,7 +420,7 @@ private fun TabIconWithBadge(
         BadgedBox(
             badge = {
                 Badge(
-                    containerColor = WarningAmber,
+                    containerColor = BrandOrange,
                     contentColor = Color.White
                 ) {
                     Text("$badgeCount")
@@ -350,4 +440,7 @@ private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector = when (tab) {
     AppTab.PROFIT_TABLE -> if (selected) Icons.Filled.TableChart else Icons.Outlined.TableChart
     AppTab.DEBTS -> if (selected) Icons.Filled.AccountBalanceWallet else Icons.Outlined.AccountBalanceWallet
     AppTab.AI_ASSISTANT -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+    AppTab.CASHIER_ADD_PRODUCT -> if (selected) Icons.Filled.AddBox else Icons.Outlined.AddBox
+    AppTab.CASHIER_STATEMENT -> if (selected) Icons.AutoMirrored.Filled.ReceiptLong else Icons.AutoMirrored.Outlined.ReceiptLong
+    AppTab.CASHIER_HANDOVER -> if (selected) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance
 }

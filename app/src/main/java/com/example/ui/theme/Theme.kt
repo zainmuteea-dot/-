@@ -1,6 +1,5 @@
 package com.example.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -13,24 +12,24 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 private val DarkColorScheme = darkColorScheme(
-    primary = EmeraldDarkPrimary,
-    onPrimary = EmeraldDarkOnPrimary,
-    primaryContainer = EmeraldDarkPrimaryContainer,
-    onPrimaryContainer = EmeraldDarkOnPrimaryContainer,
-    secondary = EmeraldDarkPrimary,
-    onSecondary = EmeraldDarkOnPrimary,
+    primary = BrandBlue,
+    onPrimary = EmeraldOnPrimary,
+    primaryContainer = BrandNavy,
+    onPrimaryContainer = BrandBlueTint,
+    secondary = BrandOrange,
+    onSecondary = EmeraldOnPrimary,
     secondaryContainer = DarkSurfaceVariant,
     onSecondaryContainer = DarkOnSurface,
-    tertiary = EmeraldVibrant,
+    tertiary = BrandOrange,
     onTertiary = EmeraldOnPrimary,
     tertiaryContainer = DarkSurfaceVariant,
-    onTertiaryContainer = EmeraldDarkOnPrimaryContainer,
+    onTertiaryContainer = DarkOnSurface,
     background = DarkBackground,
     onBackground = DarkOnSurface,
     surface = DarkSurface,
     onSurface = DarkOnSurface,
     surfaceVariant = DarkSurfaceVariant,
-    onSurfaceVariant = DarkOnSurface,
+    onSurfaceVariant = BrandBlueTint,
     outline = DarkOutline,
     error = AlertError,
     onError = AlertOnError,
@@ -39,25 +38,25 @@ private val DarkColorScheme = darkColorScheme(
 )
 
 private val LightColorScheme = lightColorScheme(
-    primary = EmeraldPrimary,
+    primary = BrandBlue,
     onPrimary = EmeraldOnPrimary,
-    primaryContainer = EmeraldPrimaryContainer,
-    onPrimaryContainer = EmeraldOnPrimaryContainer,
-    secondary = JadeSecondary,
-    onSecondary = JadeOnSecondary,
-    secondaryContainer = JadeSecondaryContainer,
-    onSecondaryContainer = JadeOnSecondaryContainer,
-    tertiary = LeafTertiary,
-    onTertiary = LeafOnTertiary,
-    tertiaryContainer = LeafTertiaryContainer,
-    onTertiaryContainer = LeafOnTertiaryContainer,
-    background = MintBackground,
-    onBackground = InkOnSurface,
-    surface = PureSurface,
-    onSurface = InkOnSurface,
-    surfaceVariant = MintSurfaceVariant,
-    onSurfaceVariant = MutedOnSurface,
-    outline = HairlineOutline,
+    primaryContainer = BrandBlueTint,
+    onPrimaryContainer = BrandNavy,
+    secondary = BrandNavy,
+    onSecondary = EmeraldOnPrimary,
+    secondaryContainer = BrandBlueTint,
+    onSecondaryContainer = BrandNavy,
+    tertiary = BrandOrange,
+    onTertiary = EmeraldOnPrimary,
+    tertiaryContainer = BrandOrangeTint,
+    onTertiaryContainer = BrandNavy,
+    background = BrandBackground,
+    onBackground = BrandNavy,
+    surface = BrandSurface,
+    onSurface = BrandNavy,
+    surfaceVariant = BrandBlueTint,
+    onSurfaceVariant = BrandMutedText,
+    outline = BrandOutline,
     error = AlertError,
     onError = AlertOnError,
     errorContainer = AlertErrorContainer,
@@ -73,7 +72,7 @@ val AppShapes = Shapes(
 
 @Composable
 fun AlmasnaaStoreTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme

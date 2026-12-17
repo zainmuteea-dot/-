@@ -12,6 +12,8 @@ const MANAGER_UID = "manager_zain_001";
 const MANAGER_EMAIL = "zainmuteea@gmail.com";
 const CASHIER_UID = "cashier_ali_002";
 const CASHIER_EMAIL = "cashier.ali@gmail.com";
+const CASHIER2_UID = "cashier_saeed_004";
+const CASHIER2_EMAIL = "cashier.saeed@gmail.com";
 const OUTSIDER_UID = "outsider_bob_003";
 const OUTSIDER_EMAIL = "outsider@gmail.com";
 
@@ -37,6 +39,12 @@ function managerDb() {
 function cashierDb() {
   return testEnv
     .authenticatedContext(CASHIER_UID, { email: CASHIER_EMAIL })
+    .firestore();
+}
+
+function cashier2Db() {
+  return testEnv
+    .authenticatedContext(CASHIER2_UID, { email: CASHIER2_EMAIL })
     .firestore();
 }
 
@@ -808,4 +816,391 @@ test("Employee trapped in empty self-shop can delete own user_shops link and cla
   assert.equal(relinked.data().shopId, MANAGER_UID);
   assert.equal(relinked.data().role, "cashier");
 });
+
+async function addSecondCashier() {
+  const mDb = managerDb();
+  const c2Db = cashier2Db();
+  const ts = pastDate(3000);
+  const invPayload = {
+    shopId: MANAGER_UID,
+    shopName: "متجر المصنعة",
+    email: CASHIER2_EMAIL,
+    employeeName: "سعيد كاشير2",
+    role: "cashier",
+    status: "pending",
+    invitedByUid: MANAGER_UID,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+  const invBatch = mDb.batch();
+  invBatch.set(mDb.collection("member_invites").doc(CASHIER2_EMAIL), invPayload);
+  invBatch.set(mDb.collection("shops").doc(MANAGER_UID).collection("invites").doc(CASHIER2_EMAIL), invPayload);
+  await assertSucceeds(invBatch.commit());
+
+  const claimTs = pastDate(1500);
+  const claimBatch = c2Db.batch();
+  claimBatch.set(c2Db.collection("shops").doc(MANAGER_UID).collection("members").doc(CASHIER2_UID), {
+    uid: CASHIER2_UID,
+    email: CASHIER2_EMAIL,
+    displayName: "سعيد كاشير2",
+    role: "cashier",
+    active: true,
+    addedByUid: MANAGER_UID,
+    createdAt: claimTs,
+    updatedAt: claimTs,
+  });
+  claimBatch.set(c2Db.collection("user_shops").doc(CASHIER2_UID), {
+    shopId: MANAGER_UID,
+    role: "cashier",
+    email: CASHIER2_EMAIL,
+    displayName: "سعيد كاشير2",
+    createdAt: claimTs,
+  });
+  claimBatch.update(c2Db.collection("member_invites").doc(CASHIER2_EMAIL), {
+    status: "accepted",
+    updatedAt: claimTs,
+  });
+  claimBatch.update(c2Db.collection("shops").doc(MANAGER_UID).collection("invites").doc(CASHIER2_EMAIL), {
+    status: "accepted",
+    updatedAt: claimTs,
+  });
+  await assertSucceeds(claimBatch.commit());
+}
+
+test("Cashier adds product to shared shops/{shopId}/products (no cost), adjusts own stock only, blocked from price/delete/manager-stock", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const ts = pastDate(1500);
+
+  // Manager adds a manager-owned product
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("700").set({
+      name: "منتج المدير",
+      category: "STATIONERY",
+      retailPrice: 300,
+      stockQuantity: 10,
+      barcode: "",
+      imagePath: "",
+      addedBy: MANAGER_UID,
+      addedByName: "المدير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cashier adds a product to the EXACT same shops/{shopId}/products without wholesalePrice
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").set({
+      name: "شاحن سريع اختبار",
+      category: "ELECTRONICS",
+      retailPrice: 200,
+      stockQuantity: 5,
+      barcode: "629701",
+      imagePath: "",
+      packSize: 1,
+      packPrice: 0,
+      addedBy: CASHIER_UID,
+      addedByName: "علي كاشير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Manager sees Cashier's product immediately in shared path
+  const managerSeen = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").get()
+  );
+  assert.equal(managerSeen.data().name, "شاحن سريع اختبار");
+  assert.equal(managerSeen.data().addedBy, CASHIER_UID);
+  assert.equal(managerSeen.data().addedByName, "علي كاشير");
+  assert.equal(managerSeen.data().wholesalePrice, undefined);
+
+  // Cashier CANNOT include wholesalePrice
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("702").set({
+      name: "تلاعب تكلفة",
+      category: "ELECTRONICS",
+      wholesalePrice: 50,
+      retailPrice: 200,
+      stockQuantity: 5,
+      barcode: "",
+      imagePath: "",
+      addedBy: CASHIER_UID,
+      addedByName: "علي كاشير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cashier CANNOT spoof addedBy to Manager UID
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("703").set({
+      name: "تزوير مضيف",
+      category: "ELECTRONICS",
+      retailPrice: 200,
+      stockQuantity: 5,
+      barcode: "",
+      imagePath: "",
+      addedBy: MANAGER_UID,
+      addedByName: "المدير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cashier CAN adjust stockQuantity on OWN product (5 -> 8)
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").update({
+      stockQuantity: 8,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Cashier CANNOT edit retailPrice on own product or delete own product
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").update({
+      retailPrice: 10,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").delete()
+  );
+
+  // Cashier CANNOT increase stockQuantity on Manager's product
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("700").update({
+      stockQuantity: 50,
+      updatedAt: pastDate(300),
+    })
+  );
+});
+
+test("Per-cashier invoice statement isolation: Cashier reads ONLY own invoices; Manager reads all", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  await addSecondCashier();
+  const mDb = managerDb();
+  const c1Db = cashierDb();
+  const c2Db = cashier2Db();
+  const ts = pastDate(1000);
+
+  // Cashier 1 creates own invoice
+  await assertSucceeds(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("invoices").doc("inv_c1").set({
+      invoiceNumber: "INV-C1-001",
+      customerName: "",
+      paymentMethod: "CASH",
+      subtotal: 200,
+      discount: 0,
+      totalAmount: 200,
+      itemCount: 1,
+      cashierName: "علي كاشير",
+      cashierUid: CASHIER_UID,
+      cashierId: CASHIER_UID,
+      notes: "",
+      items: [{ productId: 701, productName: "شاحن سريع اختبار", quantity: 1, unitRetailPrice: 200, lineTotal: 200 }],
+      createdAtMillis: Date.now(),
+      createdAt: ts,
+    })
+  );
+
+  // Cashier 2 creates own invoice
+  await assertSucceeds(
+    c2Db.collection("shops").doc(MANAGER_UID).collection("invoices").doc("inv_c2").set({
+      invoiceNumber: "INV-C2-001",
+      customerName: "",
+      paymentMethod: "CASH",
+      subtotal: 500,
+      discount: 0,
+      totalAmount: 500,
+      itemCount: 1,
+      cashierName: "سعيد كاشير2",
+      cashierUid: CASHIER2_UID,
+      cashierId: CASHIER2_UID,
+      notes: "",
+      items: [{ productId: 701, productName: "شاحن سريع اختبار", quantity: 2, unitRetailPrice: 250, lineTotal: 500 }],
+      createdAtMillis: Date.now(),
+      createdAt: ts,
+    })
+  );
+
+  // Cashier 1 queries OWN invoices -> succeeds and sees ONLY inv_c1
+  const c1OwnSnap = await assertSucceeds(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("invoices")
+      .where("cashierUid", "==", CASHIER_UID)
+      .get()
+  );
+  assert.equal(c1OwnSnap.docs.length, 1);
+  assert.equal(c1OwnSnap.docs[0].id, "inv_c1");
+
+  // Cashier 1 CANNOT read Cashier 2's invoice or list all invoices unfiltered
+  await assertFails(c1Db.collection("shops").doc(MANAGER_UID).collection("invoices").doc("inv_c2").get());
+  await assertFails(c1Db.collection("shops").doc(MANAGER_UID).collection("invoices").get());
+  await assertFails(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("invoices")
+      .where("cashierUid", "==", CASHIER2_UID)
+      .get()
+  );
+
+  // Manager reads ALL invoices cleanly
+  const allInvoicesSnap = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("invoices").get()
+  );
+  assert.equal(allInvoicesSnap.docs.length, 2);
+});
+
+test("Cash Handover E2E: Cashier creates pending -> Manager confirms or rejects with reason -> Confirmed is 100% immutable", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  await addSecondCashier();
+  const mDb = managerDb();
+  const c1Db = cashierDb();
+  const c2Db = cashier2Db();
+  const ts = pastDate(1500);
+
+  // Cashier 1 submits a valid pending handover of 80
+  await assertSucceeds(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").set({
+      cashierUid: CASHIER_UID,
+      cashierId: CASHIER_UID,
+      cashierName: "علي كاشير",
+      amount: 80,
+      notes: "تسليم دفعة أولى",
+      status: "pending",
+      reviewedByUid: "",
+      reviewedByName: "",
+      rejectionReason: "",
+      createdAtMillis: Date.now(),
+      reviewedAtMillis: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cashier 1 reads own handovers; Cashier 2 is DENIED
+  const c1Handovers = await assertSucceeds(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers")
+      .where("cashierUid", "==", CASHIER_UID)
+      .get()
+  );
+  assert.equal(c1Handovers.docs.length, 1);
+  assert.equal(c1Handovers.docs[0].data().status, "pending");
+  await assertFails(c2Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").get());
+  await assertFails(c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").get());
+
+  // Cashier 1 CANNOT create already-confirmed handover or amount <= 0 or self-confirm
+  await assertFails(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_bad1").set({
+      cashierUid: CASHIER_UID,
+      cashierId: CASHIER_UID,
+      cashierName: "علي كاشير",
+      amount: 50,
+      notes: "",
+      status: "confirmed",
+      reviewedByUid: CASHIER_UID,
+      reviewedByName: "علي",
+      rejectionReason: "",
+      createdAtMillis: Date.now(),
+      reviewedAtMillis: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_bad2").set({
+      cashierUid: CASHIER_UID,
+      cashierId: CASHIER_UID,
+      cashierName: "علي كاشير",
+      amount: 0,
+      notes: "",
+      status: "pending",
+      reviewedByUid: "",
+      reviewedByName: "",
+      rejectionReason: "",
+      createdAtMillis: Date.now(),
+      reviewedAtMillis: 0,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").update({
+      status: "confirmed",
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Manager confirms pending handover
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").update({
+      status: "confirmed",
+      reviewedByUid: MANAGER_UID,
+      reviewedByName: "المدير",
+      rejectionReason: "",
+      reviewedAtMillis: Date.now(),
+      updatedAt: pastDate(400),
+    })
+  );
+
+  // Confirmed handover is 100% IMMUTABLE & NON-DELETABLE (even by Manager!)
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").update({
+      amount: 999,
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").update({
+      status: "rejected",
+      rejectionReason: "تغيير رأي",
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").delete()
+  );
+
+  // Second handover -> Manager rejects with mandatory reason (empty reason DENIED)
+  await assertSucceeds(
+    c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_2").set({
+      cashierUid: CASHIER_UID,
+      cashierId: CASHIER_UID,
+      cashierName: "علي كاشير",
+      amount: 40,
+      notes: "دفعة ثانية",
+      status: "pending",
+      reviewedByUid: "",
+      reviewedByName: "",
+      rejectionReason: "",
+      createdAtMillis: Date.now(),
+      reviewedAtMillis: 0,
+      createdAt: pastDate(600),
+      updatedAt: pastDate(600),
+    })
+  );
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_2").update({
+      status: "rejected",
+      reviewedByUid: MANAGER_UID,
+      reviewedByName: "المدير",
+      rejectionReason: "",
+      reviewedAtMillis: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_2").update({
+      status: "rejected",
+      reviewedByUid: MANAGER_UID,
+      reviewedByName: "المدير",
+      rejectionReason: "المبلغ المستلم أقل من المسجل",
+      reviewedAtMillis: Date.now(),
+      updatedAt: pastDate(200),
+    })
+  );
+});
+
 

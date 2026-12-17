@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,16 +25,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material3.Button
@@ -57,23 +58,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.model.CloudSyncStatus
 import com.example.data.repository.InvoiceResult
 import com.example.ui.StoreUiState
 import com.example.ui.dialogs.BarcodeScannerDialog
-import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.AlertError
+import com.example.ui.theme.BrandBackground
+import com.example.ui.theme.BrandBlue
+import com.example.ui.theme.BrandBlueTint
+import com.example.ui.theme.BrandMutedText
+import com.example.ui.theme.BrandNavy
+import com.example.ui.theme.BrandOrange
+import com.example.ui.theme.BrandOrangeTint
+import com.example.ui.theme.BrandOutline
+import com.example.ui.theme.BrandSurface
 import com.example.ui.util.FormatUtils
 
 @Composable
 fun SalesScreen(
     uiState: StoreUiState,
+    shopName: String = "متجر المصنعة",
+    cashierName: String = "الكاشير",
     lastInvoiceResult: InvoiceResult?,
     onDismissInvoiceBanner: () -> Unit,
     onAddToCart: (ProductEntity) -> Boolean,
@@ -89,6 +103,7 @@ fun SalesScreen(
         dueDateMillis: Long?,
         notes: String
     ) -> Unit,
+    onOpenReceipt: (InvoiceWithItems) -> Unit = {},
     onDeleteInvoice: (Long) -> Unit,
     canDeleteRecords: Boolean = true
 ) {
@@ -102,6 +117,23 @@ fun SalesScreen(
 
     val cartMap = remember(uiState.cartLines) {
         uiState.cartLines.associateBy { it.product.id }
+    }
+
+    // Show ONLY "الكل" + categories that actually exist in the shop's Firestore products (fallback to all 3 if empty)
+    val availableCategories = remember(uiState.allProducts) {
+        val present = uiState.allProducts.map { it.categoryEnum }.toSet()
+        buildList {
+            add(CashierFilterCategory.ALL)
+            if (present.isEmpty()) {
+                add(CashierFilterCategory.STATIONERY)
+                add(CashierFilterCategory.ELECTRONICS)
+                add(CashierFilterCategory.TOYS)
+            } else {
+                CashierFilterCategory.entries.filter { it != CashierFilterCategory.ALL }.forEach { cat ->
+                    if (uiState.allProducts.any { cat.matches(it) }) add(cat)
+                }
+            }
+        }
     }
 
     val filteredProducts = remember(uiState.allProducts, searchQuery, selectedCategory, lowStockOnly) {
@@ -121,10 +153,16 @@ fun SalesScreen(
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BrandBackground)
+    ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Cashier Top Header (Matches Mockup: Emerald Bag Icon + "الكاشير" + "متجر المصنعة" + Sync + Quick Actions)
+            // 1. Top Header (Navy Bag Icon + Shop Name + Cashier Name + Sync Status + Quick Actions)
             CashierTopHeader(
+                shopName = shopName,
+                cashierName = cashierName,
                 syncStatus = uiState.syncStatus,
                 lowStockCount = uiState.lowStockProducts.size,
                 lowStockOnly = lowStockOnly,
@@ -133,7 +171,7 @@ fun SalesScreen(
                 onOpenHistory = { showHistoryDialog = true }
             )
 
-            // 2. Quick Search + Barcode Scanner Button
+            // 2. Quick Search + Bold Orange Barcode Scanner Button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -148,16 +186,26 @@ fun SalesScreen(
                         Text(
                             text = "بحث سريع عن منتج...",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = BrandMutedText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
                     leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = BrandOrangeTint,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = BrandNavy,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
                     },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -165,7 +213,7 @@ fun SalesScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = "مسح البحث",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = BrandMutedText
                                 )
                             }
                         }
@@ -173,10 +221,10 @@ fun SalesScreen(
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        focusedContainerColor = BrandSurface,
+                        unfocusedContainerColor = BrandSurface,
+                        focusedBorderColor = BrandBlue,
+                        unfocusedBorderColor = BrandOutline
                     ),
                     modifier = Modifier
                         .weight(1f)
@@ -185,130 +233,70 @@ fun SalesScreen(
 
                 Surface(
                     onClick = { showBarcodeScanner = true },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = BrandOrange,
+                    shadowElevation = 4.dp,
                     modifier = Modifier
-                        .size(52.dp)
+                        .size(54.dp)
                         .testTag("cashier_barcode_scan_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Filled.QrCodeScanner,
                             contentDescription = "مسح باركود بالكاميرا",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(25.dp)
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
             }
 
-            // 3. Quick Category Filter Chips (Exact Order)
+            // 3. Horizontal Real Shop Category Chips (Selected = Orange #FF7A00)
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(CashierFilterCategory.entries) { filter ->
+                items(availableCategories) { filter ->
                     val isSelected = selectedCategory == filter
+                    val chipIcon = when (filter) {
+                        CashierFilterCategory.ALL -> Icons.Filled.GridView
+                        CashierFilterCategory.STATIONERY -> Icons.Filled.EditNote
+                        CashierFilterCategory.ELECTRONICS -> Icons.Filled.Devices
+                        CashierFilterCategory.TOYS -> Icons.Filled.ChildCare
+                    }
                     Surface(
                         onClick = {
                             selectedCategory = filter
                             lowStockOnly = false
                         },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        border = if (isSelected) {
-                            null
-                        } else {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
-                        },
-                        shadowElevation = if (isSelected) 2.dp else 0.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isSelected) BrandOrange else BrandSurface,
+                        border = if (isSelected) null else BorderStroke(1.dp, BrandOutline),
+                        shadowElevation = if (isSelected) 4.dp else 1.dp,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("cashier_filter_${filter.name.lowercase()}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (filter == CashierFilterCategory.ALL) {
-                                Icon(
-                                    imageVector = Icons.Filled.GridView,
-                                    contentDescription = null,
-                                    tint = if (isSelected) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = chipIcon,
+                                contentDescription = null,
+                                tint = if (isSelected) Color.White else BrandBlue,
+                                modifier = Modifier.size(17.dp)
+                            )
                             Text(
                                 text = filter.label,
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold
                                 ),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
+                                color = if (isSelected) Color.White else BrandNavy,
                                 maxLines = 1
                             )
-                        }
-                    }
-                }
-            }
-
-            // Optional Last Invoice Success Banner
-            AnimatedVisibility(visible = lastInvoiceResult != null) {
-                lastInvoiceResult?.let { inv ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Text(
-                                    text = "تمت الفاتورة ${inv.invoiceNumber} • ${FormatUtils.formatCurrency(inv.totalAmount)}",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            IconButton(onClick = onDismissInvoiceBanner) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "إغلاق الإشعار",
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -340,7 +328,7 @@ fun SalesScreen(
                             Icon(
                                 imageVector = Icons.Filled.ShoppingBag,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                                tint = BrandBlue.copy(alpha = 0.65f),
                                 modifier = Modifier.size(44.dp)
                             )
                             Text(
@@ -350,7 +338,7 @@ fun SalesScreen(
                                     "لا توجد أصناف مطابقة للبحث أو التصنيف"
                                 },
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = BrandNavy,
                                 textAlign = TextAlign.Center
                             )
                             if (selectedCategory != CashierFilterCategory.ALL || searchQuery.isNotBlank() || lowStockOnly) {
@@ -360,7 +348,11 @@ fun SalesScreen(
                                         searchQuery = ""
                                         lowStockOnly = false
                                     },
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = BrandOrange,
+                                        contentColor = Color.White
+                                    ),
                                     modifier = Modifier.height(48.dp)
                                 ) {
                                     Text("عرض جميع المنتجات")
@@ -401,7 +393,7 @@ fun SalesScreen(
                 }
             }
 
-            // 5. Fixed Sticky Bottom Invoice Bar (Always Visible, Matches Mockup)
+            // 5. Fixed Sticky Bottom Cart Bar (Matches Reference Image 1)
             CashierStickyInvoiceBar(
                 itemsCount = uiState.cartTotalUnits,
                 totalAmount = uiState.cartTotalAmount,
@@ -442,12 +434,16 @@ fun SalesScreen(
         )
     }
 
-    // Past Invoices History Dialog
+    // Past Invoices History Dialog (can open any past receipt!)
     if (showHistoryDialog) {
         CashierInvoiceHistoryDialog(
             invoices = uiState.invoices,
             canDeleteRecords = canDeleteRecords,
             onDismiss = { showHistoryDialog = false },
+            onOpenReceipt = { invoice ->
+                showHistoryDialog = false
+                onOpenReceipt(invoice)
+            },
             onDeleteInvoice = onDeleteInvoice
         )
     }
@@ -455,6 +451,8 @@ fun SalesScreen(
 
 @Composable
 private fun CashierTopHeader(
+    shopName: String,
+    cashierName: String,
     syncStatus: CloudSyncStatus,
     lowStockCount: Int,
     lowStockOnly: Boolean,
@@ -468,9 +466,9 @@ private fun CashierTopHeader(
         CloudSyncStatus.OFFLINE, CloudSyncStatus.ERROR -> Icons.Filled.CloudOff
     }
     val syncTint = when (syncStatus) {
-        CloudSyncStatus.SYNCED -> MaterialTheme.colorScheme.primary
-        CloudSyncStatus.SYNCING -> WarningAmber
-        CloudSyncStatus.OFFLINE, CloudSyncStatus.ERROR -> MaterialTheme.colorScheme.error
+        CloudSyncStatus.SYNCED, CloudSyncStatus.SYNCING -> BrandBlue
+        CloudSyncStatus.OFFLINE -> BrandOrange
+        CloudSyncStatus.ERROR -> AlertError
     }
 
     Row(
@@ -480,96 +478,94 @@ private fun CashierTopHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Brand + Cashier Title
+        // Brand Bag Badge (Navy #0B2A5B + Orange accent dot) + Shop Name + Cashier Name
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primary,
-                shadowElevation = 3.dp,
-                modifier = Modifier.size(44.dp)
+                shape = RoundedCornerShape(15.dp),
+                color = BrandNavy,
+                shadowElevation = 4.dp,
+                modifier = Modifier.size(46.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Filled.ShoppingBag,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
+                        tint = Color.White,
                         modifier = Modifier.size(24.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 1.dp, bottom = 1.dp)
+                            .clip(CircleShape)
+                            .background(BrandOrange)
                     )
                 }
             }
 
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "الكاشير",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    text = shopName.ifBlank { "متجر المصنعة" },
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = BrandNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = "متجر المصنعة",
+                        text = cashierName.ifBlank { "الكاشير" },
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary
+                        color = BrandBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    val syncDescription = when (syncStatus) {
-                        CloudSyncStatus.SYNCED -> "متصل ومتزامن سحابياً"
-                        CloudSyncStatus.SYNCING -> "جارٍ المزامنة السحابية"
-                        CloudSyncStatus.OFFLINE -> "غير متصل بالإنترنت"
-                        CloudSyncStatus.ERROR -> "خطأ في المزامنة السحابية"
-                    }
                     Icon(
                         imageVector = syncIcon,
-                        contentDescription = syncDescription,
+                        contentDescription = syncStatus.shortLabel,
                         tint = syncTint,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
         }
 
-        // Right/End Action Circles: Invoice History + Low Stock Filter Bell
+        // Action Circles: Invoice History + Low Stock Filter Bell
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-                shadowElevation = 1.dp
+                color = BrandSurface,
+                border = BorderStroke(1.dp, BrandOutline),
+                shadowElevation = 2.dp
             ) {
                 IconButton(
                     onClick = onOpenHistory,
                     modifier = Modifier.testTag("cashier_history_button")
                 ) {
-                    Box {
-                        Icon(
-                            imageVector = Icons.Filled.ReceiptLong,
-                            contentDescription = "سجل الفواتير ($invoicesCount)",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(21.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                        contentDescription = "سجل السندات ($invoicesCount)",
+                        tint = BrandBlue,
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
             }
 
             Surface(
                 shape = CircleShape,
-                color = if (lowStockOnly) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surface
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (lowStockOnly) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
-                ),
-                shadowElevation = 1.dp
+                color = if (lowStockOnly) BrandOrangeTint else BrandSurface,
+                border = BorderStroke(1.dp, if (lowStockOnly) BrandOrange else BrandOutline),
+                shadowElevation = 2.dp
             ) {
                 IconButton(
                     onClick = onToggleLowStockFilter,
@@ -579,7 +575,7 @@ private fun CashierTopHeader(
                         Icon(
                             imageVector = Icons.Filled.NotificationsNone,
                             contentDescription = "تنبيهات الأصناف القريبة من النفاد",
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = BrandNavy,
                             modifier = Modifier.size(22.dp)
                         )
                         if (lowStockCount > 0) {
@@ -588,7 +584,7 @@ private fun CashierTopHeader(
                                     .size(9.dp)
                                     .align(Alignment.TopEnd)
                                     .clip(CircleShape)
-                                    .background(WarningAmber)
+                                    .background(BrandOrange)
                             )
                         }
                     }
@@ -605,9 +601,9 @@ private fun CashierStickyInvoiceBar(
     onOpenDetails: () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
+        color = BrandSurface,
+        border = BorderStroke(1.dp, BrandOutline),
         shadowElevation = 10.dp,
         modifier = Modifier
             .fillMaxWidth()
@@ -621,7 +617,7 @@ private fun CashierStickyInvoiceBar(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Right (RTL start): Items count + Receipt icon
+            // Items count + Blue receipt icon
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -630,26 +626,26 @@ private fun CashierStickyInvoiceBar(
                     Text(
                         text = "عدد الأصناف",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = BrandMutedText,
                         maxLines = 1
                     )
                     Text(
                         text = "$itemsCount",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = BrandNavy
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    color = BrandBlueTint,
                     modifier = Modifier.size(40.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Filled.ReceiptLong,
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = BrandBlue,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -658,10 +654,10 @@ private fun CashierStickyInvoiceBar(
 
             VerticalDivider(
                 modifier = Modifier.height(34.dp),
-                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                color = BrandOutline
             )
 
-            // Center: Total Amount
+            // Center: Total Amount (Orange #FF7A00 accent)
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.padding(horizontal = 4.dp)
@@ -669,27 +665,35 @@ private fun CashierStickyInvoiceBar(
                 Text(
                     text = "الإجمالي",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = BrandMutedText,
                     maxLines = 1
                 )
                 Text(
-                    text = "${FormatUtils.formatNumber(totalAmount)} ر.ي",
+                    text = FormatUtils.formatCurrency(totalAmount),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = BrandOrange,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Box(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .width(42.dp)
+                        .height(2.5.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(BrandOrange)
+                )
             }
 
-            // Left (RTL end): Complete Sale Button
+            // Orange Complete Sale Button
             Button(
                 onClick = onOpenDetails,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
+                    containerColor = BrandOrange,
+                    contentColor = Color.White
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("complete_sale_button")

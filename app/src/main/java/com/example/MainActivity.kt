@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -88,6 +89,7 @@ import com.example.data.model.AppTab
 import com.example.data.model.DevicePinLockStorage
 import com.example.data.model.ShopResolutionState
 import com.example.data.model.ShopSession
+import com.example.data.model.UserRole
 import com.example.data.repository.FirestoreStoreRepository
 import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.ShopMembershipRepository
@@ -107,16 +109,22 @@ import com.example.ui.dialogs.SellProductDialog
 import com.example.ui.dialogs.SupplierDebtFormDialog
 import com.example.ui.dialogs.SupplierFormDialog
 import com.example.ui.screens.AiAssistantScreen
+import com.example.ui.screens.CashierAddProductScreen
+import com.example.ui.screens.CashierHandoverScreen
+import com.example.ui.screens.CashierStatementScreen
 import com.example.ui.screens.DebtsScreen
 import com.example.ui.screens.EmailAuthScreen
 import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.ManagerCashHandoversScreen
 import com.example.ui.screens.PinLoginScreen
 import com.example.ui.screens.ProfitTableScreen
+import com.example.ui.screens.SaleReceiptScreen
 import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SuppliersScreen
 import com.example.ui.theme.AlertError
 import com.example.ui.theme.AlmasnaaStoreTheme
+import com.example.ui.theme.BrandOrange
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.WarningAmber
 import com.google.firebase.Firebase
@@ -533,6 +541,7 @@ fun AlmasnaaStoreApp(
     val shopInvites by viewModel.shopInvites.collectAsStateWithLifecycle()
     val lastSaleResult by viewModel.lastSaleResult.collectAsStateWithLifecycle()
     val lastInvoiceResult by viewModel.lastInvoiceResult.collectAsStateWithLifecycle()
+    val activeReceipt by viewModel.activeReceipt.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
@@ -554,6 +563,7 @@ fun AlmasnaaStoreApp(
     }
 
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var showManagerHandoversScreen by remember { mutableStateOf(false) }
     var showProductForm by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -576,12 +586,16 @@ fun AlmasnaaStoreApp(
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
 
-    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen) {
+    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen) {
+        showManagerHandoversScreen = false
+    }
+
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen) {
         showSuppliersScreen = false
     }
 
     BackHandler(
-        enabled = !showSettingsScreen && !showSuppliersScreen &&
+        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -590,7 +604,21 @@ fun AlmasnaaStoreApp(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 840.dp
 
+        val receiptToShow = activeReceipt
         when {
+            receiptToShow != null -> {
+                val productsById = remember(uiState.allProducts) {
+                    uiState.allProducts.associateBy { it.id }
+                }
+                SaleReceiptScreen(
+                    invoiceWithItems = receiptToShow,
+                    shopName = shopSession.shopName,
+                    productsById = productsById,
+                    onClose = viewModel::closeReceipt,
+                    onStatusMessage = viewModel::showStatusMessage
+                )
+            }
+
             showSettingsScreen && activeRole.canAccessSettings -> {
                 SettingsScreen(
                     shopSession = shopSession,
@@ -662,11 +690,25 @@ fun AlmasnaaStoreApp(
                 )
             }
 
+            showManagerHandoversScreen && activeRole.canManageTeam -> {
+                ManagerCashHandoversScreen(
+                    uiState = uiState,
+                    snackbarHostState = snackbarHostState,
+                    onBackClick = { showManagerHandoversScreen = false },
+                    onConfirmHandover = viewModel::confirmCashHandover,
+                    onRejectHandover = viewModel::rejectCashHandover
+                )
+            }
+
             else -> {
                 val showFab = when (selectedTab) {
                     AppTab.INVENTORY, AppTab.PROFIT_TABLE -> activeRole.canManageInventory
                     AppTab.DEBTS -> activeRole.canManageDebts
-                    AppTab.SALES, AppTab.AI_ASSISTANT -> false
+                    AppTab.SALES,
+                    AppTab.AI_ASSISTANT,
+                    AppTab.CASHIER_ADD_PRODUCT,
+                    AppTab.CASHIER_STATEMENT,
+                    AppTab.CASHIER_HANDOVER -> false
                 }
 
                 Scaffold(
@@ -683,7 +725,13 @@ fun AlmasnaaStoreApp(
                                 }
                             },
                             onLockDeviceClick = { viewModel.lockDevice() },
-                            onSignOutClick = onSignOutAccount
+                            onSignOutClick = onSignOutAccount,
+                            pendingHandoversCount = uiState.pendingCashHandoversCount,
+                            onOpenHandoversClick = {
+                                if (activeRole.canManageTeam) {
+                                    showManagerHandoversScreen = true
+                                }
+                            }
                         )
                     },
                     bottomBar = {
@@ -694,6 +742,7 @@ fun AlmasnaaStoreApp(
                                 lowStockCount = uiState.lowStockProducts.size,
                                 cartUnitsCount = uiState.cartTotalUnits,
                                 unpaidDebtsCount = uiState.unpaidDebtsCount,
+                                pendingHandoversCount = uiState.pendingCashHandoversCount,
                                 onSelectTab = viewModel::selectTab
                             )
                         }
@@ -711,8 +760,8 @@ fun AlmasnaaStoreApp(
                                     }
                                 },
                                 shape = RoundedCornerShape(16.dp),
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = BrandOrange,
+                                contentColor = Color.White,
                                 icon = { Icon(Icons.Filled.Add, contentDescription = null) },
                                 text = {
                                     Text(
@@ -738,21 +787,58 @@ fun AlmasnaaStoreApp(
                                 lowStockCount = uiState.lowStockProducts.size,
                                 cartUnitsCount = uiState.cartTotalUnits,
                                 unpaidDebtsCount = uiState.unpaidDebtsCount,
+                                pendingHandoversCount = uiState.pendingCashHandoversCount,
                                 onSelectTab = viewModel::selectTab
                             )
                         }
 
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                            AnimatedContent(
-                                targetState = selectedTab,
-                                transitionSpec = {
-                                    (fadeIn(animationSpec = tween(220)) +
-                                        slideInVertically(animationSpec = tween(220)) { it / 28 })
-                                        .togetherWith(fadeOut(animationSpec = tween(160)))
-                                },
-                                label = "tab_transition"
-                            ) { tab ->
-                                when (tab) {
+                        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            if (activeRole == UserRole.MANAGER && uiState.pendingCashHandoversCount > 0) {
+                                Surface(
+                                    onClick = { showManagerHandoversScreen = true },
+                                    color = WarningAmber.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.55f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("manager_pending_handovers_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AccountBalance,
+                                            contentDescription = null,
+                                            tint = WarningAmber,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "لديك ${uiState.pendingCashHandoversCount} طلب تسليم نقدية بانتظار تأكيد الاستلام — اضغط للمراجعة",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                AnimatedContent(
+                                    targetState = selectedTab,
+                                    transitionSpec = {
+                                        (fadeIn(animationSpec = tween(220)) +
+                                            slideInVertically(animationSpec = tween(220)) { it / 28 })
+                                            .togetherWith(fadeOut(animationSpec = tween(160)))
+                                    },
+                                    label = "tab_transition"
+                                ) { tab ->
+                                    when (tab) {
                                     AppTab.INVENTORY -> {
                                         if (activeRole.canManageInventory) {
                                             InventoryScreen(
@@ -791,6 +877,8 @@ fun AlmasnaaStoreApp(
                                     AppTab.SALES -> {
                                         SalesScreen(
                                             uiState = uiState,
+                                            shopName = shopSession.shopName,
+                                            cashierName = shopSession.displayName.ifBlank { shopSession.email },
                                             lastInvoiceResult = lastInvoiceResult,
                                             onDismissInvoiceBanner = viewModel::dismissInvoiceBanner,
                                             onAddToCart = viewModel::addToCart,
@@ -801,6 +889,7 @@ fun AlmasnaaStoreApp(
                                             onDiscountChange = viewModel::updateCartDiscount,
                                             onClearCart = viewModel::clearCart,
                                             onSubmitInvoice = viewModel::submitCartInvoice,
+                                            onOpenReceipt = viewModel::openReceipt,
                                             onDeleteInvoice = { invoiceId ->
                                                 if (activeRole.canDeleteRecords) {
                                                     viewModel.deleteInvoice(invoiceId)
@@ -885,8 +974,33 @@ fun AlmasnaaStoreApp(
                                             )
                                         }
                                     }
+
+                                    AppTab.CASHIER_ADD_PRODUCT -> {
+                                        CashierAddProductScreen(
+                                            uiState = uiState,
+                                            cashierName = shopSession.displayName.ifBlank { shopSession.email },
+                                            onAddProduct = viewModel::addProductByCashier,
+                                            onUpdateOwnStock = viewModel::updateCashierOwnProductStock
+                                        )
+                                    }
+
+                                    AppTab.CASHIER_STATEMENT -> {
+                                        CashierStatementScreen(
+                                            uiState = uiState,
+                                            cashierName = shopSession.displayName.ifBlank { shopSession.email },
+                                            onOpenReceipt = viewModel::openReceipt
+                                        )
+                                    }
+
+                                    AppTab.CASHIER_HANDOVER -> {
+                                        CashierHandoverScreen(
+                                            uiState = uiState,
+                                            onSubmitHandover = viewModel::submitCashHandover
+                                        )
+                                    }
                                 }
                             }
+                        }
                         }
                     }
                 }

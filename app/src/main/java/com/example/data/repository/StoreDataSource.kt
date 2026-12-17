@@ -8,15 +8,18 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
+import com.example.data.model.CashHandover
 import com.example.data.model.DebtPaymentMethod
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * Shared shop data source scoped strictly to shops/{shopId}/...
  * Role-based permissions are enforced BOTH in the UI and server-side in Firestore Security Rules:
- * - Manager: full CRUD across products, product_costs, sales, invoices, debts, suppliers.
- * - Cashier: read products (no wholesalePrice), deduct stock via sales/invoices, manage customer debts (no deletes).
+ * - Manager: full CRUD across products, product_costs, sales, invoices, debts, suppliers, and cash handover confirmations.
+ * - Cashier: read products (no wholesalePrice), add products without cost, adjust stock of own added products only,
+ *   deduct stock via sales/invoices, read own invoices & handovers only, submit cash handovers, and manage customer debts (no deletes).
  */
 interface StoreDataSource {
     val hasPendingWrites: StateFlow<Boolean>
@@ -24,6 +27,8 @@ interface StoreDataSource {
     val products: Flow<List<ProductEntity>>
     val allSales: Flow<List<SaleEntity>>
     val invoicesWithItems: Flow<List<InvoiceWithItems>>
+    val cashHandovers: Flow<List<CashHandover>>
+        get() = flowOf(emptyList())
     val debts: Flow<List<DebtEntity>>
     val debtPayments: Flow<List<DebtPaymentEntity>>
     val suppliersList: Flow<List<SupplierEntity>>
@@ -31,6 +36,10 @@ interface StoreDataSource {
     val supplierPaymentsList: Flow<List<SupplierPaymentEntity>>
 
     suspend fun saveProduct(product: ProductEntity, previousImagePath: String? = null): Result<Unit>
+    suspend fun addProductByCashier(product: ProductEntity, addedByName: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
+    suspend fun updateCashierOwnProductStock(productId: Long, newStockQuantity: Int): Result<Unit> =
+        Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
     suspend fun deleteProduct(product: ProductEntity): Result<Unit>
 
     suspend fun sellProduct(
@@ -52,6 +61,23 @@ interface StoreDataSource {
     ): Result<InvoiceResult>
 
     suspend fun deleteInvoice(invoiceId: Long): Result<Unit>
+
+    suspend fun submitCashHandover(
+        amount: Double,
+        notes: String,
+        cashierName: String
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
+
+    suspend fun confirmCashHandover(
+        handoverId: String,
+        managerName: String
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
+
+    suspend fun rejectCashHandover(
+        handoverId: String,
+        managerName: String,
+        reason: String
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
 
     suspend fun saveDebt(debt: DebtEntity): Result<Unit>
     suspend fun recordDebtPayment(

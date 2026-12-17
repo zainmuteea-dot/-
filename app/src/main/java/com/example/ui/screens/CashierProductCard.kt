@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,8 +34,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -49,39 +48,29 @@ import coil.request.ImageRequest
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
 import com.example.ui.CartLineUi
-import com.example.ui.theme.WarningAmber
-import com.example.ui.theme.WarningAmberContainer
-import com.example.ui.theme.WarningAmberOnContainer
+import com.example.ui.theme.BrandBackground
+import com.example.ui.theme.BrandBlue
+import com.example.ui.theme.BrandBlueTint
+import com.example.ui.theme.BrandMutedText
+import com.example.ui.theme.BrandNavy
+import com.example.ui.theme.BrandOrange
+import com.example.ui.theme.BrandOrangeTint
+import com.example.ui.theme.BrandOutline
+import com.example.ui.theme.BrandSurface
 import com.example.ui.util.FormatUtils
 import java.io.File
 
 enum class CashierFilterCategory(val label: String) {
     ALL("الكل"),
-    NOTEBOOKS("دفاتر"),
-    PENS("أقلام"),
     STATIONERY("أدوات مكتبية"),
-    BAGS("حقائب"),
-    TOYS_GIFTS("ألعاب وهدايا"),
-    ELECTRONICS("إلكترونيات");
+    ELECTRONICS("إلكترونيات"),
+    TOYS("ألعاب");
 
-    fun matches(product: ProductEntity): Boolean {
-        val nameLower = product.name.lowercase()
-        return when (this) {
-            ALL -> true
-            NOTEBOOKS -> listOf("دفتر", "دفاتر", "كراس", "ملاحظات", "ورق", "مذكرة", "مذكره", "notebook")
-                .any { nameLower.contains(it) }
-            PENS -> listOf("قلم", "أقلام", "اقلام", "حبر", "رصاص", "تحديد", "ألوان", "الوان", "pen", "pencil")
-                .any { nameLower.contains(it) }
-            STATIONERY -> product.categoryEnum == ProductCategory.STATIONERY
-            BAGS -> listOf("حقيبة", "حقيبه", "حقائب", "شنطة", "شنطه", "مقلمة", "مقلمه", "bag", "backpack")
-                .any { nameLower.contains(it) }
-            TOYS_GIFTS -> product.categoryEnum == ProductCategory.TOYS ||
-                listOf("لعبة", "لعبه", "ألعاب", "العاب", "دمية", "دميه", "هدية", "هديه", "دب", "toy", "gift")
-                    .any { nameLower.contains(it) }
-            ELECTRONICS -> product.categoryEnum == ProductCategory.ELECTRONICS ||
-                listOf("حاسبة", "حاسبه", "شاحن", "سماعة", "سماعه", "بطارية", "كابل", "إلكترون", "الكترون")
-                    .any { nameLower.contains(it) }
-        }
+    fun matches(product: ProductEntity): Boolean = when (this) {
+        ALL -> true
+        STATIONERY -> product.categoryEnum == ProductCategory.STATIONERY
+        ELECTRONICS -> product.categoryEnum == ProductCategory.ELECTRONICS
+        TOYS -> product.categoryEnum == ProductCategory.TOYS
     }
 }
 
@@ -96,17 +85,18 @@ fun CashierProductCard(
     val isOutOfStock = product.stockQuantity <= 0
     val isInCart = cartLine != null && cartLine.quantity > 0
     val cardBorderColor = when {
-        isInCart -> MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-        else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+        isInCart -> BrandOrange
+        else -> BrandOutline
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = BrandSurface,
         border = BorderStroke(if (isInCart) 1.5.dp else 1.dp, cardBorderColor),
-        shadowElevation = if (isInCart) 4.dp else 2.dp,
+        shadowElevation = if (isOutOfStock) 0.dp else if (isInCart) 5.dp else 2.dp,
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (isOutOfStock) 0.52f else 1f)
             .testTag("cashier_product_card_${product.id}")
     ) {
         Column(
@@ -115,27 +105,21 @@ fun CashierProductCard(
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top Product Photo Area + Added-Count Badge
+            // Top Product Photo Area
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(104.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
-                            )
-                        )
-                    ),
+                    .height(114.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(BrandBackground),
                 contentAlignment = Alignment.Center
             ) {
-                val hasPhoto = !product.imagePath.isNullOrBlank() && File(product.imagePath).exists()
+                val imageFilePath = product.imagePath
+                val hasPhoto = !imageFilePath.isNullOrBlank() && File(imageFilePath).exists()
                 if (hasPhoto) {
                     AsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
-                            .data(File(product.imagePath!!))
+                            .data(File(imageFilePath!!))
                             .crossfade(true)
                             .build(),
                         contentDescription = product.name,
@@ -148,32 +132,27 @@ fun CashierProductCard(
                         ProductCategory.ELECTRONICS -> Icons.Filled.Devices
                         ProductCategory.TOYS -> Icons.Filled.ChildCare
                     }
-                    val iconTint = when (product.categoryEnum) {
-                        ProductCategory.STATIONERY -> MaterialTheme.colorScheme.primary
-                        ProductCategory.ELECTRONICS -> MaterialTheme.colorScheme.secondary
-                        ProductCategory.TOYS -> MaterialTheme.colorScheme.tertiary
-                    }
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier.size(54.dp)
+                        color = BrandBlueTint,
+                        modifier = Modifier.size(56.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = icon,
                                 contentDescription = product.name,
-                                tint = iconTint,
+                                tint = BrandBlue,
                                 modifier = Modifier.size(30.dp)
                             )
                         }
                     }
                 }
 
-                // Floating Cart Count Badge
+                // Floating Cart Count Badge (Orange)
                 if (isInCart && cartLine != null) {
                     Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.primary,
+                        shape = RoundedCornerShape(99.dp),
+                        color = BrandOrange,
                         shadowElevation = 3.dp,
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -188,24 +167,24 @@ fun CashierProductCard(
                         Text(
                             text = badgeLabel,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = Color.White,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                         )
                     }
                 }
             }
 
-            // Product Title (2-line fixed height for uniform 2-column grid alignment)
+            // Product Title (Navy #0B2A5B)
             Text(
                 text = product.name,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface,
+                color = BrandNavy,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
 
-            // Unit Price & Pack Price Rows
+            // Unit Price (Orange #FF7A00) & Optional Pack Price
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -215,68 +194,57 @@ fun CashierProductCard(
                     Text(
                         text = "سعر المفرد",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = BrandMutedText,
                         maxLines = 1
                     )
                     Text(
-                        text = "${FormatUtils.formatNumber(product.retailPrice)} ر.ي",
+                        text = FormatUtils.formatCurrency(product.retailPrice),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = BrandOrange,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val packLabel = if (product.packSize > 1) {
-                        "سعر الباكت (${product.packSize})"
-                    } else {
-                        "سعر الباكت"
+                val hasPackDisplay = product.packPrice > 0.0 || product.packSize > 1
+                if (hasPackDisplay) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (product.packSize > 1) "سعر الباكت (${product.packSize})" else "سعر الباكت",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BrandMutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = FormatUtils.formatCurrency(product.effectivePackPrice),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = BrandBlue,
+                            maxLines = 1
+                        )
                     }
-                    Text(
-                        text = packLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    val hasPackDisplay = product.packPrice > 0.0 || product.packSize > 1
-                    Text(
-                        text = if (hasPackDisplay) {
-                            "${FormatUtils.formatNumber(product.effectivePackPrice)} ر.ي"
-                        } else {
-                            "—"
-                        },
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = if (hasPackDisplay) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                        },
-                        maxLines = 1
-                    )
                 }
             }
 
-            // Stock Badge Pill (Mint = healthy, Orange = low 1..4, Gray = 0)
+            // Available Stock Badge Pill
             CashierStockPill(stockQuantity = product.stockQuantity)
 
-            // Bottom Action Area: Out-of-stock | Sell Button | In-Card +/- Stepper
+            // Bottom Action Area: Out-of-stock | Orange Add Button | Orange Stepper
             when {
                 isOutOfStock -> {
                     Button(
                         onClick = {},
                         enabled = false,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                            disabledContainerColor = BrandBlueTint,
+                            disabledContentColor = BrandMutedText
                         ),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier
@@ -299,9 +267,9 @@ fun CashierProductCard(
 
                 isInCart && cartLine != null -> {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(14.dp),
+                        color = BrandOrangeTint,
+                        border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.6f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -317,14 +285,14 @@ fun CashierProductCard(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surface,
+                                    color = BrandSurface,
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Filled.Remove,
                                             contentDescription = "إنقاص الكمية",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint = BrandNavy,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -335,13 +303,13 @@ fun CashierProductCard(
                                 Text(
                                     text = "${cartLine.quantity}",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = BrandNavy
                                 )
                                 if (cartLine.isPack) {
                                     Text(
                                         text = "باكت",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = BrandOrange
                                     )
                                 }
                             }
@@ -352,14 +320,14 @@ fun CashierProductCard(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = BrandOrange,
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Filled.Add,
                                             contentDescription = "زيادة الكمية",
-                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            tint = Color.White,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -372,10 +340,10 @@ fun CashierProductCard(
                 else -> {
                     Button(
                         onClick = onAddClick,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
+                            containerColor = BrandOrange,
+                            contentColor = Color.White
                         ),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier
@@ -384,7 +352,7 @@ fun CashierProductCard(
                             .testTag("cashier_sell_button_${product.id}")
                     ) {
                         Text(
-                            text = "بيع",
+                            text = "إضافة",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                         )
                         Spacer(Modifier.width(6.dp))
@@ -408,43 +376,34 @@ fun CashierStockPill(
     val isOut = stockQuantity <= 0
     val isLow = stockQuantity in 1..4
     val bgColor = when {
-        isOut -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
-        isLow -> WarningAmberContainer
-        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        isOut -> BrandBackground
+        isLow -> BrandOrangeTint
+        else -> BrandBlueTint
     }
     val contentColor = when {
-        isOut -> MaterialTheme.colorScheme.onSurfaceVariant
-        isLow -> WarningAmberOnContainer
-        else -> MaterialTheme.colorScheme.primary
+        isOut -> BrandMutedText
+        isLow -> BrandOrange
+        else -> BrandNavy
     }
 
     Surface(
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(99.dp),
         color = bgColor,
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            if (isLow) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(WarningAmber)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.Inventory2,
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.Filled.Inventory2,
+                contentDescription = null,
+                tint = if (isLow) BrandOrange else if (isOut) BrandMutedText else BrandBlue,
+                modifier = Modifier.size(13.dp)
+            )
             Text(
-                text = "متوفر: $stockQuantity",
+                text = if (isOut) "نفد المخزون" else "متوفر: $stockQuantity",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = contentColor,
                 maxLines = 1

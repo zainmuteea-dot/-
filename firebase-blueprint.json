@@ -71,6 +71,8 @@
         "imagePath": { "type": "string", "description": "Optional local image path." },
         "packSize": { "type": "integer", "description": "Units per pack (1-10000)." },
         "packPrice": { "type": "number", "description": "Selling price per pack (>= 0)." },
+        "addedBy": { "type": "string", "description": "UID of the user (manager or cashier) who added the product." },
+        "addedByName": { "type": "string", "description": "Display name of the user who added the product." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
@@ -101,6 +103,7 @@
         "totalProfit": { "type": "number" },
         "cashierName": { "type": "string" },
         "cashierUid": { "type": "string" },
+        "cashierId": { "type": "string" },
         "soldAt": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -112,7 +115,7 @@
     },
     "Invoice": {
       "title": "Invoice",
-      "description": "Profit-free POS receipt shared between manager and cashier (no wholesale/profit fields).",
+      "description": "Profit-free POS receipt isolated per cashier (cashier reads own only; manager reads all).",
       "type": "object",
       "properties": {
         "invoiceNumber": { "type": "string" },
@@ -124,6 +127,7 @@
         "itemCount": { "type": "integer" },
         "cashierName": { "type": "string" },
         "cashierUid": { "type": "string" },
+        "cashierId": { "type": "string" },
         "notes": { "type": "string" },
         "items": { "type": "array" },
         "createdAtMillis": { "type": "integer" },
@@ -133,6 +137,31 @@
         "invoiceNumber", "customerName", "paymentMethod", "subtotal",
         "discount", "totalAmount", "itemCount", "cashierName",
         "cashierUid", "notes", "items", "createdAtMillis", "createdAt"
+      ]
+    },
+    "CashHandover": {
+      "title": "CashHandover",
+      "description": "Cashier-to-manager cash handover request with immutable manager confirmation/rejection workflow.",
+      "type": "object",
+      "properties": {
+        "cashierUid": { "type": "string" },
+        "cashierId": { "type": "string" },
+        "cashierName": { "type": "string" },
+        "amount": { "type": "number" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "rejected"] },
+        "reviewedByUid": { "type": "string" },
+        "reviewedByName": { "type": "string" },
+        "rejectionReason": { "type": "string" },
+        "createdAtMillis": { "type": "integer" },
+        "reviewedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "cashierUid", "cashierId", "cashierName", "amount", "notes",
+        "status", "reviewedByUid", "reviewedByName", "rejectionReason",
+        "createdAtMillis", "reviewedAtMillis", "createdAt", "updatedAt"
       ]
     },
     "Debt": {
@@ -273,7 +302,11 @@
     },
     "/shops/{shopId}/invoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/Invoice" },
-      "description": "Profit-free POS receipts readable by members; only manager can delete."
+      "description": "Profit-free POS receipts: cashier reads/creates only own invoices; manager reads all and can delete."
+    },
+    "/shops/{shopId}/cash_handovers/{handoverId}": {
+      "schema": { "$ref": "#/entities/CashHandover" },
+      "description": "Cashier-to-manager cash handover requests; cashier reads/creates own pending only; manager reads all and confirms/rejects pending only (immutable once reviewed)."
     },
     "/shops/{shopId}/debts/{debtId}": {
       "schema": { "$ref": "#/entities/Debt" },

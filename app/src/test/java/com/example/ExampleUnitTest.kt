@@ -168,7 +168,16 @@ class ExampleUnitTest {
     assertEquals(null, DevicePinValidator.validateNewPin("4829"))
 
     // Strict Cashier vs Manager RBAC
-    assertEquals(listOf(AppTab.SALES, AppTab.DEBTS), UserRole.CASHIER.allowedTabs)
+    assertEquals(
+      listOf(
+        AppTab.SALES,
+        AppTab.CASHIER_ADD_PRODUCT,
+        AppTab.CASHIER_STATEMENT,
+        AppTab.CASHIER_HANDOVER,
+        AppTab.DEBTS
+      ),
+      UserRole.CASHIER.allowedTabs
+    )
     assertFalse(UserRole.CASHIER.canDeleteRecords)
     assertFalse(UserRole.CASHIER.canManageInventory)
     assertFalse(UserRole.CASHIER.canViewProfits)

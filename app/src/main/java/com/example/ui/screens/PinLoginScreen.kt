@@ -259,7 +259,7 @@ fun PinLoginScreen(
                                 Icons.Filled.CloudDone
                             },
                             contentDescription = null,
-                            tint = if (syncStatus == CloudSyncStatus.OFFLINE) Color(0xFFFFE082) else Color(0xFFB9F6CA),
+                            tint = if (syncStatus == CloudSyncStatus.OFFLINE) com.example.ui.theme.BrandOrange else Color.White,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(

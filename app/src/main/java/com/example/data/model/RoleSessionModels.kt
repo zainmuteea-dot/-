@@ -45,9 +45,12 @@ enum class UserRole(
         storageKey = "CASHIER",
         firestoreKey = "cashier",
         arabicTitle = "كاشير / مبيعات",
-        subtitle = "البيع ونقطة البيع وديون العملاء فقط (بدون أرباح أو حذف أو تعديل أسعار)",
+        subtitle = "البيع والديون وإضافة منتج وكشف حسابك وتسليم النقدية (بدون أرباح أو تكاليف أو حذف)",
         allowedTabs = listOf(
             AppTab.SALES,
+            AppTab.CASHIER_ADD_PRODUCT,
+            AppTab.CASHIER_STATEMENT,
+            AppTab.CASHIER_HANDOVER,
             AppTab.DEBTS
         ),
         canManageInventory = false,
@@ -99,6 +102,34 @@ data class ShopInvite(
     val status: String = "pending",
     val invitedByUid: String = "",
     val createdAtMillis: Long = 0L
+)
+
+enum class CashHandoverStatus(
+    val firestoreKey: String,
+    val arabicLabel: String
+) {
+    PENDING("pending", "بانتظار تأكيد المدير"),
+    CONFIRMED("confirmed", "مؤكد"),
+    REJECTED("rejected", "مرفوض");
+
+    companion object {
+        fun fromFirestoreKey(key: String?): CashHandoverStatus =
+            entries.firstOrNull { it.firestoreKey.equals(key?.trim(), ignoreCase = true) } ?: PENDING
+    }
+}
+
+data class CashHandover(
+    val id: String = "",
+    val cashierUid: String = "",
+    val cashierName: String = "",
+    val amount: Double = 0.0,
+    val notes: String = "",
+    val status: CashHandoverStatus = CashHandoverStatus.PENDING,
+    val reviewedByUid: String = "",
+    val reviewedByName: String = "",
+    val rejectionReason: String = "",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val reviewedAtMillis: Long? = null
 )
 
 sealed interface ShopResolutionState {

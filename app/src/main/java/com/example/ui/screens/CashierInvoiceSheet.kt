@@ -68,6 +68,11 @@ import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.ui.CartLineUi
 import com.example.ui.StoreUiState
+import com.example.ui.theme.BrandBlue
+import com.example.ui.theme.BrandBlueTint
+import com.example.ui.theme.BrandNavy
+import com.example.ui.theme.BrandOrange
+import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.theme.WarningAmberOnContainer
@@ -511,8 +516,8 @@ fun CashierInvoiceBottomSheet(
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = BrandOrange,
+                        contentColor = androidx.compose.ui.graphics.Color.White
                     ),
                     modifier = Modifier
                         .weight(1.3f)
@@ -768,6 +773,7 @@ fun CashierInvoiceHistoryDialog(
     invoices: List<InvoiceWithItems>,
     canDeleteRecords: Boolean = true,
     onDismiss: () -> Unit,
+    onOpenReceipt: (InvoiceWithItems) -> Unit = {},
     onDeleteInvoice: (Long) -> Unit
 ) {
     Dialog(
@@ -791,12 +797,12 @@ fun CashierInvoiceHistoryDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "سجل الفواتير (${invoices.size})",
+                        text = "سجل السندات (${invoices.size})",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
+                        color = BrandNavy
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Filled.Close, contentDescription = "إغلاق سجل الفواتير")
+                        Icon(Icons.Filled.Close, contentDescription = "إغلاق سجل السندات")
                     }
                 }
 
@@ -817,9 +823,10 @@ fun CashierInvoiceHistoryDialog(
                             val inv = entry.invoice
                             val isDebt = inv.paymentMethod == "DEBT"
                             Surface(
+                                onClick = { onOpenReceipt(entry) },
                                 shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                                color = BrandBlueTint.copy(alpha = 0.35f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
