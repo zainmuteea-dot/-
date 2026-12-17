@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,12 +81,22 @@ fun DebtsScreen(
     onDeleteDebtClick: (DebtEntity) -> Unit,
     onDeletePaymentClick: (DebtPaymentEntity) -> Unit,
     onOpenSuppliersClick: () -> Unit,
+    canViewProfits: Boolean = true,
+    canManageSuppliers: Boolean = true,
+    canDeleteRecords: Boolean = true,
+    canEditDebt: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var mode by remember { mutableStateOf(DebtsTabMode.DEBTS) }
     var searchQuery by remember { mutableStateOf("") }
     var onlyOverdue by remember { mutableStateOf(false) }
     var selectedMethodFilter by remember { mutableStateOf<DebtPaymentMethod?>(null) }
+
+    LaunchedEffect(canViewProfits) {
+        if (!canViewProfits && mode == DebtsTabMode.SALES_LOG) {
+            mode = DebtsTabMode.DEBTS
+        }
+    }
 
     val startOfToday = remember {
         Calendar.getInstance().apply {
@@ -165,7 +176,7 @@ fun DebtsScreen(
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "قسم الديون والمبيعات",
+                                    text = if (canViewProfits) "قسم الديون والمبيعات" else "ديون العملاء والسدادات",
                                     style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
@@ -194,28 +205,30 @@ fun DebtsScreen(
                                 )
                             }
 
-                            Surface(
-                                color = Color.White.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                            if (canViewProfits) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        text = "أرباح المبيعات المسجلة (${uiState.totalSalesCount} عملية)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = FormatUtils.formatCurrency(uiState.totalRealizedProfit),
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = Color.White
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "أرباح المبيعات المسجلة (${uiState.totalSalesCount} عملية)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = FormatUtils.formatCurrency(uiState.totalRealizedProfit),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -223,61 +236,63 @@ fun DebtsScreen(
                 }
             }
 
-            // Dedicated Suppliers Management Entry Card
-            item {
-                Surface(
-                    onClick = onOpenSuppliersClick,
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    shadowElevation = 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_suppliers_button")
-                ) {
-                    Row(
+            // Dedicated Suppliers Management Entry Card (Manager-only)
+            if (canManageSuppliers) {
+                item {
+                    Surface(
+                        onClick = onOpenSuppliersClick,
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shadowElevation = 2.dp,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .testTag("open_suppliers_button")
                     ) {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.size(44.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.LocalShipping,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.LocalShipping,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "إدارة الموردين وحساباتهم",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${uiState.suppliersWithDebts.size} مورد • المستحق: ${FormatUtils.formatCurrency(uiState.totalSupplierDebtsRemaining)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "إدارة الموردين وحساباتهم",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "${uiState.suppliersWithDebts.size} مورد • المستحق: ${FormatUtils.formatCurrency(uiState.totalSupplierDebtsRemaining)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "فتح شاشة الموردين",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "فتح شاشة الموردين",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
                     }
                 }
             }
@@ -311,13 +326,18 @@ fun DebtsScreen(
 
             // Mode Switcher: Debts vs Payments Log vs Sales Log
             item {
+                val visibleTabs = if (canViewProfits) {
+                    DebtsTabMode.entries
+                } else {
+                    listOf(DebtsTabMode.DEBTS, DebtsTabMode.PAYMENTS_LOG)
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    DebtsTabMode.entries.forEach { tabMode ->
+                    visibleTabs.forEach { tabMode ->
                         val selected = mode == tabMode
                         FilterChip(
                             selected = selected,
@@ -417,6 +437,8 @@ fun DebtsScreen(
                             DebtCard(
                                 debtWithPayments = debtWithPayments,
                                 isOverdue = isOverdue,
+                                canEdit = canEditDebt,
+                                canDelete = canDeleteRecords,
                                 onRecordPaymentClick = { onRecordPaymentClick(debt) },
                                 onReopenClick = { onToggleDebtPaid(debt) },
                                 onEditClick = { onEditDebtClick(debt) },
@@ -510,6 +532,7 @@ fun DebtsScreen(
                         items(filteredPayments, key = { it.id }) { payment ->
                             DebtPaymentCard(
                                 payment = payment,
+                                canDelete = canDeleteRecords,
                                 onDeleteClick = { onDeletePaymentClick(payment) },
                                 modifier = Modifier.animateItem()
                             )

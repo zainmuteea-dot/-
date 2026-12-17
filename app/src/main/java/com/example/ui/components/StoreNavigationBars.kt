@@ -59,11 +59,17 @@ import com.example.ui.theme.AlertError
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.WarningAmber
 
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material3.IconButton
+
 @Composable
 fun StoreRoleTopBar(
     activeRole: UserRole,
     syncStatus: CloudSyncStatus,
     onOpenSettingsClick: () -> Unit,
+    onLockDeviceClick: () -> Unit,
+    onSignOutClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val syncColor = when (syncStatus) {
@@ -145,31 +151,61 @@ fun StoreRoleTopBar(
                     }
                 }
 
-                Surface(
-                    onClick = onOpenSettingsClick,
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("open_settings_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (activeRole.canAccessSettings) {
+                    Surface(
+                        onClick = onOpenSettingsClick,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_settings_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Settings,
-                            contentDescription = "الإعدادات",
-                            tint = EmeraldPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = "الإعدادات",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "الإعدادات",
+                                tint = EmeraldPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "الإعدادات",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        IconButton(
+                            onClick = onLockDeviceClick,
+                            modifier = Modifier.testTag("lock_device_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = "قفل الجهاز",
+                                tint = EmeraldPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onSignOutClick,
+                            modifier = Modifier.testTag("cashier_sign_out_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Logout,
+                                contentDescription = "تسجيل الخروج",
+                                tint = AlertError,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                     }
                 }
             }

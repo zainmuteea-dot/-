@@ -88,6 +88,8 @@ internal fun SummaryStatBox(
 internal fun DebtCard(
     debtWithPayments: DebtWithPayments,
     isOverdue: Boolean,
+    canEdit: Boolean,
+    canDelete: Boolean,
     onRecordPaymentClick: () -> Unit,
     onReopenClick: () -> Unit,
     onEditClick: () -> Unit,
@@ -285,17 +287,44 @@ internal fun DebtCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (debt.isPaid) {
-                    OutlinedButton(
-                        onClick = onReopenClick,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                            .testTag("reopen_debt_button_${debt.id}")
-                    ) {
-                        Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("إعادة فتح الدين")
+                    if (canDelete) {
+                        OutlinedButton(
+                            onClick = onReopenClick,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("reopen_debt_button_${debt.id}")
+                        ) {
+                            Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("إعادة فتح الدين")
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "تم السداد بالكامل",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
                 } else {
                     Button(
@@ -313,26 +342,30 @@ internal fun DebtCard(
                     }
                 }
 
-                IconButton(
-                    onClick = onEditClick,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Edit,
-                        contentDescription = "تعديل الدين",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                if (canEdit) {
+                    IconButton(
+                        onClick = onEditClick,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = "تعديل الدين",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
 
-                IconButton(
-                    onClick = onDeleteClick,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.DeleteOutline,
-                        contentDescription = "حذف الدين",
-                        tint = MaterialTheme.colorScheme.error
-                    )
+                if (canDelete) {
+                    IconButton(
+                        onClick = onDeleteClick,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "حذف الدين",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
         }
@@ -342,6 +375,7 @@ internal fun DebtCard(
 @Composable
 internal fun DebtPaymentCard(
     payment: DebtPaymentEntity,
+    canDelete: Boolean,
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -392,17 +426,19 @@ internal fun DebtPaymentCard(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onDeleteClick,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("delete_payment_${payment.id}")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteOutline,
-                            contentDescription = "حذف الدفعة",
-                            tint = MaterialTheme.colorScheme.error
-                        )
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onDeleteClick,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("delete_payment_${payment.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = "حذف الدفعة",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
             }

@@ -9,14 +9,14 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.DebtPaymentMethod
-import com.example.data.model.StorePinConfig
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Shared store data source scoped strictly to the authenticated store account UID.
- * All roles (Manager, Cashier, Inventory) observe and mutate the exact same shared
- * inventory, sales, invoices, debts, and suppliers streams.
+ * Shared shop data source scoped strictly to shops/{shopId}/...
+ * Role-based permissions are enforced BOTH in the UI and server-side in Firestore Security Rules:
+ * - Manager: full CRUD across products, product_costs, sales, invoices, debts, suppliers.
+ * - Cashier: read products (no wholesalePrice), deduct stock via sales/invoices, manage customer debts (no deletes).
  */
 interface StoreDataSource {
     val hasPendingWrites: StateFlow<Boolean>
@@ -29,7 +29,6 @@ interface StoreDataSource {
     val suppliersList: Flow<List<SupplierEntity>>
     val supplierDebtsList: Flow<List<SupplierDebtEntity>>
     val supplierPaymentsList: Flow<List<SupplierPaymentEntity>>
-    val pinConfigFlow: Flow<StorePinConfig?>
 
     suspend fun saveProduct(product: ProductEntity, previousImagePath: String? = null): Result<Unit>
     suspend fun deleteProduct(product: ProductEntity): Result<Unit>
@@ -78,8 +77,6 @@ interface StoreDataSource {
         notes: String = ""
     ): Result<SupplierPaymentResult>
     suspend fun deleteSupplierPayment(paymentId: Long): Result<Unit>
-
-    suspend fun savePinConfig(config: StorePinConfig): Result<Unit>
 
     suspend fun refreshProductsFromServer(): Result<List<ProductEntity>> = Result.success(emptyList())
 

@@ -11,35 +11,62 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,10 +85,12 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.AppTab
-import com.example.data.model.PinSessionStorage
-import com.example.data.model.UserRole
+import com.example.data.model.DevicePinLockStorage
+import com.example.data.model.ShopResolutionState
+import com.example.data.model.ShopSession
 import com.example.data.repository.FirestoreStoreRepository
 import com.example.data.repository.ProductImageStorage
+import com.example.data.repository.ShopMembershipRepository
 import com.example.ui.StoreAiViewModel
 import com.example.ui.StoreUiState
 import com.example.ui.StoreViewModel
@@ -86,7 +115,10 @@ import com.example.ui.screens.ProfitTableScreen
 import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SuppliersScreen
+import com.example.ui.theme.AlertError
 import com.example.ui.theme.AlmasnaaStoreTheme
+import com.example.ui.theme.EmeraldPrimary
+import com.example.ui.theme.WarningAmber
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
@@ -151,25 +183,297 @@ private fun AuthenticatedStoreHost(
     val appContext = remember(context) { context.applicationContext }
     val scope = rememberCoroutineScope()
 
+    val membershipRepository = remember(user.uid) {
+        ShopMembershipRepository(FirestoreProvider.getDatabase(appContext))
+    }
+
+    var resolutionState by remember(user.uid) {
+        mutableStateOf<ShopResolutionState>(ShopResolutionState.Loading)
+    }
+    var retryTrigger by remember(user.uid) { mutableIntStateOf(0) }
+    var isCreatingShop by remember(user.uid) { mutableStateOf(false) }
+
+    LaunchedEffect(user.uid, retryTrigger) {
+        resolutionState = ShopResolutionState.Loading
+        resolutionState = membershipRepository.resolveOrBootstrapSession(user)
+    }
+
+    when (val state = resolutionState) {
+        ShopResolutionState.Loading -> {
+            ShopResolutionCardShell {
+                CircularProgressIndicator(color = EmeraldPrimary)
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "جاري التحقق من صلاحيات الحساب والمزامنة...",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = user.email.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        is ShopResolutionState.NeedsOnboarding -> {
+            ShopResolutionCardShell {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = CircleShape,
+                    modifier = Modifier.size(56.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Storefront,
+                            contentDescription = null,
+                            tint = EmeraldPrimary,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = "ربط الحساب بالمتجر",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = state.infoMessage ?: "لم يتم ربط هذا البريد بمتجر بعد.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = state.email,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+
+                Button(
+                    onClick = { retryTrigger++ },
+                    enabled = !isCreatingShop,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("retry_check_invite_button")
+                ) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(
+                        text = "إعادة التحقق من دعوة المدير (كاشير)",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        isCreatingShop = true
+                        scope.launch {
+                            val result = membershipRepository.createNewShopAsManager(user)
+                            isCreatingShop = false
+                            resolutionState = result.fold(
+                                onSuccess = { ShopResolutionState.Active(it) },
+                                onFailure = { ShopResolutionState.Error(it.message ?: "تعذر إنشاء المتجر") }
+                            )
+                        }
+                    },
+                    enabled = !isCreatingShop,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("create_new_shop_button")
+                ) {
+                    if (isCreatingShop) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                    } else {
+                        Text(
+                            text = "إنشاء متجر جديد كمدير",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = { scope.launch { EmailAuthHelper.signOut() } },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Filled.Logout, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(6.dp))
+                    Text("تسجيل الخروج", color = WarningAmber)
+                }
+            }
+        }
+
+        is ShopResolutionState.Revoked -> {
+            ShopResolutionCardShell {
+                Icon(
+                    imageVector = Icons.Filled.Block,
+                    contentDescription = null,
+                    tint = AlertError,
+                    modifier = Modifier.size(48.dp)
+                )
+                Text(
+                    text = "تم إيقاف صلاحية الحساب",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = AlertError
+                )
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = { retryTrigger++ },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("إعادة التحقق")
+                }
+                OutlinedButton(
+                    onClick = { scope.launch { EmailAuthHelper.signOut() } },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("تسجيل الخروج", color = AlertError)
+                }
+            }
+        }
+
+        is ShopResolutionState.Error -> {
+            ShopResolutionCardShell {
+                Icon(
+                    imageVector = Icons.Filled.ErrorOutline,
+                    contentDescription = null,
+                    tint = AlertError,
+                    modifier = Modifier.size(48.dp)
+                )
+                Text(
+                    text = "تعذر تحميل بيانات المتجر",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = state.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = { retryTrigger++ },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                ) {
+                    Text("إعادة المحاولة")
+                }
+                TextButton(
+                    onClick = { scope.launch { EmailAuthHelper.signOut() } },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("تسجيل الخروج", color = WarningAmber)
+                }
+            }
+        }
+
+        is ShopResolutionState.Active -> {
+            val session = state.session
+            key("${session.userId}:${session.shopId}:${session.role}") {
+                ShopWorkspaceHost(
+                    shopSession = session,
+                    membershipRepository = membershipRepository,
+                    aiViewModel = aiViewModel
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShopResolutionCardShell(
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .emeraldAmbientBackdrop()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 4.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShopWorkspaceHost(
+    shopSession: ShopSession,
+    membershipRepository: ShopMembershipRepository,
+    aiViewModel: StoreAiViewModel
+) {
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    val scope = rememberCoroutineScope()
+
     val viewModel: StoreViewModel = viewModel(
-        key = user.uid,
+        key = "${shopSession.userId}:${shopSession.shopId}:${shopSession.role}",
         factory = viewModelFactory {
             initializer {
                 val networkMonitor = NetworkSyncMonitor(appContext)
                 val imageStorage = ProductImageStorage(appContext)
-                val pinStorage = PinSessionStorage(appContext)
+                val devicePinLock = DevicePinLockStorage(appContext)
                 val repository = FirestoreStoreRepository(
                     db = FirestoreProvider.getDatabase(appContext),
-                    userId = user.uid,
+                    shopId = shopSession.shopId,
+                    userId = shopSession.userId,
+                    userRole = shopSession.role,
                     imageStorage = imageStorage,
                     isOnlineProvider = { networkMonitor.isOnline.value }
                 )
                 StoreViewModel(
                     repository = repository,
-                    currentUserId = user.uid,
+                    shopSession = shopSession,
                     imageStorage = imageStorage,
                     networkMonitor = networkMonitor,
-                    pinSessionStorage = pinStorage,
+                    devicePinLock = devicePinLock,
+                    membershipRepository = membershipRepository,
                     legacyLocalProductsProvider = {
                         withContext(Dispatchers.IO) {
                             runCatching {
@@ -182,33 +486,32 @@ private fun AuthenticatedStoreHost(
         }
     )
 
-    val activeRole by viewModel.activeRole.collectAsStateWithLifecycle()
-    val pinConfig by viewModel.pinConfig.collectAsStateWithLifecycle()
+    val needsPinSetup by viewModel.needsPinSetup.collectAsStateWithLifecycle()
+    val isDeviceUnlocked by viewModel.isDeviceUnlocked.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val role = activeRole
-    if (role == null) {
+    if (needsPinSetup || !isDeviceUnlocked) {
         PinLoginScreen(
-            pinConfig = pinConfig,
-            userEmail = user.email,
+            shopSession = shopSession,
+            needsPinSetup = needsPinSetup,
             syncStatus = uiState.syncStatus,
-            onLoginWithPin = viewModel::loginWithPin,
-            onSwitchStoreAccount = {
+            onSetupPersonalPin = viewModel::setupPersonalPin,
+            onUnlockWithPersonalPin = viewModel::unlockWithPersonalPin,
+            onSignOutAccount = {
                 scope.launch {
-                    viewModel.logoutPinSession()
+                    viewModel.lockDevice()
                     EmailAuthHelper.signOut()
                 }
             }
         )
     } else {
         AlmasnaaStoreApp(
-            user = user,
-            activeRole = role,
+            shopSession = shopSession,
             viewModel = viewModel,
             aiViewModel = aiViewModel,
             onSignOutAccount = {
                 scope.launch {
-                    viewModel.logoutPinSession()
+                    viewModel.lockDevice()
                     EmailAuthHelper.signOut()
                 }
             }
@@ -218,15 +521,16 @@ private fun AuthenticatedStoreHost(
 
 @Composable
 fun AlmasnaaStoreApp(
-    user: FirebaseUser,
-    activeRole: UserRole,
+    shopSession: ShopSession,
     viewModel: StoreViewModel,
     aiViewModel: StoreAiViewModel,
     onSignOutAccount: () -> Unit
 ) {
+    val activeRole = shopSession.role
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
-    val pinConfig by viewModel.pinConfig.collectAsStateWithLifecycle()
+    val shopMembers by viewModel.shopMembers.collectAsStateWithLifecycle()
+    val shopInvites by viewModel.shopInvites.collectAsStateWithLifecycle()
     val lastSaleResult by viewModel.lastSaleResult.collectAsStateWithLifecycle()
     val lastInvoiceResult by viewModel.lastInvoiceResult.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -287,20 +591,22 @@ fun AlmasnaaStoreApp(
         val useNavigationRail = maxWidth >= 840.dp
 
         when {
-            showSettingsScreen -> {
+            showSettingsScreen && activeRole.canAccessSettings -> {
                 SettingsScreen(
-                    activeRole = activeRole,
-                    pinConfig = pinConfig,
-                    userEmail = user.email,
-                    userDisplayName = user.displayName,
+                    shopSession = shopSession,
                     syncStatus = uiState.syncStatus,
+                    shopMembers = shopMembers,
+                    shopInvites = shopInvites,
                     snackbarHostState = snackbarHostState,
                     onBackClick = { showSettingsScreen = false },
-                    onLogoutPinClick = {
+                    onLockDeviceClick = {
                         showSettingsScreen = false
-                        viewModel.logoutPinSession()
+                        viewModel.lockDevice()
                     },
-                    onUpdatePinConfig = { newPins -> viewModel.updatePinConfig(newPins) },
+                    onChangePersonalPin = viewModel::changePersonalPin,
+                    onInviteCashier = viewModel::inviteCashier,
+                    onRevokeInvite = viewModel::revokeInvite,
+                    onRemoveMember = viewModel::removeMember,
                     onSignOutAccountClick = {
                         showSettingsScreen = false
                         onSignOutAccount()
@@ -308,7 +614,7 @@ fun AlmasnaaStoreApp(
                 )
             }
 
-            showSuppliersScreen -> {
+            showSuppliersScreen && activeRole.canManageSuppliers -> {
                 SuppliersScreen(
                     uiState = uiState,
                     onBackClick = { showSuppliersScreen = false },
@@ -371,7 +677,13 @@ fun AlmasnaaStoreApp(
                         StoreRoleTopBar(
                             activeRole = activeRole,
                             syncStatus = uiState.syncStatus,
-                            onOpenSettingsClick = { showSettingsScreen = true }
+                            onOpenSettingsClick = {
+                                if (activeRole.canAccessSettings) {
+                                    showSettingsScreen = true
+                                }
+                            },
+                            onLockDeviceClick = { viewModel.lockDevice() },
+                            onSignOutClick = onSignOutAccount
                         )
                     },
                     bottomBar = {
@@ -393,7 +705,7 @@ fun AlmasnaaStoreApp(
                                     if (selectedTab == AppTab.DEBTS) {
                                         editingDebt = null
                                         showDebtForm = true
-                                    } else {
+                                    } else if (activeRole.canManageInventory) {
                                         editingProduct = null
                                         showProductForm = true
                                     }
@@ -442,36 +754,38 @@ fun AlmasnaaStoreApp(
                             ) { tab ->
                                 when (tab) {
                                     AppTab.INVENTORY -> {
-                                        InventoryScreen(
-                                            uiState = uiState,
-                                            lastSaleResult = lastSaleResult,
-                                            onDismissSaleBanner = viewModel::dismissSaleBanner,
-                                            onSearchQueryChange = viewModel::updateSearchQuery,
-                                            onCategoryFilterSelected = viewModel::selectCategoryFilter,
-                                            onViewModeChange = viewModel::setInventoryViewMode,
-                                            onAddProductClick = {
-                                                editingProduct = null
-                                                showProductForm = true
-                                            },
-                                            onEditProductClick = { product ->
-                                                editingProduct = product
-                                                showProductForm = true
-                                            },
-                                            onDeleteProductClick = { product ->
-                                                if (activeRole.canDeleteRecords) {
-                                                    deletingProduct = product
-                                                } else {
-                                                    viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                                        if (activeRole.canManageInventory) {
+                                            InventoryScreen(
+                                                uiState = uiState,
+                                                lastSaleResult = lastSaleResult,
+                                                onDismissSaleBanner = viewModel::dismissSaleBanner,
+                                                onSearchQueryChange = viewModel::updateSearchQuery,
+                                                onCategoryFilterSelected = viewModel::selectCategoryFilter,
+                                                onViewModeChange = viewModel::setInventoryViewMode,
+                                                onAddProductClick = {
+                                                    editingProduct = null
+                                                    showProductForm = true
+                                                },
+                                                onEditProductClick = { product ->
+                                                    editingProduct = product
+                                                    showProductForm = true
+                                                },
+                                                onDeleteProductClick = { product ->
+                                                    if (activeRole.canDeleteRecords) {
+                                                        deletingProduct = product
+                                                    } else {
+                                                        viewModel.showStatusMessage("الحذف متاح للمدير فقط")
+                                                    }
+                                                },
+                                                onSellProductClick = { product ->
+                                                    if (activeRole.canSell) {
+                                                        sellingProduct = product
+                                                    } else {
+                                                        viewModel.showStatusMessage("البيع متاح للمدير أو الكاشير فقط")
+                                                    }
                                                 }
-                                            },
-                                            onSellProductClick = { product ->
-                                                if (activeRole.canSell) {
-                                                    sellingProduct = product
-                                                } else {
-                                                    viewModel.showStatusMessage("البيع متاح للمدير أو الكاشير فقط")
-                                                }
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
 
                                     AppTab.SALES -> {
@@ -499,18 +813,20 @@ fun AlmasnaaStoreApp(
                                     }
 
                                     AppTab.PROFIT_TABLE -> {
-                                        ProfitTableScreen(
-                                            uiState = uiState,
-                                            onAddProductClick = {
-                                                editingProduct = null
-                                                showProductForm = true
-                                            },
-                                            onSellProductClick = { sellingProduct = it },
-                                            onEditProductClick = { product ->
-                                                editingProduct = product
-                                                showProductForm = true
-                                            }
-                                        )
+                                        if (activeRole.canViewProfits) {
+                                            ProfitTableScreen(
+                                                uiState = uiState,
+                                                onAddProductClick = {
+                                                    editingProduct = null
+                                                    showProductForm = true
+                                                },
+                                                onSellProductClick = { sellingProduct = it },
+                                                onEditProductClick = { product ->
+                                                    editingProduct = product
+                                                    showProductForm = true
+                                                }
+                                            )
+                                        }
                                     }
 
                                     AppTab.DEBTS -> {
@@ -522,8 +838,12 @@ fun AlmasnaaStoreApp(
                                                 showDebtForm = true
                                             },
                                             onEditDebtClick = { debt ->
-                                                editingDebt = debt
-                                                showDebtForm = true
+                                                if (activeRole.canManageInventory) {
+                                                    editingDebt = debt
+                                                    showDebtForm = true
+                                                } else {
+                                                    viewModel.showStatusMessage("تعديل أصل الدين متاح للمدير فقط")
+                                                }
                                             },
                                             onRecordPaymentClick = { payingDebt = it },
                                             onToggleDebtPaid = viewModel::toggleDebtPaid,
@@ -541,19 +861,29 @@ fun AlmasnaaStoreApp(
                                                     viewModel.showStatusMessage("الحذف متاح للمدير فقط")
                                                 }
                                             },
-                                            onOpenSuppliersClick = { showSuppliersScreen = true }
+                                            onOpenSuppliersClick = {
+                                                if (activeRole.canManageSuppliers) {
+                                                    showSuppliersScreen = true
+                                                }
+                                            },
+                                            canViewProfits = activeRole.canViewProfits,
+                                            canManageSuppliers = activeRole.canManageSuppliers,
+                                            canDeleteRecords = activeRole.canDeleteRecords,
+                                            canEditDebt = activeRole.canManageInventory
                                         )
                                     }
 
                                     AppTab.AI_ASSISTANT -> {
-                                        AiAssistantScreen(
-                                            storeState = uiState,
-                                            aiUiState = aiUiState,
-                                            messages = aiMessages,
-                                            onSendPrompt = { aiViewModel.sendMessage(it, uiState) },
-                                            onClearChat = aiViewModel::clearConversation,
-                                            onDismissError = aiViewModel::dismissError
-                                        )
+                                        if (activeRole.canViewProfits) {
+                                            AiAssistantScreen(
+                                                storeState = uiState,
+                                                aiUiState = aiUiState,
+                                                messages = aiMessages,
+                                                onSendPrompt = { aiViewModel.sendMessage(it, uiState) },
+                                                onClearChat = aiViewModel::clearConversation,
+                                                onDismissError = aiViewModel::dismissError
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -564,8 +894,8 @@ fun AlmasnaaStoreApp(
         }
     }
 
-    // Dialogs
-    if (showProductForm) {
+    // Dialogs (strictly gated by role permissions)
+    if (showProductForm && activeRole.canManageInventory) {
         ProductFormDialog(
             existingProduct = editingProduct,
             onDismiss = { showProductForm = false; editingProduct = null },
@@ -650,7 +980,7 @@ fun AlmasnaaStoreApp(
         )
     }
 
-    if (showSupplierForm) {
+    if (showSupplierForm && activeRole.canManageSuppliers) {
         SupplierFormDialog(
             existingSupplier = editingSupplier,
             onDismiss = { showSupplierForm = false; editingSupplier = null },
@@ -671,7 +1001,7 @@ fun AlmasnaaStoreApp(
         )
     }
 
-    if (showSupplierDebtForm) {
+    if (showSupplierDebtForm && activeRole.canManageSuppliers) {
         SupplierDebtFormDialog(
             suppliers = uiState.suppliersWithDebts.map { it.supplier },
             initialSupplier = preselectedSupplierForDebt,

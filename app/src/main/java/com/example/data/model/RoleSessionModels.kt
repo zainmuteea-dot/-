@@ -1,24 +1,30 @@
 package com.example.data.model
 
 import android.content.Context
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 
 enum class UserRole(
     val storageKey: String,
+    val firestoreKey: String,
     val arabicTitle: String,
     val subtitle: String,
-    val defaultPin: String,
     val allowedTabs: List<AppTab>,
     val canManageInventory: Boolean,
     val canSell: Boolean,
     val canManageDebts: Boolean,
     val canDeleteRecords: Boolean,
-    val canManagePins: Boolean
+    val canViewProfits: Boolean,
+    val canManageSuppliers: Boolean,
+    val canManageTeam: Boolean,
+    val canAccessSettings: Boolean
 ) {
     MANAGER(
         storageKey = "MANAGER",
+        firestoreKey = "manager",
         arabicTitle = "المدير",
-        subtitle = "صلاحية كاملة لجميع الأقسام والإعدادات",
-        defaultPin = "1111",
+        subtitle = "صلاحية كاملة للمخزون والأرباح والموظفين والإعدادات",
         allowedTabs = listOf(
             AppTab.INVENTORY,
             AppTab.SALES,
@@ -30,13 +36,16 @@ enum class UserRole(
         canSell = true,
         canManageDebts = true,
         canDeleteRecords = true,
-        canManagePins = true
+        canViewProfits = true,
+        canManageSuppliers = true,
+        canManageTeam = true,
+        canAccessSettings = true
     ),
     CASHIER(
         storageKey = "CASHIER",
+        firestoreKey = "cashier",
         arabicTitle = "كاشير / مبيعات",
-        subtitle = "المبيعات ونقطة البيع والديون فقط (بدون حذف)",
-        defaultPin = "2222",
+        subtitle = "البيع ونقطة البيع وديون العملاء فقط (بدون أرباح أو حذف أو تعديل أسعار)",
         allowedTabs = listOf(
             AppTab.SALES,
             AppTab.DEBTS
@@ -45,56 +54,66 @@ enum class UserRole(
         canSell = true,
         canManageDebts = true,
         canDeleteRecords = false,
-        canManagePins = false
-    ),
-    INVENTORY(
-        storageKey = "INVENTORY",
-        arabicTitle = "مسؤول المخزون",
-        subtitle = "إدارة أصناف وكميات المخزون فقط",
-        defaultPin = "3333",
-        allowedTabs = listOf(
-            AppTab.INVENTORY
-        ),
-        canManageInventory = true,
-        canSell = false,
-        canManageDebts = false,
-        canDeleteRecords = false,
-        canManagePins = false
+        canViewProfits = false,
+        canManageSuppliers = false,
+        canManageTeam = false,
+        canAccessSettings = false
     );
 
     companion object {
-        fun fromStorageKey(key: String?): UserRole? {
+        fun fromFirestoreKey(key: String?): UserRole? {
             if (key.isNullOrBlank()) return null
-            return entries.firstOrNull { it.storageKey == key }
+            return entries.firstOrNull {
+                it.firestoreKey.equals(key.trim(), ignoreCase = true) ||
+                    it.storageKey.equals(key.trim(), ignoreCase = true)
+            }
         }
     }
 }
 
-data class StorePinConfig(
-    val managerPin: String = UserRole.MANAGER.defaultPin,
-    val cashierPin: String = UserRole.CASHIER.defaultPin,
-    val inventoryPin: String = UserRole.INVENTORY.defaultPin
-) {
-    fun resolveRole(enteredPin: String): UserRole? {
-        val cleaned = enteredPin.trim()
-        return when (cleaned) {
-            managerPin -> UserRole.MANAGER
-            cashierPin -> UserRole.CASHIER
-            inventoryPin -> UserRole.INVENTORY
-            else -> null
-        }
-    }
+data class ShopSession(
+    val shopId: String,
+    val shopName: String,
+    val role: UserRole,
+    val userId: String,
+    val email: String,
+    val displayName: String
+)
 
-    fun validate(): String? {
-        val pinRegex = Regex("^[0-9]{4,8}$")
-        if (!pinRegex.matches(managerPin)) return "رمز المدير يجب أن يتكون من 4 إلى 8 أرقام"
-        if (!pinRegex.matches(cashierPin)) return "رمز الكاشير يجب أن يتكون من 4 إلى 8 أرقام"
-        if (!pinRegex.matches(inventoryPin)) return "رمز المخزون يجب أن يتكون من 4 إلى 8 أرقام"
-        if (setOf(managerPin, cashierPin, inventoryPin).size < 3) {
-            return "يجب أن يكون لكل دور رمز PIN مختلف عن الآخر"
-        }
-        return null
-    }
+data class ShopMember(
+    val uid: String,
+    val email: String,
+    val displayName: String,
+    val role: UserRole,
+    val active: Boolean,
+    val addedByUid: String,
+    val createdAtMillis: Long = 0L
+)
+
+data class ShopInvite(
+    val shopId: String,
+    val shopName: String,
+    val email: String,
+    val employeeName: String,
+    val role: UserRole = UserRole.CASHIER,
+    val status: String = "pending",
+    val invitedByUid: String = "",
+    val createdAtMillis: Long = 0L
+)
+
+sealed interface ShopResolutionState {
+    data object Loading : ShopResolutionState
+    data class Active(val session: ShopSession) : ShopResolutionState
+    data class NeedsOnboarding(
+        val email: String,
+        val displayName: String,
+        val infoMessage: String? = null
+    ) : ShopResolutionState
+    data class Revoked(
+        val email: String,
+        val message: String
+    ) : ShopResolutionState
+    data class Error(val message: String) : ShopResolutionState
 }
 
 enum class CloudSyncStatus(
@@ -103,7 +122,7 @@ enum class CloudSyncStatus(
 ) {
     SYNCED(
         shortLabel = "متصل - مزامنة سحابية",
-        detailLabel = "متصل بـ Firebase Firestore (souqshamel-db) • مزامنة فورية بين الأجهزة"
+        detailLabel = "متصل بـ Firebase Firestore (souqshamel-db) • مزامنة فورية ومحمية بالصلاحيات"
     ),
     SYNCING(
         shortLabel = "جاري المزامنة السحابية...",
@@ -119,54 +138,117 @@ enum class CloudSyncStatus(
     )
 }
 
-class PinSessionStorage(context: Context) {
+object DevicePinValidator {
+    private val PIN_REGEX = Regex("^[0-9]{4,8}$")
+    private val FORBIDDEN_WEAK_PINS = setOf(
+        "0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "8888", "9999",
+        "1234", "4321", "12345", "123456", "000000", "111111", "222222", "333333"
+    )
+
+    fun validateNewPin(pin: String): String? {
+        val cleaned = pin.trim()
+        if (!PIN_REGEX.matches(cleaned)) {
+            return "يجب أن يتكون رمز قفل الجهاز من 4 إلى 8 أرقام"
+        }
+        if (cleaned in FORBIDDEN_WEAK_PINS || cleaned.toSet().size == 1) {
+            return "يرجى اختيار رمز أقوى (الرموز الافتراضية مثل 1111 و 2222 و 1234 غير مسموحة)"
+        }
+        return null
+    }
+
+    fun hashPin(pin: String, saltBase64: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val input = "$saltBase64:${pin.trim()}".toByteArray(Charsets.UTF_8)
+        val hashed = digest.digest(input)
+        return Base64.getEncoder().encodeToString(hashed)
+    }
+
+    fun generateSalt(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        return Base64.getEncoder().encodeToString(bytes)
+    }
+}
+
+/**
+ * Per-account local device PIN lock interface.
+ * Strictly locks/unlocks the current signed-in Firebase account on THIS device.
+ * NEVER resolves or switches between Manager and Cashier roles.
+ */
+interface DevicePinLockGateway {
+    fun hasPin(userId: String): Boolean
+    fun setupPin(userId: String, newPin: String): String?
+    fun verifyPin(userId: String, enteredPin: String): Boolean
+    fun changePin(userId: String, currentPin: String, newPin: String): String?
+    fun isUnlocked(userId: String): Boolean
+    fun setUnlocked(userId: String, unlocked: Boolean)
+    fun clearUnlock(userId: String)
+}
+
+class DevicePinLockStorage(context: Context) : DevicePinLockGateway {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun getSavedRole(userId: String): UserRole? {
-        val savedUid = prefs.getString(KEY_ACTIVE_UID, null)
-        if (savedUid != userId) return null
-        return UserRole.fromStorageKey(prefs.getString(KEY_ACTIVE_ROLE, null))
+    override fun hasPin(userId: String): Boolean {
+        val hash = prefs.getString(hashKey(userId), null)
+        val salt = prefs.getString(saltKey(userId), null)
+        return !hash.isNullOrBlank() && !salt.isNullOrBlank()
     }
 
-    fun saveRoleSession(userId: String, role: UserRole) {
+    override fun setupPin(userId: String, newPin: String): String? {
+        val validationError = DevicePinValidator.validateNewPin(newPin)
+        if (validationError != null) return validationError
+        val salt = DevicePinValidator.generateSalt()
+        val hash = DevicePinValidator.hashPin(newPin, salt)
         prefs.edit()
-            .putString(KEY_ACTIVE_UID, userId)
-            .putString(KEY_ACTIVE_ROLE, role.storageKey)
+            .putString(saltKey(userId), salt)
+            .putString(hashKey(userId), hash)
+            .putBoolean(unlockedKey(userId), true)
             .apply()
+        return null
     }
 
-    fun clearRoleSession() {
-        prefs.edit()
-            .remove(KEY_ACTIVE_ROLE)
-            .remove(KEY_ACTIVE_UID)
-            .apply()
-    }
-
-    fun getCachedPins(): StorePinConfig {
-        return StorePinConfig(
-            managerPin = prefs.getString(KEY_MANAGER_PIN, UserRole.MANAGER.defaultPin)
-                ?: UserRole.MANAGER.defaultPin,
-            cashierPin = prefs.getString(KEY_CASHIER_PIN, UserRole.CASHIER.defaultPin)
-                ?: UserRole.CASHIER.defaultPin,
-            inventoryPin = prefs.getString(KEY_INVENTORY_PIN, UserRole.INVENTORY.defaultPin)
-                ?: UserRole.INVENTORY.defaultPin
+    override fun verifyPin(userId: String, enteredPin: String): Boolean {
+        val salt = prefs.getString(saltKey(userId), null) ?: return false
+        val expectedHash = prefs.getString(hashKey(userId), null) ?: return false
+        val candidateHash = DevicePinValidator.hashPin(enteredPin, salt)
+        val matched = MessageDigest.isEqual(
+            expectedHash.toByteArray(Charsets.UTF_8),
+            candidateHash.toByteArray(Charsets.UTF_8)
         )
+        if (matched) {
+            setUnlocked(userId, true)
+        }
+        return matched
     }
 
-    fun cachePins(config: StorePinConfig) {
+    override fun changePin(userId: String, currentPin: String, newPin: String): String? {
+        if (!verifyPin(userId, currentPin)) {
+            return "رمز القفل الحالي غير صحيح"
+        }
+        return setupPin(userId, newPin)
+    }
+
+    override fun isUnlocked(userId: String): Boolean {
+        return hasPin(userId) && prefs.getBoolean(unlockedKey(userId), false)
+    }
+
+    override fun setUnlocked(userId: String, unlocked: Boolean) {
         prefs.edit()
-            .putString(KEY_MANAGER_PIN, config.managerPin)
-            .putString(KEY_CASHIER_PIN, config.cashierPin)
-            .putString(KEY_INVENTORY_PIN, config.inventoryPin)
+            .putBoolean(unlockedKey(userId), unlocked)
             .apply()
     }
+
+    override fun clearUnlock(userId: String) {
+        prefs.edit()
+            .putBoolean(unlockedKey(userId), false)
+            .apply()
+    }
+
+    private fun hashKey(userId: String) = "pin_hash_$userId"
+    private fun saltKey(userId: String) = "pin_salt_$userId"
+    private fun unlockedKey(userId: String) = "pin_unlocked_$userId"
 
     companion object {
-        private const val PREFS_NAME = "almasnaa_pin_session_prefs"
-        private const val KEY_ACTIVE_UID = "active_uid"
-        private const val KEY_ACTIVE_ROLE = "active_role"
-        private const val KEY_MANAGER_PIN = "pin_manager"
-        private const val KEY_CASHIER_PIN = "pin_cashier"
-        private const val KEY_INVENTORY_PIN = "pin_inventory"
+        private const val PREFS_NAME = "almasnaa_device_pin_lock_v2"
     }
 }

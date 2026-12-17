@@ -1,27 +1,95 @@
 {
   "entities": {
-    "Product": {
-      "title": "Product",
-      "description": "Store inventory item with wholesale/retail pricing and live stock count.",
+    "Shop": {
+      "title": "Shop",
+      "description": "Shared retail store workspace owned by a manager account.",
       "type": "object",
       "properties": {
-        "name": { "type": "string" },
-        "category": { "type": "string" },
-        "wholesalePrice": { "type": "number" },
-        "retailPrice": { "type": "number" },
-        "stockQuantity": { "type": "integer" },
-        "barcode": { "type": "string" },
-        "imagePath": { "type": "string" },
-        "packSize": { "type": "integer" },
-        "packPrice": { "type": "number" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "name": { "type": "string", "description": "Display name of the store (1-120 chars)." },
+        "ownerUid": { "type": "string", "description": "Firebase UID of the manager who owns the shop." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
-      "required": ["name", "category", "wholesalePrice", "retailPrice", "stockQuantity", "barcode", "imagePath", "createdAt", "updatedAt"]
+      "required": ["name", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "ShopMember": {
+      "title": "ShopMember",
+      "description": "Server-authoritative shop RBAC membership record under shops/{shopId}/members/{memberUid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Member Firebase UID matching document ID." },
+        "email": { "type": "string", "description": "Normalized lowercase email of the member." },
+        "displayName": { "type": "string", "description": "Member display name (0-120 chars)." },
+        "role": { "type": "string", "enum": ["manager", "cashier"], "description": "Authoritative RBAC role." },
+        "active": { "type": "boolean", "description": "Whether membership is currently active." },
+        "addedByUid": { "type": "string", "description": "UID of manager who added this member." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "MemberInvite": {
+      "title": "MemberInvite",
+      "description": "Manager-created invitation linking an employee email to a shop with cashier role.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "description": "Target shop ID." },
+        "shopName": { "type": "string", "description": "Store display name." },
+        "email": { "type": "string", "description": "Normalized lowercase invited email matching document ID." },
+        "employeeName": { "type": "string", "description": "Employee label entered by manager." },
+        "role": { "type": "string", "enum": ["cashier"], "description": "Invited role (strictly cashier)." },
+        "status": { "type": "string", "enum": ["pending", "accepted"], "description": "Invitation status." },
+        "invitedByUid": { "type": "string", "description": "Manager UID who created the invite." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["shopId", "shopName", "email", "employeeName", "role", "status", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "UserShopLink": {
+      "title": "UserShopLink",
+      "description": "Maps a signed-in user UID to their assigned shopId and role.",
+      "type": "object",
+      "properties": {
+        "shopId": { "type": "string", "description": "Assigned shop ID." },
+        "role": { "type": "string", "enum": ["manager", "cashier"], "description": "User role in the shop." },
+        "email": { "type": "string", "description": "Normalized lowercase user email." },
+        "displayName": { "type": "string", "description": "User display name." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["shopId", "role", "email", "displayName", "createdAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Cashier-safe shared inventory item under shops/{shopId}/products (excludes wholesale cost).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Product name (1-150 chars)." },
+        "category": { "type": "string", "description": "Category storage key." },
+        "retailPrice": { "type": "number", "description": "Retail selling price per unit." },
+        "stockQuantity": { "type": "integer", "description": "Available quantity in stock (>= 0)." },
+        "barcode": { "type": "string", "description": "Optional barcode string." },
+        "imagePath": { "type": "string", "description": "Optional local image path." },
+        "packSize": { "type": "integer", "description": "Units per pack (1-10000)." },
+        "packPrice": { "type": "number", "description": "Selling price per pack (>= 0)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["name", "category", "retailPrice", "stockQuantity", "barcode", "imagePath", "createdAt", "updatedAt"]
+    },
+    "ProductCost": {
+      "title": "ProductCost",
+      "description": "Manager-only wholesale cost record stored separately from cashier-readable products.",
+      "type": "object",
+      "properties": {
+        "wholesalePrice": { "type": "number", "description": "Wholesale cost price per unit (>= 0)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["wholesalePrice", "createdAt", "updatedAt"]
     },
     "Sale": {
       "title": "Sale",
-      "description": "Individual product sale entry for realized profit and reporting.",
+      "description": "Sales transaction record. Members can create; only Manager can read or delete.",
       "type": "object",
       "properties": {
         "productId": { "type": "integer" },
@@ -32,35 +100,44 @@
         "totalAmount": { "type": "number" },
         "totalProfit": { "type": "number" },
         "cashierName": { "type": "string" },
+        "cashierUid": { "type": "string" },
         "soldAt": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["productId", "productName", "quantitySold", "unitWholesalePrice", "unitRetailPrice", "totalAmount", "totalProfit", "cashierName", "soldAt", "createdAt"]
+      "required": [
+        "productId", "productName", "quantitySold", "unitWholesalePrice",
+        "unitRetailPrice", "totalAmount", "totalProfit", "cashierName",
+        "cashierUid", "soldAt", "createdAt"
+      ]
     },
     "Invoice": {
       "title": "Invoice",
-      "description": "POS multi-item invoice with embedded line items.",
+      "description": "Profit-free POS receipt shared between manager and cashier (no wholesale/profit fields).",
       "type": "object",
       "properties": {
         "invoiceNumber": { "type": "string" },
         "customerName": { "type": "string" },
-        "paymentMethod": { "type": "string" },
+        "paymentMethod": { "type": "string", "enum": ["CASH", "DEBT"] },
         "subtotal": { "type": "number" },
         "discount": { "type": "number" },
         "totalAmount": { "type": "number" },
-        "totalProfit": { "type": "number" },
         "itemCount": { "type": "integer" },
         "cashierName": { "type": "string" },
+        "cashierUid": { "type": "string" },
         "notes": { "type": "string" },
         "items": { "type": "array" },
         "createdAtMillis": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["invoiceNumber", "customerName", "paymentMethod", "subtotal", "discount", "totalAmount", "totalProfit", "itemCount", "cashierName", "notes", "items", "createdAtMillis", "createdAt"]
+      "required": [
+        "invoiceNumber", "customerName", "paymentMethod", "subtotal",
+        "discount", "totalAmount", "itemCount", "cashierName",
+        "cashierUid", "notes", "items", "createdAtMillis", "createdAt"
+      ]
     },
     "Debt": {
       "title": "Debt",
-      "description": "Customer credit/debt record with payment tracking.",
+      "description": "Customer credit/debt ledger entry under shops/{shopId}/debts.",
       "type": "object",
       "properties": {
         "customerName": { "type": "string" },
@@ -75,11 +152,15 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["customerName", "amount", "dueDateMillis", "notes", "isPaid", "paidAmount", "lastPaymentMethod", "lastPaidAt", "createdAtMillis", "createdAt", "updatedAt"]
+      "required": [
+        "customerName", "amount", "dueDateMillis", "notes", "isPaid",
+        "paidAmount", "lastPaymentMethod", "lastPaidAt", "createdAtMillis",
+        "createdAt", "updatedAt"
+      ]
     },
     "DebtPayment": {
       "title": "DebtPayment",
-      "description": "Customer debt installment or full payment record.",
+      "description": "Recorded payment installment against a customer debt.",
       "type": "object",
       "properties": {
         "debtId": { "type": "integer" },
@@ -91,11 +172,14 @@
         "paidAt": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["debtId", "customerName", "amountPaid", "paymentMethod", "referenceNumber", "notes", "paidAt", "createdAt"]
+      "required": [
+        "debtId", "customerName", "amountPaid", "paymentMethod",
+        "referenceNumber", "notes", "paidAt", "createdAt"
+      ]
     },
     "Supplier": {
       "title": "Supplier",
-      "description": "Wholesale supplier directory entry.",
+      "description": "Manager-only wholesale supplier contact record.",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
@@ -110,7 +194,7 @@
     },
     "SupplierDebt": {
       "title": "SupplierDebt",
-      "description": "Amount owed to a wholesale supplier.",
+      "description": "Manager-only payable invoice owed to a wholesale supplier.",
       "type": "object",
       "properties": {
         "supplierId": { "type": "integer" },
@@ -127,11 +211,15 @@
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["supplierId", "supplierName", "description", "totalAmount", "paidAmount", "dueDateMillis", "isSettled", "lastPaymentMethod", "lastPaidAt", "notes", "createdAtMillis", "createdAt", "updatedAt"]
+      "required": [
+        "supplierId", "supplierName", "description", "totalAmount",
+        "paidAmount", "dueDateMillis", "isSettled", "lastPaymentMethod",
+        "lastPaidAt", "notes", "createdAtMillis", "createdAt", "updatedAt"
+      ]
     },
     "SupplierPayment": {
       "title": "SupplierPayment",
-      "description": "Payment made to a supplier against a supplier debt.",
+      "description": "Manager-only payment installment made to a supplier.",
       "type": "object",
       "properties": {
         "supplierId": { "type": "integer" },
@@ -144,58 +232,68 @@
         "paidAt": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["supplierId", "supplierDebtId", "supplierName", "amountPaid", "paymentMethod", "referenceNumber", "notes", "paidAt", "createdAt"]
-    },
-    "StorePinsConfig": {
-      "title": "StorePinsConfig",
-      "description": "Role-based PIN access codes synced across store devices.",
-      "type": "object",
-      "properties": {
-        "managerPin": { "type": "string" },
-        "cashierPin": { "type": "string" },
-        "inventoryPin": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["managerPin", "cashierPin", "inventoryPin", "createdAt", "updatedAt"]
+      "required": [
+        "supplierId", "supplierDebtId", "supplierName", "amountPaid",
+        "paymentMethod", "referenceNumber", "notes", "paidAt", "createdAt"
+      ]
     }
   },
   "firestore": {
-    "/users/{userId}/products/{productId}": {
+    "/user_shops/{userId}": {
+      "schema": { "$ref": "#/entities/UserShopLink" },
+      "description": "Maps each authenticated user UID to their single shopId and server-enforced role."
+    },
+    "/member_invites/{emailKey}": {
+      "schema": { "$ref": "#/entities/MemberInvite" },
+      "description": "Email-keyed lookup document allowing invited employees to discover and claim their cashier membership."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Shared store metadata owned by the manager account."
+    },
+    "/shops/{shopId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/ShopMember" },
+      "description": "Authoritative RBAC membership collection (manager or cashier) for the shop."
+    },
+    "/shops/{shopId}/invites/{emailKey}": {
+      "schema": { "$ref": "#/entities/MemberInvite" },
+      "description": "Shop-scoped list of pending/accepted employee invitations managed by the manager."
+    },
+    "/shops/{shopId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Store inventory items scoped to the signed-in store Google account."
+      "description": "Cashier-safe shared inventory catalog without wholesale cost fields."
     },
-    "/users/{userId}/sales/{saleId}": {
+    "/shops/{shopId}/product_costs/{productId}": {
+      "schema": { "$ref": "#/entities/ProductCost" },
+      "description": "Manager-only wholesale cost prices isolated from cashier read access."
+    },
+    "/shops/{shopId}/sales/{saleId}": {
       "schema": { "$ref": "#/entities/Sale" },
-      "description": "Realized sales entries for profit reports and account statements."
+      "description": "Sales log; members can create sales, only manager can read profits or delete."
     },
-    "/users/{userId}/invoices/{invoiceId}": {
+    "/shops/{shopId}/invoices/{invoiceId}": {
       "schema": { "$ref": "#/entities/Invoice" },
-      "description": "POS invoices with embedded line items."
+      "description": "Profit-free POS receipts readable by members; only manager can delete."
     },
-    "/users/{userId}/debts/{debtId}": {
+    "/shops/{shopId}/debts/{debtId}": {
       "schema": { "$ref": "#/entities/Debt" },
-      "description": "Customer debts."
+      "description": "Shared customer debts; cashiers can read, create, and record payments without deleting."
     },
-    "/users/{userId}/debt_payments/{paymentId}": {
+    "/shops/{shopId}/debt_payments/{paymentId}": {
       "schema": { "$ref": "#/entities/DebtPayment" },
-      "description": "Customer debt installment payments."
+      "description": "Shared customer debt payments; cashiers can read and create without deleting."
     },
-    "/users/{userId}/suppliers/{supplierId}": {
+    "/shops/{shopId}/suppliers/{supplierId}": {
       "schema": { "$ref": "#/entities/Supplier" },
-      "description": "Wholesale suppliers."
+      "description": "Manager-only supplier directory."
     },
-    "/users/{userId}/supplier_debts/{supplierDebtId}": {
+    "/shops/{shopId}/supplier_debts/{supplierDebtId}": {
       "schema": { "$ref": "#/entities/SupplierDebt" },
-      "description": "Amounts owed to suppliers."
+      "description": "Manager-only supplier debts."
     },
-    "/users/{userId}/supplier_payments/{paymentId}": {
+    "/shops/{shopId}/supplier_payments/{paymentId}": {
       "schema": { "$ref": "#/entities/SupplierPayment" },
-      "description": "Payments sent to suppliers."
-    },
-    "/users/{userId}/store_config/{configId}": {
-      "schema": { "$ref": "#/entities/StorePinsConfig" },
-      "description": "Store PIN access configuration (pins document)."
+      "description": "Manager-only supplier payments."
     }
   }
 }

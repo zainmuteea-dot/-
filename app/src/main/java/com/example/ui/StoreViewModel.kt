@@ -21,17 +21,20 @@ import com.example.data.model.AppTab
 import com.example.data.model.CategoryFilter
 import com.example.data.model.CloudSyncStatus
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.DevicePinLockGateway
 import com.example.data.model.FinancialReportCalculator
 import com.example.data.model.FinancialReportSnapshot
 import com.example.data.model.InventoryViewMode
-import com.example.data.model.PinSessionStorage
 import com.example.data.model.ProductCategory
-import com.example.data.model.StorePinConfig
+import com.example.data.model.ShopInvite
+import com.example.data.model.ShopMember
+import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
 import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.InvoiceResult
 import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.SaleResult
+import com.example.data.repository.ShopMembershipRepository
 import com.example.data.repository.StoreDataSource
 import com.example.ui.util.FormatUtils
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
@@ -127,36 +131,49 @@ data class StoreUiState(
 
 class StoreViewModel(
     private val repository: StoreDataSource,
-    private val currentUserId: String,
+    val shopSession: ShopSession,
     private val imageStorage: ProductImageStorage?,
     private val isOnlineFlow: StateFlow<Boolean>,
-    private val pinSessionStorage: PinSessionStorage?,
+    private val devicePinLock: DevicePinLockGateway?,
+    private val membershipRepository: ShopMembershipRepository? = null,
     private val onReleaseResources: () -> Unit = {},
     private val legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null
 ) : ViewModel() {
 
     constructor(
         repository: StoreDataSource,
-        currentUserId: String,
+        shopSession: ShopSession,
         imageStorage: ProductImageStorage,
         networkMonitor: NetworkSyncMonitor,
-        pinSessionStorage: PinSessionStorage,
+        devicePinLock: DevicePinLockGateway,
+        membershipRepository: ShopMembershipRepository,
         legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null
     ) : this(
         repository = repository,
-        currentUserId = currentUserId,
+        shopSession = shopSession,
         imageStorage = imageStorage,
         isOnlineFlow = networkMonitor.isOnline,
-        pinSessionStorage = pinSessionStorage,
+        devicePinLock = devicePinLock,
+        membershipRepository = membershipRepository,
         onReleaseResources = { networkMonitor.release() },
         legacyLocalProductsProvider = legacyLocalProductsProvider
     )
 
-    private val initialRole = pinSessionStorage?.getSavedRole(currentUserId)
-    private val _activeRole = MutableStateFlow<UserRole?>(initialRole)
-    val activeRole: StateFlow<UserRole?> = _activeRole.asStateFlow()
+    // Authoritative immutable role verified from Firestore shops/{shopId}/members/{uid}.
+    // Can NEVER be escalated or switched via PIN.
+    val activeRole: UserRole = shopSession.role
 
-    private val _selectedTab = MutableStateFlow(initialRole?.allowedTabs?.firstOrNull() ?: AppTab.INVENTORY)
+    private val _needsPinSetup = MutableStateFlow(
+        devicePinLock?.let { !it.hasPin(shopSession.userId) } ?: false
+    )
+    val needsPinSetup: StateFlow<Boolean> = _needsPinSetup.asStateFlow()
+
+    private val _isDeviceUnlocked = MutableStateFlow(
+        devicePinLock?.isUnlocked(shopSession.userId) ?: true
+    )
+    val isDeviceUnlocked: StateFlow<Boolean> = _isDeviceUnlocked.asStateFlow()
+
+    private val _selectedTab = MutableStateFlow(activeRole.allowedTabs.first())
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
@@ -185,7 +202,7 @@ class StoreViewModel(
                 if (cause is CancellationException) return@retryWhen false
                 val firestoreEx = cause as? FirebaseFirestoreException
                 val reported = firestoreEx ?: (cause as? Exception ?: Exception(cause.message))
-                FirestoreErrorHandler.handleFirestoreError(reported, OperationType.LIST, "users/$currentUserId/$path")
+                FirestoreErrorHandler.handleFirestoreError(reported, OperationType.LIST, "shops/${shopSession.shopId}/$path")
                 _syncError.value = firestoreEx?.localizedMessage ?: reported.localizedMessage
                 if (attempt < 5L) {
                     delay(1500L * (attempt + 1L))
@@ -194,40 +211,30 @@ class StoreViewModel(
                     false
                 }
             }
-            .catch { /* Preserve last emitted StateFlow value; never wipe loaded inventory to emptyList */ }
+            .catch { /* Preserve last emitted value */ }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.Eagerly,
                 initialValue = initialValue
             )
 
-    private val cachedPins = MutableStateFlow(pinSessionStorage?.getCachedPins() ?: StorePinConfig())
+    val shopMembers: StateFlow<List<ShopMember>> =
+        (membershipRepository?.observeMembers(shopSession.shopId, activeRole) ?: flowOf(emptyList()))
+            .resilientState("members", emptyList())
 
-    val pinConfig: StateFlow<StorePinConfig> = combine(
-        repository.pinConfigFlow
-            .onEach { remoteConfig ->
-                if (remoteConfig != null) {
-                    pinSessionStorage?.cachePins(remoteConfig)
-                    cachedPins.value = remoteConfig
-                }
-            }
-            .resilientState("store_config/pins", null),
-        cachedPins
-    ) { remote, cached ->
-        remote ?: cached
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.Eagerly,
-        initialValue = cachedPins.value
-    )
+    val shopInvites: StateFlow<List<ShopInvite>> =
+        (membershipRepository?.observeInvites(shopSession.shopId, activeRole) ?: flowOf(emptyList()))
+            .resilientState("invites", emptyList())
 
-    // Single shared Eagerly StateFlow per Firestore collection (strictly scoped to store UID).
-    // Never restarts or drops products when switching between Manager (1111), Cashier (2222), and Inventory (3333).
     private val sharedProductsFlow: StateFlow<List<ProductEntity>> =
         repository.products.resilientState("products", emptyList())
 
     private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
-        repository.allSales.resilientState("sales", emptyList())
+        if (activeRole.canViewProfits) {
+            repository.allSales.resilientState("sales", emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
 
     private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
         repository.invoicesWithItems.resilientState("invoices", emptyList())
@@ -239,13 +246,25 @@ class StoreViewModel(
         repository.debtPayments.resilientState("debt_payments", emptyList())
 
     private val sharedSuppliersFlow: StateFlow<List<SupplierEntity>> =
-        repository.suppliersList.resilientState("suppliers", emptyList())
+        if (activeRole.canManageSuppliers) {
+            repository.suppliersList.resilientState("suppliers", emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
 
     private val sharedSupplierDebtsFlow: StateFlow<List<SupplierDebtEntity>> =
-        repository.supplierDebtsList.resilientState("supplier_debts", emptyList())
+        if (activeRole.canManageSuppliers) {
+            repository.supplierDebtsList.resilientState("supplier_debts", emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
 
     private val sharedSupplierPaymentsFlow: StateFlow<List<SupplierPaymentEntity>> =
-        repository.supplierPaymentsList.resilientState("supplier_payments", emptyList())
+        if (activeRole.canManageSuppliers) {
+            repository.supplierPaymentsList.resilientState("supplier_payments", emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
 
     private val syncStatusFlow: Flow<CloudSyncStatus> = combine(
         isOnlineFlow,
@@ -422,14 +441,22 @@ class StoreViewModel(
         val cartSubtotal = cartLines.sumOf { it.lineTotal }
         val effectiveDiscount = invoiceSummary.cartDiscount.coerceIn(0.0, cartSubtotal)
         val cartTotalAmount = (cartSubtotal - effectiveDiscount).coerceAtLeast(0.0)
-        val cartExpectedProfit = cartLines.sumOf { it.lineProfit } - effectiveDiscount
+        val cartExpectedProfit = if (activeRole.canViewProfits) {
+            cartLines.sumOf { it.lineProfit } - effectiveDiscount
+        } else {
+            0.0
+        }
 
-        val financialReport = FinancialReportCalculator.calculate(
-            sales = allSales,
-            products = products,
-            invoices = invoiceSummary.invoices,
-            debtPayments = debtSummary.debtPayments
-        )
+        val financialReport = if (activeRole.canViewProfits) {
+            FinancialReportCalculator.calculate(
+                sales = allSales,
+                products = products,
+                invoices = invoiceSummary.invoices,
+                debtPayments = debtSummary.debtPayments
+            )
+        } else {
+            FinancialReportSnapshot()
+        }
 
         StoreUiState(
             allProducts = products,
@@ -437,8 +464,8 @@ class StoreViewModel(
             lowStockProducts = lowStock,
             totalProductsCount = products.size,
             totalUnitsInStock = products.sumOf { it.stockQuantity },
-            totalExpectedProfit = products.sumOf { it.totalExpectedProfit },
-            totalStockValue = products.sumOf { it.totalStockWholesaleValue },
+            totalExpectedProfit = if (activeRole.canViewProfits) products.sumOf { it.totalExpectedProfit } else 0.0,
+            totalStockValue = if (activeRole.canViewProfits) products.sumOf { it.totalStockWholesaleValue } else 0.0,
             totalRetailValue = products.sumOf { it.totalStockRetailValue },
             debts = debts,
             visibleDebts = visibleDebts,
@@ -449,10 +476,10 @@ class StoreViewModel(
             totalUnpaidDebts = unpaidDebts.sumOf { it.remainingAmount },
             unpaidDebtsCount = unpaidDebts.size,
             overdueDebtsCount = unpaidDebts.count { it.dueDateMillis < startOfToday },
-            recentSales = allSales.take(30),
-            allSales = allSales,
-            totalSalesCount = allSales.size,
-            totalRealizedProfit = allSales.sumOf { it.totalProfit },
+            recentSales = if (activeRole.canViewProfits) allSales.take(30) else emptyList(),
+            allSales = if (activeRole.canViewProfits) allSales else emptyList(),
+            totalSalesCount = if (activeRole.canViewProfits) allSales.size else 0,
+            totalRealizedProfit = if (activeRole.canViewProfits) allSales.sumOf { it.totalProfit } else 0.0,
             financialReport = financialReport,
             cartLines = cartLines,
             cartTotalUnits = cartLines.sumOf { it.quantity },
@@ -486,20 +513,23 @@ class StoreViewModel(
         )
     )
 
-    private fun currentSellerLabel(): String = when (_activeRole.value) {
-        UserRole.MANAGER -> "المدير"
-        UserRole.CASHIER -> "الكاشير"
-        UserRole.INVENTORY -> UserRole.INVENTORY.arabicTitle
-        null -> "الكاشير"
+    private fun currentSellerLabel(): String {
+        val name = shopSession.displayName.trim()
+        return when (activeRole) {
+            UserRole.MANAGER -> if (name.isNotBlank()) "المدير ($name)" else "المدير"
+            UserRole.CASHIER -> if (name.isNotBlank()) "الكاشير ($name)" else "الكاشير"
+        }
     }
 
     init {
         viewModelScope.launch {
-            val legacyProducts = runCatching {
-                legacyLocalProductsProvider?.invoke().orEmpty()
-            }.getOrDefault(emptyList())
-            if (legacyProducts.isNotEmpty()) {
-                repository.migrateLegacyProductsIfNeeded(legacyProducts)
+            if (activeRole == UserRole.MANAGER) {
+                val legacyProducts = runCatching {
+                    legacyLocalProductsProvider?.invoke().orEmpty()
+                }.getOrDefault(emptyList())
+                if (legacyProducts.isNotEmpty()) {
+                    repository.migrateLegacyProductsIfNeeded(legacyProducts)
+                }
             }
             repository.refreshProductsFromServer()
         }
@@ -511,58 +541,117 @@ class StoreViewModel(
         }
     }
 
-    // -------------------------------------------------------------------------
-    // PIN Login, Role Session & PIN Management
-    // -------------------------------------------------------------------------
-    fun loginWithPin(enteredPin: String): UserRole? {
-        val matchedRole = pinConfig.value.resolveRole(enteredPin) ?: return null
-        pinSessionStorage?.saveRoleSession(currentUserId, matchedRole)
+    private fun resetInventoryFilters() {
         _searchQuery.value = ""
         _selectedFilter.value = CategoryFilter.ALL
-        _activeRole.value = matchedRole
-        _selectedTab.value = matchedRole.allowedTabs.first()
-        _statusMessage.value = "مرحباً بك! تم الدخول بصلاحية: ${matchedRole.arabicTitle}"
-        refreshSharedInventory()
-        return matchedRole
     }
 
-    fun logoutPinSession() {
-        pinSessionStorage?.clearRoleSession()
-        _activeRole.value = null
-        _searchQuery.value = ""
-        _selectedFilter.value = CategoryFilter.ALL
+    // -------------------------------------------------------------------------
+    // Local Device PIN Lock ONLY (Bound strictly to current account; NEVER changes role)
+    // -------------------------------------------------------------------------
+    fun setupPersonalPin(newPin: String): String? {
+        val lock = devicePinLock ?: return null
+        val err = lock.setupPin(shopSession.userId, newPin)
+        if (err != null) return err
+        _needsPinSetup.value = false
+        _isDeviceUnlocked.value = true
+        resetInventoryFilters()
+        _statusMessage.value = "تم تعيين رمز قفل الجهاز بنجاح (${activeRole.arabicTitle})"
+        refreshSharedInventory()
+        return null
+    }
+
+    fun unlockWithPersonalPin(enteredPin: String): Boolean {
+        val lock = devicePinLock ?: return true
+        val ok = lock.verifyPin(shopSession.userId, enteredPin)
+        if (ok) {
+            _isDeviceUnlocked.value = true
+            resetInventoryFilters()
+            refreshSharedInventory()
+        }
+        return ok
+    }
+
+    fun lockDevice() {
+        devicePinLock?.clearUnlock(shopSession.userId)
+        _isDeviceUnlocked.value = false
         clearCart()
     }
 
-    fun updatePinConfig(newConfig: StorePinConfig, onResult: (Result<Unit>) -> Unit = {}) {
-        if (_activeRole.value?.canManagePins != true) {
-            val err = IllegalAccessException("تغيير أكواد الدخول متاح للمدير فقط")
+    fun changePersonalPin(currentPin: String, newPin: String): String? {
+        val lock = devicePinLock ?: return "قفل الجهاز غير مفعل"
+        val err = lock.changePin(shopSession.userId, currentPin, newPin)
+        if (err == null) {
+            _statusMessage.value = "تم تحديث رمز قفل جهازك بنجاح"
+        }
+        return err
+    }
+
+    // -------------------------------------------------------------------------
+    // Manager-Only Team Management (Invite / Revoke / Remove Cashier)
+    // -------------------------------------------------------------------------
+    fun inviteCashier(employeeEmail: String, employeeName: String, onDone: (Result<Unit>) -> Unit = {}) {
+        if (!activeRole.canManageTeam) {
+            val err = SecurityException("إدارة الموظفين متاحة للمدير فقط")
             _statusMessage.value = err.message
-            onResult(Result.failure(err))
+            onDone(Result.failure(err))
             return
         }
+        val repo = membershipRepository ?: return
         viewModelScope.launch {
-            val result = repository.savePinConfig(newConfig)
-            result.onSuccess {
-                pinSessionStorage?.cachePins(newConfig)
-                cachedPins.value = newConfig
-                _statusMessage.value = "تم حفظ أكواد PIN ومزامنتها سحابياً بنجاح"
-            }.onFailure { err ->
-                _statusMessage.value = err.message ?: "تعذر حفظ أكواد PIN"
-            }
-            onResult(result)
+            val result = repo.inviteCashier(
+                shopId = shopSession.shopId,
+                shopName = shopSession.shopName,
+                managerUid = shopSession.userId,
+                managerEmail = shopSession.email,
+                employeeEmail = employeeEmail,
+                employeeName = employeeName
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تمت إضافة دعوة الكاشير ($employeeEmail) بنجاح — يمكنه الآن الدخول بإيميله" },
+                onFailure = { it.message ?: "تعذر إضافة الموظف" }
+            )
+            onDone(result)
+        }
+    }
+
+    fun revokeInvite(employeeEmail: String) {
+        if (!activeRole.canManageTeam) {
+            _statusMessage.value = "إدارة الموظفين متاحة للمدير فقط"
+            return
+        }
+        val repo = membershipRepository ?: return
+        viewModelScope.launch {
+            val result = repo.revokeInvite(shopSession.shopId, employeeEmail)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم إلغاء دعوة $employeeEmail" },
+                onFailure = { it.message ?: "تعذر إلغاء الدعوة" }
+            )
+        }
+    }
+
+    fun removeMember(member: ShopMember) {
+        if (!activeRole.canManageTeam) {
+            _statusMessage.value = "إزالة الموظفين متاحة للمدير فقط"
+            return
+        }
+        val repo = membershipRepository ?: return
+        viewModelScope.launch {
+            val result = repo.removeMember(shopSession.shopId, member)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم إيقاف وإزالة الموظف (${member.email}) فوراً" },
+                onFailure = { it.message ?: "تعذر إزالة الموظف" }
+            )
         }
     }
 
     fun selectTab(tab: AppTab) {
-        val allowed = _activeRole.value?.allowedTabs ?: AppTab.entries
-        if (tab in allowed) {
+        if (tab in activeRole.allowedTabs) {
             _selectedTab.value = tab
-            if (tab == AppTab.INVENTORY || tab == AppTab.SALES) {
-                if (tab == AppTab.INVENTORY && uiState.value.filteredProducts.isEmpty() && uiState.value.allProducts.isNotEmpty()) {
-                    _searchQuery.value = ""
-                    _selectedFilter.value = CategoryFilter.ALL
-                }
+            if (tab == AppTab.INVENTORY) {
+                resetInventoryFilters()
+                refreshSharedInventory()
+            } else if (tab == AppTab.SALES) {
                 refreshSharedInventory()
             }
         }
@@ -586,6 +675,10 @@ class StoreViewModel(
         packSize: Int = existingProduct?.packSize ?: 1,
         packPrice: Double = existingProduct?.packPrice ?: 0.0
     ) {
+        if (!activeRole.canManageInventory) {
+            _statusMessage.value = "إضافة وتعديل الأصناف والأسعار متاحة للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             val previousPath = existingProduct?.imagePath
             val finalImagePath = when {
@@ -608,7 +701,12 @@ class StoreViewModel(
             val result = repository.saveProduct(entity, previousImagePath = previousPath)
             _statusMessage.value = result.fold(
                 onSuccess = {
-                    if (existingProduct == null) "تمت إضافة الصنف ومزامنته سحابياً" else "تم تحديث الصنف ومزامنته"
+                    if (existingProduct == null) {
+                        resetInventoryFilters()
+                        "تمت إضافة الصنف ومزامنته سحابياً"
+                    } else {
+                        "تم تحديث الصنف ومزامنته"
+                    }
                 },
                 onFailure = { it.message ?: "تعذر حفظ الصنف" }
             )
@@ -616,6 +714,10 @@ class StoreViewModel(
     }
 
     fun deleteProduct(product: ProductEntity) {
+        if (!activeRole.canDeleteRecords) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             val result = repository.deleteProduct(product)
             _statusMessage.value = result.fold(
@@ -644,26 +746,11 @@ class StoreViewModel(
         }
     }
 
-    fun quickCashierSell(product: ProductEntity, quantity: Int = 1) {
-        val seller = currentSellerLabel()
-        viewModelScope.launch {
-            val result = repository.recordInvoice(
-                items = listOf(InvoiceCartRequestItem(productId = product.id, quantity = quantity)),
-                discount = 0.0,
-                customerName = "",
-                recordAsDebt = false,
-                debtDueDateMillis = null,
-                notes = "بيع سريع عبر $seller",
-                cashierName = seller
-            )
-            result.onSuccess { invoiceResult ->
-                _lastInvoiceResult.value = invoiceResult
-                _statusMessage.value = "تم بيع \"${product.name}\" عبر $seller (${FormatUtils.formatCurrency(invoiceResult.totalAmount)})"
-            }.onFailure { _statusMessage.value = it.message ?: "تعذر إتمام البيع عبر الكاشير" }
-        }
-    }
-
     fun saveDebt(existingDebt: DebtEntity?, customerName: String, amount: Double, dueDateMillis: Long, notes: String) {
+        if (existingDebt != null && !activeRole.canManageInventory) {
+            _statusMessage.value = "تعديل أصل الدين متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             val entity = DebtEntity(
                 id = existingDebt?.id ?: 0L,
@@ -699,32 +786,56 @@ class StoreViewModel(
     }
 
     fun deleteDebtPayment(payment: DebtPaymentEntity) {
+        if (!activeRole.canDeleteRecords) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
-            repository.deleteDebtPayment(payment.id)
-            _statusMessage.value = "تم حذف عملية السداد وتحديث رصيد الدين"
+            val result = repository.deleteDebtPayment(payment.id)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم حذف عملية السداد وتحديث رصيد الدين" },
+                onFailure = { it.message ?: "تعذر حذف الدفعة" }
+            )
         }
     }
 
     fun toggleDebtPaid(debt: DebtEntity) {
+        val nextPaid = !debt.isPaid
+        if (!nextPaid && !activeRole.canDeleteRecords) {
+            _statusMessage.value = "إعادة فتح الدين متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
-            val nextPaid = !debt.isPaid
-            repository.setDebtPaid(debt.id, nextPaid)
-            _statusMessage.value = if (nextPaid) {
-                "تم تسديد دين ${debt.customerName}"
-            } else {
-                "تمت إعادة فتح دين ${debt.customerName} مع الاحتفاظ بالدفعات السابقة"
-            }
+            val result = repository.setDebtPaid(debt.id, nextPaid)
+            _statusMessage.value = result.fold(
+                onSuccess = {
+                    if (nextPaid) "تم تسديد دين ${debt.customerName}"
+                    else "تمت إعادة فتح دين ${debt.customerName}"
+                },
+                onFailure = { it.message ?: "تعذر تحديث حالة الدين" }
+            )
         }
     }
 
     fun deleteDebt(debt: DebtEntity) {
+        if (!activeRole.canDeleteRecords) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
-            repository.deleteDebt(debt.id)
-            _statusMessage.value = "تم حذف سجل الدين"
+            val result = repository.deleteDebt(debt.id)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم حذف سجل الدين" },
+                onFailure = { it.message ?: "تعذر حذف سجل الدين" }
+            )
         }
     }
 
     fun saveSupplier(existingSupplier: SupplierEntity?, name: String, phone: String, category: String, notes: String) {
+        if (!activeRole.canManageSuppliers) {
+            _statusMessage.value = "إدارة الموردين متاحة للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             val entity = SupplierEntity(
                 id = existingSupplier?.id ?: 0L,
@@ -743,6 +854,10 @@ class StoreViewModel(
     }
 
     fun deleteSupplier(supplier: SupplierEntity) {
+        if (!activeRole.canManageSuppliers) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             repository.deleteSupplier(supplier.id)
             _statusMessage.value = "تم حذف المورد: ${supplier.name}"
@@ -750,6 +865,10 @@ class StoreViewModel(
     }
 
     fun saveSupplierDebt(existingDebt: SupplierDebtEntity?, supplier: SupplierEntity, description: String, totalAmount: Double, dueDateMillis: Long, notes: String) {
+        if (!activeRole.canManageSuppliers) {
+            _statusMessage.value = "إدارة الموردين متاحة للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             val entity = SupplierDebtEntity(
                 id = existingDebt?.id ?: 0L,
@@ -774,6 +893,10 @@ class StoreViewModel(
     }
 
     fun deleteSupplierDebt(debt: SupplierDebtEntity) {
+        if (!activeRole.canManageSuppliers) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             repository.deleteSupplierDebt(debt.id)
             _statusMessage.value = "تم حذف فاتورة المورد"
@@ -781,6 +904,10 @@ class StoreViewModel(
     }
 
     fun recordSupplierPayment(debt: SupplierDebtEntity, amountPaid: Double, method: DebtPaymentMethod, referenceNumber: String, notes: String) {
+        if (!activeRole.canManageSuppliers) {
+            _statusMessage.value = "إدارة الموردين متاحة للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             val result = repository.recordSupplierPayment(debt.id, amountPaid, method, referenceNumber, notes)
             result.onSuccess { p ->
@@ -794,6 +921,10 @@ class StoreViewModel(
     }
 
     fun deleteSupplierPayment(payment: SupplierPaymentEntity) {
+        if (!activeRole.canManageSuppliers) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
             repository.deleteSupplierPayment(payment.id)
             _statusMessage.value = "تم حذف الدفعة وإعادة احتساب رصيد المورد"
@@ -917,9 +1048,16 @@ class StoreViewModel(
     }
 
     fun deleteInvoice(invoiceId: Long) {
+        if (!activeRole.canDeleteRecords) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
         viewModelScope.launch {
-            repository.deleteInvoice(invoiceId)
-            _statusMessage.value = "تم حذف الفاتورة من السجل"
+            val result = repository.deleteInvoice(invoiceId)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم حذف الفاتورة من السجل" },
+                onFailure = { it.message ?: "تعذر حذف الفاتورة" }
+            )
         }
     }
 

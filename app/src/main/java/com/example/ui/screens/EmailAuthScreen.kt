@@ -29,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -76,18 +78,24 @@ fun EmailAuthScreen(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
+    var isRegisterMode by remember { mutableStateOf(false) }
+    var displayName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    fun submitLogin() {
+    fun submitAuth() {
         if (isLoading) return
         scope.launch {
             errorMessage = null
             isLoading = true
-            val result = EmailAuthHelper.signInWithEmail(email, password)
+            val result = if (isRegisterMode) {
+                EmailAuthHelper.registerWithEmail(displayName, email, password)
+            } else {
+                EmailAuthHelper.signInWithEmail(email, password)
+            }
             isLoading = false
             if (result is EmailAuthResult.Failure) {
                 errorMessage = result.message
@@ -143,7 +151,7 @@ fun EmailAuthScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 26.dp),
+                            .padding(horizontal = 24.dp, vertical = 24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -151,14 +159,14 @@ fun EmailAuthScreen(
                             color = Color.White,
                             shape = CircleShape,
                             shadowElevation = 6.dp,
-                            modifier = Modifier.size(68.dp)
+                            modifier = Modifier.size(64.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.Storefront,
                                     contentDescription = "متجر المصنعة",
                                     tint = EmeraldPrimary,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.size(34.dp)
                                 )
                             }
                         }
@@ -169,7 +177,7 @@ fun EmailAuthScreen(
                             textAlign = TextAlign.Center
                         )
                         Text(
-                            text = "تسجيل الدخول لحساب المتجر السحابي للمزامنة الفورية بين الأجهزة",
+                            text = "نظام صلاحيات منفصل وآمن: المدير بحسابه الخاص، وكل كاشير بحسابه الخاص",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White.copy(alpha = 0.92f),
                             textAlign = TextAlign.Center
@@ -191,16 +199,73 @@ fun EmailAuthScreen(
                         .padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
+                    // Mode Switcher: Sign In vs Create New Account
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AuthModeButton(
+                            label = "تسجيل الدخول",
+                            selected = !isRegisterMode,
+                            onClick = {
+                                isRegisterMode = false
+                                errorMessage = null
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("auth_mode_login")
+                        )
+                        AuthModeButton(
+                            label = "إنشاء حساب جديد",
+                            selected = isRegisterMode,
+                            onClick = {
+                                isRegisterMode = true
+                                errorMessage = null
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("auth_mode_register")
+                        )
+                    }
+
                     Text(
-                        text = "تسجيل الدخول بالبريد الإلكتروني",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "أدخل بريد المتجر وكلمة المرور مرة واحدة فقط على جهاز المدير وجهاز الموظف لتتزامن البيانات بينهما، وبعدها يكفي رمز الـ PIN عند الفتح.",
+                        text = if (isRegisterMode) {
+                            "للموظف الجديد: أنشئ حسابك بنفس البريد الإلكتروني الذي أضافه المدير في إعدادات المتجر، وسيرتبط حسابك تلقائياً بصلاحية الكاشير."
+                        } else {
+                            "أدخل بريدك الإلكتروني الخاص وكلمة المرور (حساب المدير منفصل عن حساب الموظف الكاشير)."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    AnimatedVisibility(visible = isRegisterMode) {
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = {
+                                displayName = it
+                                errorMessage = null
+                            },
+                            label = { Text("الاسم الكامل") },
+                            placeholder = { Text("مثال: أحمد الكاشير") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Person,
+                                    contentDescription = null,
+                                    tint = EmeraldPrimary
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !isLoading,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                imeAction = ImeAction.Next
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("display_name_input")
+                        )
+                    }
 
                     OutlinedTextField(
                         value = email,
@@ -235,7 +300,7 @@ fun EmailAuthScreen(
                             password = it
                             errorMessage = null
                         },
-                        label = { Text("كلمة المرور") },
+                        label = { Text(if (isRegisterMode) "كلمة المرور (6 أحرف على الأقل)" else "كلمة المرور") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Filled.Lock,
@@ -266,7 +331,7 @@ fun EmailAuthScreen(
                             imeAction = ImeAction.Done
                         ),
                         keyboardActions = KeyboardActions(
-                            onDone = { submitLogin() }
+                            onDone = { submitAuth() }
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
@@ -294,7 +359,7 @@ fun EmailAuthScreen(
                     Spacer(modifier = Modifier.height(2.dp))
 
                     Button(
-                        onClick = { submitLogin() },
+                        onClick = { submitAuth() },
                         enabled = !isLoading,
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -318,11 +383,11 @@ fun EmailAuthScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Login,
+                                    imageVector = if (isRegisterMode) Icons.Filled.PersonAdd else Icons.Filled.Login,
                                     contentDescription = null
                                 )
                                 Text(
-                                    text = "دخول",
+                                    text = if (isRegisterMode) "إنشاء الحساب والمتابعة" else "دخول",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -330,6 +395,36 @@ fun EmailAuthScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AuthModeButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) EmeraldPrimary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+        modifier = modifier.heightIn(min = 48.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                ),
+                color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
         }
     }
 }

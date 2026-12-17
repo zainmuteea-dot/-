@@ -10,9 +10,9 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
-import com.example.data.model.StorePinConfig
+import com.example.data.model.ShopInvite
+import com.example.data.model.ShopMember
 import com.example.data.model.UserRole
-import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 
@@ -53,20 +53,55 @@ object FirestoreMappers {
         docId.toLongOrNull() ?: docId.hashCode().toLong().let { if (it < 0) -it else it }
 
     // -------------------------------------------------------------------------
-    // Product
+    // Shop Membership & Invites
     // -------------------------------------------------------------------------
-    fun DocumentSnapshot.toProductEntity(): ProductEntity? {
+    fun DocumentSnapshot.toShopMember(): ShopMember? {
+        if (!exists()) return null
+        val uid = strVal("uid", id)
+        val role = UserRole.fromFirestoreKey(strVal("role")) ?: return null
+        return ShopMember(
+            uid = uid,
+            email = strVal("email"),
+            displayName = strVal("displayName"),
+            role = role,
+            active = boolVal("active", true),
+            addedByUid = strVal("addedByUid"),
+            createdAtMillis = timestampMillis("createdAt")
+        )
+    }
+
+    fun DocumentSnapshot.toShopInvite(): ShopInvite? {
+        if (!exists()) return null
+        val email = strVal("email", id).trim().lowercase()
+        if (email.isBlank()) return null
+        return ShopInvite(
+            shopId = strVal("shopId"),
+            shopName = strVal("shopName", "متجر المصنعة"),
+            email = email,
+            employeeName = strVal("employeeName"),
+            role = UserRole.fromFirestoreKey(strVal("role")) ?: UserRole.CASHIER,
+            status = strVal("status", "pending"),
+            invitedByUid = strVal("invitedByUid"),
+            createdAtMillis = timestampMillis("createdAt")
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Product (Cashier-Safe Catalog) & ProductCost (Manager-Only)
+    // -------------------------------------------------------------------------
+    fun DocumentSnapshot.toProductEntity(wholesalePriceOverride: Double? = null): ProductEntity? {
         val name = strVal("name")
             .ifBlank { strVal("productName") }
             .ifBlank { strVal("title") }
             .trim()
         if (name.isBlank()) return null
+        val resolvedWholesale = wholesalePriceOverride ?: doubleVal("wholesalePrice", 0.0)
         return ProductEntity(
             id = docIdToLong(id),
             name = name,
             category = strVal("category", "STATIONERY"),
-            wholesalePrice = doubleVal("wholesalePrice"),
-            retailPrice = doubleVal("retailPrice"),
+            wholesalePrice = resolvedWholesale.coerceAtLeast(0.0),
+            retailPrice = doubleVal("retailPrice").coerceAtLeast(0.0),
             stockQuantity = intVal("stockQuantity").coerceAtLeast(0),
             barcode = strVal("barcode"),
             imagePath = strVal("imagePath").takeIf { it.isNotBlank() },
@@ -76,10 +111,16 @@ object FirestoreMappers {
         )
     }
 
+    fun DocumentSnapshot.toProductCostValue(): Double =
+        doubleVal("wholesalePrice", 0.0).coerceAtLeast(0.0)
+
+    /**
+     * Cashier-safe product create payload — strictly excludes wholesalePrice so
+     * wholesale costs are never readable by Cashier accounts.
+     */
     fun productCreateMap(product: ProductEntity): Map<String, Any> = mapOf(
         "name" to product.name.trim().take(150),
         "category" to product.category.trim().take(40).ifBlank { "STATIONERY" },
-        "wholesalePrice" to product.wholesalePrice.coerceAtLeast(0.0),
         "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
         "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
         "barcode" to product.barcode.trim().take(80),
@@ -93,7 +134,6 @@ object FirestoreMappers {
     fun productUpdateMap(product: ProductEntity): Map<String, Any> = mapOf(
         "name" to product.name.trim().take(150),
         "category" to product.category.trim().take(40).ifBlank { "STATIONERY" },
-        "wholesalePrice" to product.wholesalePrice.coerceAtLeast(0.0),
         "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
         "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
         "barcode" to product.barcode.trim().take(80),
@@ -103,8 +143,19 @@ object FirestoreMappers {
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
+    fun productCostCreateMap(wholesalePrice: Double): Map<String, Any> = mapOf(
+        "wholesalePrice" to wholesalePrice.coerceAtLeast(0.0),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
+    fun productCostUpdateMap(wholesalePrice: Double): Map<String, Any> = mapOf(
+        "wholesalePrice" to wholesalePrice.coerceAtLeast(0.0),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
     // -------------------------------------------------------------------------
-    // Sale
+    // Sale (Manager-Only Read/Delete; Member Create)
     // -------------------------------------------------------------------------
     fun DocumentSnapshot.toSaleEntity(): SaleEntity? {
         val productName = strVal("productName")
@@ -123,7 +174,7 @@ object FirestoreMappers {
         )
     }
 
-    fun saleCreateMap(sale: SaleEntity): Map<String, Any> = mapOf(
+    fun saleCreateMap(sale: SaleEntity, cashierUid: String): Map<String, Any> = mapOf(
         "productId" to sale.productId.coerceAtLeast(0L),
         "productName" to sale.productName.trim().take(150),
         "quantitySold" to sale.quantitySold.coerceAtLeast(1),
@@ -131,15 +182,15 @@ object FirestoreMappers {
         "unitRetailPrice" to sale.unitRetailPrice.coerceAtLeast(0.0),
         "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
         "totalProfit" to sale.totalProfit,
-        "cashierName" to sale.cashierName.trim().take(80).ifBlank { "الكاشير" },
+        "cashierName" to sale.cashierName.trim().take(120).ifBlank { "الكاشير" },
+        "cashierUid" to cashierUid,
         "soldAt" to sale.soldAt.coerceAtLeast(1L),
         "createdAt" to FieldValue.serverTimestamp()
     )
 
     // -------------------------------------------------------------------------
-    // Invoice + Embedded Items
+    // Invoice + Embedded Items (Profit-Free Receipt Shared with Cashier)
     // -------------------------------------------------------------------------
-    @Suppress("UNCHECKED_CAST")
     fun DocumentSnapshot.toInvoiceWithItems(): InvoiceWithItems? {
         val invoiceNumber = strVal("invoiceNumber")
         if (invoiceNumber.isBlank()) return null
@@ -152,7 +203,7 @@ object FirestoreMappers {
             subtotal = doubleVal("subtotal"),
             discount = doubleVal("discount"),
             totalAmount = doubleVal("totalAmount"),
-            totalProfit = doubleVal("totalProfit"),
+            totalProfit = 0.0,
             itemCount = intVal("itemCount", 1),
             cashierName = strVal("cashierName", "الكاشير"),
             notes = strVal("notes"),
@@ -168,25 +219,31 @@ object FirestoreMappers {
                 productId = (map["productId"] as? Number)?.toLong() ?: 0L,
                 productName = (map["productName"] as? String).orEmpty(),
                 quantity = (map["quantity"] as? Number)?.toInt() ?: 1,
-                unitWholesalePrice = (map["unitWholesalePrice"] as? Number)?.toDouble() ?: 0.0,
+                unitWholesalePrice = 0.0,
                 unitRetailPrice = (map["unitRetailPrice"] as? Number)?.toDouble() ?: 0.0,
                 lineTotal = (map["lineTotal"] as? Number)?.toDouble() ?: 0.0,
-                lineProfit = (map["lineProfit"] as? Number)?.toDouble() ?: 0.0
+                lineProfit = 0.0
             )
         }
         return InvoiceWithItems(invoice = invoice, items = items)
     }
 
-    fun invoiceCreateMap(invoice: InvoiceEntity, items: List<InvoiceItemEntity>): Map<String, Any> {
+    /**
+     * Profit-free invoice payload (excludes wholesalePrice and totalProfit so
+     * Cashier can view receipt history without accessing any cost or profit data).
+     */
+    fun invoiceCreateMap(
+        invoice: InvoiceEntity,
+        items: List<InvoiceItemEntity>,
+        cashierUid: String
+    ): Map<String, Any> {
         val itemMaps = items.take(50).map { line ->
             mapOf(
                 "productId" to line.productId.coerceAtLeast(0L),
                 "productName" to line.productName.trim().take(150),
                 "quantity" to line.quantity.coerceAtLeast(1),
-                "unitWholesalePrice" to line.unitWholesalePrice.coerceAtLeast(0.0),
                 "unitRetailPrice" to line.unitRetailPrice.coerceAtLeast(0.0),
-                "lineTotal" to line.lineTotal.coerceAtLeast(0.0),
-                "lineProfit" to line.lineProfit
+                "lineTotal" to line.lineTotal.coerceAtLeast(0.0)
             )
         }
         return mapOf(
@@ -196,9 +253,9 @@ object FirestoreMappers {
             "subtotal" to invoice.subtotal.coerceAtLeast(0.0),
             "discount" to invoice.discount.coerceAtLeast(0.0),
             "totalAmount" to invoice.totalAmount.coerceAtLeast(0.0),
-            "totalProfit" to invoice.totalProfit,
             "itemCount" to invoice.itemCount.coerceAtLeast(1),
-            "cashierName" to invoice.cashierName.trim().take(80).ifBlank { "الكاشير" },
+            "cashierName" to invoice.cashierName.trim().take(120).ifBlank { "الكاشير" },
+            "cashierUid" to cashierUid,
             "notes" to invoice.notes.trim().take(500),
             "items" to itemMaps,
             "createdAtMillis" to invoice.createdAt.coerceAtLeast(1L),
@@ -253,6 +310,23 @@ object FirestoreMappers {
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
+    /**
+     * Cashier-allowed debt payment update (strictly matches Firestore cashier rule:
+     * only payment progress fields, never tampering with customerName or debt amount).
+     */
+    fun debtPaymentProgressUpdateMap(
+        paidAmount: Double,
+        isPaid: Boolean,
+        lastPaymentMethod: String,
+        lastPaidAt: Long
+    ): Map<String, Any> = mapOf(
+        "paidAmount" to paidAmount.coerceAtLeast(0.0),
+        "isPaid" to isPaid,
+        "lastPaymentMethod" to lastPaymentMethod.trim().take(40),
+        "lastPaidAt" to lastPaidAt.coerceAtLeast(0L),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
+
     fun DocumentSnapshot.toDebtPaymentEntity(): DebtPaymentEntity? {
         val customerName = strVal("customerName")
         if (customerName.isBlank()) return null
@@ -280,7 +354,7 @@ object FirestoreMappers {
     )
 
     // -------------------------------------------------------------------------
-    // Supplier, Supplier Debt & Supplier Payments
+    // Supplier, Supplier Debt & Supplier Payments (Manager-Only)
     // -------------------------------------------------------------------------
     fun DocumentSnapshot.toSupplierEntity(): SupplierEntity? {
         val name = strVal("name")
@@ -389,35 +463,5 @@ object FirestoreMappers {
         "notes" to payment.notes.trim().take(500),
         "paidAt" to payment.paidAt.coerceAtLeast(1L),
         "createdAt" to FieldValue.serverTimestamp()
-    )
-
-    // -------------------------------------------------------------------------
-    // Store PIN Config
-    // -------------------------------------------------------------------------
-    fun DocumentSnapshot.toStorePinConfig(): StorePinConfig? {
-        if (!exists()) return null
-        val manager = strVal("managerPin", UserRole.MANAGER.defaultPin)
-        val cashier = strVal("cashierPin", UserRole.CASHIER.defaultPin)
-        val inventory = strVal("inventoryPin", UserRole.INVENTORY.defaultPin)
-        return StorePinConfig(
-            managerPin = manager,
-            cashierPin = cashier,
-            inventoryPin = inventory
-        )
-    }
-
-    fun pinsCreateMap(config: StorePinConfig): Map<String, Any> = mapOf(
-        "managerPin" to config.managerPin.trim(),
-        "cashierPin" to config.cashierPin.trim(),
-        "inventoryPin" to config.inventoryPin.trim(),
-        "createdAt" to FieldValue.serverTimestamp(),
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
-
-    fun pinsUpdateMap(config: StorePinConfig): Map<String, Any> = mapOf(
-        "managerPin" to config.managerPin.trim(),
-        "cashierPin" to config.cashierPin.trim(),
-        "inventoryPin" to config.inventoryPin.trim(),
-        "updatedAt" to FieldValue.serverTimestamp()
     )
 }

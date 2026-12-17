@@ -8,7 +8,7 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierWithDebts
 import com.example.data.model.AppTab
-import com.example.data.model.StorePinConfig
+import com.example.data.model.DevicePinValidator
 import com.example.data.model.UserRole
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.FinancialReportCalculator
@@ -156,16 +156,30 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun storePinConfig_resolvesSingleCashierDirectlyWithLimitedPermissions() {
-    val config = StorePinConfig()
-    assertEquals(UserRole.MANAGER, config.resolveRole("1111"))
-    assertEquals(UserRole.CASHIER, config.resolveRole("2222"))
-    assertEquals(UserRole.INVENTORY, config.resolveRole("3333"))
-    assertEquals(null, config.resolveRole("123"))
+  fun userRoleAndLocalDevicePin_enforceStrictCashierPermissionsAndRejectWeakPins() {
+    // Weak/default PINs MUST be rejected
+    assertTrue(DevicePinValidator.validateNewPin("1111") != null)
+    assertTrue(DevicePinValidator.validateNewPin("2222") != null)
+    assertTrue(DevicePinValidator.validateNewPin("3333") != null)
+    assertTrue(DevicePinValidator.validateNewPin("0000") != null)
+    assertTrue(DevicePinValidator.validateNewPin("1234") != null)
+    assertTrue(DevicePinValidator.validateNewPin("123") != null)
+    // Custom strong PIN accepted
+    assertEquals(null, DevicePinValidator.validateNewPin("4829"))
 
+    // Strict Cashier vs Manager RBAC
     assertEquals(listOf(AppTab.SALES, AppTab.DEBTS), UserRole.CASHIER.allowedTabs)
     assertFalse(UserRole.CASHIER.canDeleteRecords)
     assertFalse(UserRole.CASHIER.canManageInventory)
+    assertFalse(UserRole.CASHIER.canViewProfits)
+    assertFalse(UserRole.CASHIER.canManageSuppliers)
+    assertFalse(UserRole.CASHIER.canManageTeam)
+    assertFalse(UserRole.CASHIER.canAccessSettings)
+
+    assertTrue(UserRole.MANAGER.canViewProfits)
+    assertTrue(UserRole.MANAGER.canManageTeam)
+    assertTrue(UserRole.MANAGER.canDeleteRecords)
+    assertTrue(UserRole.MANAGER.canAccessSettings)
   }
 
   @Test

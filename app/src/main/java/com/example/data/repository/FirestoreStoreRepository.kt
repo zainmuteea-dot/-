@@ -3,23 +3,23 @@ package com.example.data.repository
 import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.firebase.FirestoreMappers.debtCreateMap
 import com.example.data.firebase.FirestoreMappers.debtPaymentCreateMap
+import com.example.data.firebase.FirestoreMappers.debtPaymentProgressUpdateMap
 import com.example.data.firebase.FirestoreMappers.debtUpdateMap
 import com.example.data.firebase.FirestoreMappers.invoiceCreateMap
-import com.example.data.firebase.FirestoreMappers.pinsCreateMap
-import com.example.data.firebase.FirestoreMappers.pinsUpdateMap
+import com.example.data.firebase.FirestoreMappers.productCostCreateMap
+import com.example.data.firebase.FirestoreMappers.productCostUpdateMap
 import com.example.data.firebase.FirestoreMappers.productCreateMap
 import com.example.data.firebase.FirestoreMappers.productUpdateMap
 import com.example.data.firebase.FirestoreMappers.saleCreateMap
 import com.example.data.firebase.FirestoreMappers.toDebtEntity
 import com.example.data.firebase.FirestoreMappers.toDebtPaymentEntity
 import com.example.data.firebase.FirestoreMappers.toInvoiceWithItems
+import com.example.data.firebase.FirestoreMappers.toProductCostValue
 import com.example.data.firebase.FirestoreMappers.toProductEntity
 import com.example.data.firebase.FirestoreMappers.toSaleEntity
-import com.example.data.firebase.FirestoreMappers.toStorePinConfig
 import com.example.data.firebase.OperationType
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
-import com.example.data.local.DebtWithPayments
 import com.example.data.local.InvoiceEntity
 import com.example.data.local.InvoiceItemEntity
 import com.example.data.local.InvoiceWithItems
@@ -28,8 +28,10 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
+import android.util.Log
 import com.example.data.model.DebtPaymentMethod
-import com.example.data.model.StorePinConfig
+import com.example.data.model.ProductCategory
+import com.example.data.model.UserRole
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -38,7 +40,6 @@ import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
-import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -46,10 +47,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -59,12 +61,16 @@ import java.util.concurrent.atomic.AtomicLong
 
 class FirestoreStoreRepository(
     internal val db: FirebaseFirestore,
-    private val userId: String,
+    internal val shopId: String,
+    internal val userId: String,
+    internal val userRole: UserRole,
     private val imageStorage: ProductImageStorage,
     internal val isOnlineProvider: () -> Boolean
 ) : StoreDataSource {
     private val idCounter = AtomicLong(1L)
     private val productDocIds = ConcurrentHashMap<Long, String>()
+    private val latestCostsByDocId = ConcurrentHashMap<String, Double>()
+    private val latestCostsByNumericId = ConcurrentHashMap<Long, Double>()
 
     private val _hasPendingWrites = MutableStateFlow(false)
     override val hasPendingWrites: StateFlow<Boolean> = _hasPendingWrites.asStateFlow()
@@ -83,8 +89,14 @@ class FirestoreStoreRepository(
         return activeUid
     }
 
-    internal fun userRoot(): DocumentReference = db.collection("users").document(userId)
-    internal fun col(name: String): CollectionReference = userRoot().collection(name)
+    internal fun requireManager(actionArabic: String) {
+        if (userRole != UserRole.MANAGER) {
+            throw SecurityException("$actionArabic متاح للمدير فقط")
+        }
+    }
+
+    internal fun shopRoot(): DocumentReference = db.collection("shops").document(shopId)
+    internal fun col(name: String): CollectionReference = shopRoot().collection(name)
     internal fun generateNumericId(): Long =
         (System.currentTimeMillis() * 1000L) + (idCounter.getAndIncrement() % 1000L)
 
@@ -102,46 +114,111 @@ class FirestoreStoreRepository(
         }
     }
 
-    private val _refreshedProducts = MutableStateFlow<List<ProductEntity>?>(null)
-
-    private fun parseProductSnapshots(documents: List<com.google.firebase.firestore.DocumentSnapshot>): List<ProductEntity> {
+    private fun parseProductSnapshots(
+        documents: List<com.google.firebase.firestore.DocumentSnapshot>,
+        costsByDocId: Map<String, Double>
+    ): List<ProductEntity> {
         return documents.mapNotNull { doc ->
-            doc.toProductEntity()?.also { entity ->
+            val cost = if (userRole == UserRole.MANAGER) {
+                costsByDocId[doc.id] ?: latestCostsByDocId[doc.id] ?: 0.0
+            } else {
+                0.0
+            }
+            doc.toProductEntity(wholesalePriceOverride = cost)?.also { entity ->
                 productDocIds[entity.id] = doc.id
             }
         }.sortedBy { it.name.lowercase(Locale.getDefault()) }
     }
 
     // -------------------------------------------------------------------------
-    // Real-time Firestore Streams (strictly scoped to store UID; shared across all PIN roles)
-    // Single unified product path: users/{uid}/products
+    // Single Unified Real-time Product Stream (Scoped strictly to shops/{shopId}/products)
+    // BOTH Manager and Cashier execute the EXACT same query path:
+    //   db.collection("shops").document(shopId).collection("products")
+    // For Manager ONLY, product_costs is merged as a non-blocking enrichment stream
+    // with onStart + catch so it can NEVER stall or hide products.
     // -------------------------------------------------------------------------
-    private val liveProductsStream: Flow<List<ProductEntity>> = col("products")
-        .snapshots(MetadataChanges.INCLUDE)
-        .map { snap ->
-            markPending(snap.metadata.hasPendingWrites())
-            val parsed = parseProductSnapshots(snap.documents)
-            // Never clobber already-loaded products with an empty cold-cache snapshot while server sync is pending
-            val currentCached = _refreshedProducts.value
-            if (parsed.isEmpty() && snap.metadata.isFromCache && !currentCached.isNullOrEmpty()) {
-                currentCached
-            } else {
-                _refreshedProducts.value = parsed
-                parsed
-            }
+    private val nonBlockingCostsFlow: Flow<Map<String, Double>> =
+        if (userRole == UserRole.MANAGER) {
+            col("product_costs")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    val map = HashMap<String, Double>(snap.documents.size)
+                    snap.documents.forEach { doc ->
+                        val cost = doc.toProductCostValue()
+                        map[doc.id] = cost
+                        latestCostsByDocId[doc.id] = cost
+                        doc.id.toLongOrNull()?.let { latestCostsByNumericId[it] = cost }
+                    }
+                    map as Map<String, Double>
+                }
+                .onStart { emit(latestCostsByDocId.toMap()) }
+                .catch { ex ->
+                    Log.w(
+                        "FirestoreStoreRepo",
+                        "Non-fatal product_costs listener fallback for shopId=$shopId",
+                        ex
+                    )
+                    emit(latestCostsByDocId.toMap())
+                }
+        } else {
+            flowOf(emptyMap())
         }
 
-    override val products: Flow<List<ProductEntity>> = merge(
-        liveProductsStream,
-        _refreshedProducts.filterNotNull()
-    )
+    private fun observeShopProducts(): Flow<List<ProductEntity>> {
+        val sharedProductsFlow = col("products")
+            .snapshots(MetadataChanges.INCLUDE)
+            .onStart {
+                Log.i(
+                    "FirestoreStoreRepo",
+                    "Observing unified products path=shops/$shopId/products role=${userRole.firestoreKey} uid=$userId"
+                )
+            }
+            .map { snap ->
+                markPending(snap.metadata.hasPendingWrites())
+                snap.documents
+            }
 
-    override val allSales: Flow<List<SaleEntity>> = col("sales")
-        .snapshots(MetadataChanges.INCLUDE)
-        .map { snap ->
-            if (snap.metadata.hasPendingWrites()) markPending(true)
-            snap.documents.mapNotNull { it.toSaleEntity() }
-                .sortedByDescending { it.soldAt }
+        return combine(
+            sharedProductsFlow,
+            nonBlockingCostsFlow
+        ) { docs, costs ->
+            parseProductSnapshots(docs, costs)
+        }
+    }
+
+    override val products: Flow<List<ProductEntity>> = observeShopProducts()
+
+    // Sales & realized profits are Manager-only reads; Cashier never attaches a listener here.
+    override val allSales: Flow<List<SaleEntity>> =
+        if (userRole == UserRole.MANAGER) {
+            combine(
+                col("sales").snapshots(MetadataChanges.INCLUDE),
+                nonBlockingCostsFlow
+            ) { snap, costsByDoc ->
+                if (snap.metadata.hasPendingWrites()) markPending(true)
+                snap.documents.mapNotNull { doc ->
+                    val sale = doc.toSaleEntity() ?: return@mapNotNull null
+                    // Cashier sales store unitWholesalePrice = 0.0 (cashier has no cost access);
+                    // enrich realized profit accurately on Manager side using product_costs.
+                    if (sale.unitWholesalePrice <= 0.0 && sale.totalProfit == 0.0) {
+                        val docId = productDocIds[sale.productId] ?: sale.productId.toString()
+                        val cost = costsByDoc[docId] ?: latestCostsByNumericId[sale.productId] ?: 0.0
+                        if (cost > 0.0) {
+                            val realizedProfit = sale.totalAmount - (cost * sale.quantitySold)
+                            sale.copy(
+                                unitWholesalePrice = cost,
+                                totalProfit = realizedProfit
+                            )
+                        } else {
+                            sale
+                        }
+                    } else {
+                        sale
+                    }
+                }.sortedByDescending { it.soldAt }
+            }
+        } else {
+            flowOf(emptyList())
         }
 
     override val invoicesWithItems: Flow<List<InvoiceWithItems>> = col("invoices")
@@ -176,31 +253,41 @@ class FirestoreStoreRepository(
     override val supplierPaymentsList: Flow<List<SupplierPaymentEntity>>
         get() = suppliers.supplierPayments
 
-    override val pinConfigFlow: Flow<StorePinConfig?> = col("store_config")
-        .document("pins")
-        .snapshots(MetadataChanges.INCLUDE)
-        .map { snap -> snap.toStorePinConfig() }
-
     // -------------------------------------------------------------------------
-    // Products
+    // Products (Manager CRUD: writes products + product_costs atomically)
     // -------------------------------------------------------------------------
     override suspend fun saveProduct(product: ProductEntity, previousImagePath: String?): Result<Unit> {
-        val uid = try {
+        try {
+            requireManager("إضافة أو تعديل الأصناف")
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
         val isCreate = product.id == 0L
         val docId = if (isCreate) generateNumericId().toString() else resolveProductDocId(product.id)
-        val path = "users/$uid/products/$docId"
+        val path = "shops/$shopId/products/$docId"
         return try {
-            val docRef = col("products").document(docId)
-            val task = if (isCreate) {
-                docRef.set(productCreateMap(product))
+            val productRef = col("products").document(docId)
+            val costRef = col("product_costs").document(docId)
+            val batch = db.batch()
+            if (isCreate) {
+                batch.set(productRef, productCreateMap(product))
+                batch.set(costRef, productCostCreateMap(product.wholesalePrice))
             } else {
-                docRef.update(productUpdateMap(product))
+                batch.update(productRef, productUpdateMap(product))
+                val costExists = runCatching { costRef.get().await().exists() }.getOrDefault(false)
+                if (costExists) {
+                    batch.update(costRef, productCostUpdateMap(product.wholesalePrice))
+                } else {
+                    batch.set(costRef, productCostCreateMap(product.wholesalePrice))
+                }
             }
-            task.awaitOrQueueOffline(if (isCreate) OperationType.CREATE else OperationType.UPDATE, path)
+            batch.commit().awaitOrQueueOffline(
+                if (isCreate) OperationType.CREATE else OperationType.UPDATE,
+                path
+            )
+            latestCostsByDocId[docId] = product.wholesalePrice.coerceAtLeast(0.0)
+            docId.toLongOrNull()?.let { latestCostsByNumericId[it] = product.wholesalePrice.coerceAtLeast(0.0) }
             if (previousImagePath != null && previousImagePath != product.imagePath) {
                 imageStorage.deleteLocalImageIfOwned(previousImagePath)
             }
@@ -218,18 +305,22 @@ class FirestoreStoreRepository(
     }
 
     override suspend fun deleteProduct(product: ProductEntity): Result<Unit> {
-        val uid = try {
+        try {
+            requireManager("حذف الأصناف")
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
         val docId = resolveProductDocId(product.id)
-        val path = "users/$uid/products/$docId"
+        val path = "shops/$shopId/products/$docId"
         return try {
-            col("products").document(docId)
-                .delete()
-                .awaitOrQueueOffline(OperationType.DELETE, path)
+            val batch = db.batch()
+            batch.delete(col("products").document(docId))
+            batch.delete(col("product_costs").document(docId))
+            batch.commit().awaitOrQueueOffline(OperationType.DELETE, path)
             productDocIds.remove(product.id)
+            latestCostsByDocId.remove(docId)
+            latestCostsByNumericId.remove(product.id)
             imageStorage.deleteLocalImageIfOwned(product.imagePath)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -241,7 +332,7 @@ class FirestoreStoreRepository(
     }
 
     // -------------------------------------------------------------------------
-    // Sales & POS Invoices
+    // Sales & POS Invoices (Manager & Cashier)
     // -------------------------------------------------------------------------
     override suspend fun sellProduct(
         productId: Long,
@@ -259,10 +350,17 @@ class FirestoreStoreRepository(
             return Result.failure(e)
         }
         val docId = resolveProductDocId(productId)
-        val path = "users/$uid/products/$docId"
+        val path = "shops/$shopId/products/$docId"
         return try {
             val productRef = col("products").document(docId)
-            val current = productRef.get().await().toProductEntity()
+            val wholesaleCost = if (userRole == UserRole.MANAGER) {
+                latestCostsByDocId[docId] ?: runCatching {
+                    col("product_costs").document(docId).get().await().toProductCostValue()
+                }.getOrDefault(0.0)
+            } else {
+                0.0
+            }
+            val current = productRef.get().await().toProductEntity(wholesalePriceOverride = wholesaleCost)
                 ?: throw IllegalStateException("الصنف غير موجود")
             if (current.stockQuantity < quantitySold) {
                 throw IllegalStateException("الكمية المتوفرة في المخزون غير كافية (${current.stockQuantity})")
@@ -271,7 +369,11 @@ class FirestoreStoreRepository(
             val now = System.currentTimeMillis()
             val remaining = current.stockQuantity - quantitySold
             val totalAmount = current.retailPrice * quantitySold
-            val saleProfit = current.unitProfit * quantitySold
+            val saleProfit = if (userRole == UserRole.MANAGER) {
+                current.unitProfit * quantitySold
+            } else {
+                0.0
+            }
 
             val batch = db.batch()
             batch.update(
@@ -286,17 +388,18 @@ class FirestoreStoreRepository(
             batch.set(
                 col("sales").document(saleDocId),
                 saleCreateMap(
-                    SaleEntity(
+                    sale = SaleEntity(
                         productId = current.id,
                         productName = current.name,
                         quantitySold = quantitySold,
-                        unitWholesalePrice = current.wholesalePrice,
+                        unitWholesalePrice = if (userRole == UserRole.MANAGER) current.wholesalePrice else 0.0,
                         unitRetailPrice = current.retailPrice,
                         totalAmount = totalAmount,
                         totalProfit = saleProfit,
                         cashierName = cashierName,
                         soldAt = now
-                    )
+                    ),
+                    cashierUid = uid
                 )
             )
 
@@ -362,7 +465,7 @@ class FirestoreStoreRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/invoices"
+        val path = "shops/$shopId/invoices"
         return try {
             val now = System.currentTimeMillis()
             val batch = db.batch()
@@ -382,7 +485,14 @@ class FirestoreStoreRepository(
                 }
                 val productDocId = resolveProductDocId(requestItem.productId)
                 val productRef = col("products").document(productDocId)
-                val product = productRef.get().await().toProductEntity()
+                val wholesaleCost = if (userRole == UserRole.MANAGER) {
+                    latestCostsByDocId[productDocId] ?: runCatching {
+                        col("product_costs").document(productDocId).get().await().toProductCostValue()
+                    }.getOrDefault(0.0)
+                } else {
+                    0.0
+                }
+                val product = productRef.get().await().toProductEntity(wholesalePriceOverride = wholesaleCost)
                     ?: throw IllegalStateException("أحد الأصناف لم يعد موجوداً في المخزون")
                 val isPackSale = requestItem.isPack && product.packSize > 1
                 val unitsPerStep = if (isPackSale) product.packSize else 1
@@ -393,6 +503,7 @@ class FirestoreStoreRepository(
                         "الكمية المتوفرة من \"${product.name}\" هي ${product.stockQuantity} فقط"
                     )
                 }
+                // Cashier Firestore rule strictly allows ONLY stockQuantity (decreasing) + updatedAt
                 batch.update(
                     productRef,
                     mapOf(
@@ -403,8 +514,8 @@ class FirestoreStoreRepository(
 
                 val unitSellingPrice = if (isPackSale) product.effectivePackPrice else product.retailPrice
                 val lineTotal = unitSellingPrice * requestItem.quantity
-                val lineCost = product.wholesalePrice * totalBaseUnits
-                val lineProfit = lineTotal - lineCost
+                val lineCost = if (userRole == UserRole.MANAGER) product.wholesalePrice * totalBaseUnits else 0.0
+                val lineProfit = if (userRole == UserRole.MANAGER) lineTotal - lineCost else 0.0
                 val lineDisplayName = if (isPackSale) {
                     "${product.name} (باكت ×${product.packSize})"
                 } else {
@@ -421,13 +532,13 @@ class FirestoreStoreRepository(
                         productId = product.id,
                         productName = lineDisplayName,
                         quantity = requestItem.quantity,
-                        unitWholesalePrice = product.wholesalePrice * unitsPerStep,
+                        unitWholesalePrice = 0.0,
                         unitRetailPrice = unitSellingPrice,
                         lineTotal = lineTotal,
                         lineProfit = lineProfit
                     ),
                     baseUnitsSold = totalBaseUnits,
-                    baseUnitWholesale = product.wholesalePrice
+                    baseUnitWholesale = if (userRole == UserRole.MANAGER) product.wholesalePrice else 0.0
                 )
             }
 
@@ -436,7 +547,7 @@ class FirestoreStoreRepository(
             }
 
             val netTotal = (subtotal - discount).coerceAtLeast(0.0)
-            val netProfit = grossProfit - discount
+            val netProfit = if (userRole == UserRole.MANAGER) grossProfit - discount else 0.0
             val invoiceNumber = generateInvoiceNumber(now)
             val invoiceId = generateNumericId()
             val linkedItems = resolvedEntries.map { it.invoiceItem.copy(invoiceId = invoiceId) }
@@ -449,7 +560,7 @@ class FirestoreStoreRepository(
                 subtotal = subtotal,
                 discount = discount,
                 totalAmount = netTotal,
-                totalProfit = netProfit,
+                totalProfit = 0.0,
                 itemCount = totalUnits,
                 cashierName = cashierName,
                 notes = notes.trim(),
@@ -458,7 +569,7 @@ class FirestoreStoreRepository(
 
             batch.set(
                 col("invoices").document(invoiceId.toString()),
-                invoiceCreateMap(invoiceEntity, linkedItems)
+                invoiceCreateMap(invoiceEntity, linkedItems, cashierUid = uid)
             )
 
             val discountRatio = if (subtotal > 0.0) discount / subtotal else 0.0
@@ -475,17 +586,18 @@ class FirestoreStoreRepository(
                 batch.set(
                     col("sales").document(saleId.toString()),
                     saleCreateMap(
-                        SaleEntity(
+                        sale = SaleEntity(
                             productId = line.productId,
                             productName = line.productName,
                             quantitySold = entry.baseUnitsSold,
                             unitWholesalePrice = entry.baseUnitWholesale,
                             unitRetailPrice = effectiveBaseUnitRetail,
                             totalAmount = netLineTotal,
-                            totalProfit = line.lineProfit - lineDiscount,
+                            totalProfit = if (userRole == UserRole.MANAGER) line.lineProfit - lineDiscount else 0.0,
                             cashierName = cashierName,
                             soldAt = now
-                        )
+                        ),
+                        cashierUid = uid
                     )
                 )
             }
@@ -527,12 +639,13 @@ class FirestoreStoreRepository(
     }
 
     override suspend fun deleteInvoice(invoiceId: Long): Result<Unit> {
-        val uid = try {
+        try {
+            requireManager("حذف الفواتير")
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/invoices/$invoiceId"
+        val path = "shops/$shopId/invoices/$invoiceId"
         return try {
             col("invoices").document(invoiceId.toString())
                 .delete()
@@ -550,8 +663,11 @@ class FirestoreStoreRepository(
     // Customer Debts & Payments
     // -------------------------------------------------------------------------
     override suspend fun saveDebt(debt: DebtEntity): Result<Unit> {
-        val uid = try {
+        try {
             requireUserId()
+            if (debt.id != 0L && userRole != UserRole.MANAGER) {
+                throw SecurityException("تعديل بيانات الدين متاح للمدير فقط")
+            }
         } catch (e: Exception) {
             return Result.failure(e)
         }
@@ -562,7 +678,7 @@ class FirestoreStoreRepository(
         )
         val isCreate = cleaned.id == 0L
         val docId = if (isCreate) generateNumericId().toString() else cleaned.id.toString()
-        val path = "users/$uid/debts/$docId"
+        val path = "shops/$shopId/debts/$docId"
         return try {
             val docRef = col("debts").document(docId)
             val task = if (isCreate) {
@@ -594,12 +710,12 @@ class FirestoreStoreRepository(
         if (amountPaid <= 0.0) {
             return Result.failure(IllegalArgumentException("مبلغ السداد يجب أن يكون أكبر من 0"))
         }
-        val uid = try {
+        try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/debts/$debtId"
+        val path = "shops/$shopId/debts/$debtId"
         return try {
             val debtRef = col("debts").document(debtId.toString())
             val current = debtRef.get().await().toDebtEntity()
@@ -634,15 +750,14 @@ class FirestoreStoreRepository(
                     )
                 )
             )
+            // Uses payment-progress-only patch so BOTH Manager and Cashier satisfy strict Firestore rules
             batch.update(
                 debtRef,
-                debtUpdateMap(
-                    current.copy(
-                        paidAmount = finalPaidAmount,
-                        isPaid = fullyPaid,
-                        lastPaymentMethod = method.storageKey,
-                        lastPaidAt = now
-                    )
+                debtPaymentProgressUpdateMap(
+                    paidAmount = finalPaidAmount,
+                    isPaid = fullyPaid,
+                    lastPaymentMethod = method.storageKey,
+                    lastPaidAt = now
                 )
             )
             batch.commit().awaitOrQueueOffline(OperationType.WRITE, path)
@@ -665,12 +780,13 @@ class FirestoreStoreRepository(
     }
 
     override suspend fun deleteDebtPayment(paymentId: Long): Result<Unit> {
-        val uid = try {
+        try {
+            requireManager("حذف دفعات السداد")
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/debt_payments/$paymentId"
+        val path = "shops/$shopId/debt_payments/$paymentId"
         return try {
             val paymentRef = col("debt_payments").document(paymentId.toString())
             val payment = paymentRef.get().await().toDebtPaymentEntity() ?: return Result.success(Unit)
@@ -714,12 +830,15 @@ class FirestoreStoreRepository(
     }
 
     override suspend fun setDebtPaid(debtId: Long, isPaid: Boolean): Result<Unit> {
-        val uid = try {
+        try {
             requireUserId()
+            if (!isPaid && userRole != UserRole.MANAGER) {
+                throw SecurityException("إعادة فتح الدين وحذف السداد متاح للمدير فقط")
+            }
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/debts/$debtId"
+        val path = "shops/$shopId/debts/$debtId"
         return try {
             val debtRef = col("debts").document(debtId.toString())
             val current = debtRef.get().await().toDebtEntity() ?: return Result.success(Unit)
@@ -746,13 +865,11 @@ class FirestoreStoreRepository(
                 }
                 batch.update(
                     debtRef,
-                    debtUpdateMap(
-                        current.copy(
-                            paidAmount = current.amount,
-                            isPaid = true,
-                            lastPaymentMethod = current.lastPaymentMethod.ifBlank { DebtPaymentMethod.CASH.storageKey },
-                            lastPaidAt = now
-                        )
+                    debtPaymentProgressUpdateMap(
+                        paidAmount = current.amount,
+                        isPaid = true,
+                        lastPaymentMethod = current.lastPaymentMethod.ifBlank { DebtPaymentMethod.CASH.storageKey },
+                        lastPaidAt = now
                     )
                 )
             } else {
@@ -797,12 +914,13 @@ class FirestoreStoreRepository(
     }
 
     override suspend fun deleteDebt(debtId: Long): Result<Unit> {
-        val uid = try {
+        try {
+            requireManager("حذف الديون")
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/debts/$debtId"
+        val path = "shops/$shopId/debts/$debtId"
         return try {
             val childPayments = col("debt_payments")
                 .whereEqualTo("debtId", debtId)
@@ -823,7 +941,7 @@ class FirestoreStoreRepository(
     }
 
     // -------------------------------------------------------------------------
-    // Suppliers Delegated to StoreDataSource
+    // Suppliers Delegated to StoreDataSource (Manager-Only)
     // -------------------------------------------------------------------------
     override suspend fun saveSupplier(supplier: SupplierEntity): Result<Long> =
         suppliers.saveSupplier(supplier)
@@ -849,54 +967,39 @@ class FirestoreStoreRepository(
     override suspend fun deleteSupplierPayment(paymentId: Long): Result<Unit> =
         suppliers.deleteSupplierPayment(paymentId)
 
-    // -------------------------------------------------------------------------
-    // Role PIN Config (Synced across phones)
-    // -------------------------------------------------------------------------
-    override suspend fun savePinConfig(config: StorePinConfig): Result<Unit> {
-        val validationError = config.validate()
-        if (validationError != null) {
-            return Result.failure(IllegalArgumentException(validationError))
-        }
-        val uid = try {
-            requireUserId()
-        } catch (e: Exception) {
-            return Result.failure(e)
-        }
-        val path = "users/$uid/store_config/pins"
-        return try {
-            val docRef = col("store_config").document("pins")
-            val exists = docRef.get().await().exists()
-            val task = if (exists) {
-                docRef.update(pinsUpdateMap(config))
-            } else {
-                docRef.set(pinsCreateMap(config))
-            }
-            task.awaitOrQueueOffline(if (exists) OperationType.UPDATE else OperationType.CREATE, path)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
-        }
-    }
-
     override suspend fun refreshProductsFromServer(): Result<List<ProductEntity>> {
-        val uid = try {
+        try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/products"
+        val path = "shops/$shopId/products"
         return try {
-            val snap = if (isOnlineProvider()) {
+            val prodSnap = if (isOnlineProvider()) {
                 runCatching { col("products").get(Source.SERVER).await() }
                     .getOrElse { col("products").get(Source.DEFAULT).await() }
             } else {
                 col("products").get(Source.DEFAULT).await()
             }
-            val parsed = parseProductSnapshots(snap.documents)
-            _refreshedProducts.value = parsed
+
+            val costsMap = if (userRole == UserRole.MANAGER) {
+                val costSnap = runCatching {
+                    if (isOnlineProvider()) col("product_costs").get(Source.SERVER).await()
+                    else col("product_costs").get(Source.DEFAULT).await()
+                }.getOrNull()
+                val m = HashMap<String, Double>()
+                costSnap?.documents?.forEach { d ->
+                    val c = d.toProductCostValue()
+                    m[d.id] = c
+                    latestCostsByDocId[d.id] = c
+                    d.id.toLongOrNull()?.let { latestCostsByNumericId[it] = c }
+                }
+                m
+            } else {
+                emptyMap()
+            }
+
+            val parsed = parseProductSnapshots(prodSnap.documents, costsMap)
             Result.success(parsed)
         } catch (e: CancellationException) {
             throw e
@@ -907,16 +1010,16 @@ class FirestoreStoreRepository(
     }
 
     override suspend fun migrateLegacyProductsIfNeeded(legacyProducts: List<ProductEntity>): Result<Int> {
-        if (legacyProducts.isEmpty()) return Result.success(0)
-        val uid = try {
+        if (legacyProducts.isEmpty() || userRole != UserRole.MANAGER) return Result.success(0)
+        try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/products"
+        val path = "shops/$shopId/products"
         return try {
             val existing = refreshProductsFromServer().getOrElse {
-                parseProductSnapshots(col("products").get(Source.DEFAULT).await().documents)
+                parseProductSnapshots(col("products").get(Source.DEFAULT).await().documents, latestCostsByDocId)
             }
             val existingNames = existing.map { it.name.trim().lowercase(Locale.ROOT) }.toMutableSet()
             val existingBarcodes = existing
@@ -933,10 +1036,15 @@ class FirestoreStoreRepository(
                     (normBarcode.isNotEmpty() && normBarcode in existingBarcodes)
                 if (alreadyExists) continue
 
+                val normalizedCategory = ProductCategory.fromStorageKey(legacy.category).storageKey
                 val docId = generateNumericId().toString()
-                col("products").document(docId)
-                    .set(productCreateMap(legacy.copy(id = 0L)))
-                    .awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
+                val batch = db.batch()
+                batch.set(
+                    col("products").document(docId),
+                    productCreateMap(legacy.copy(id = 0L, category = normalizedCategory))
+                )
+                batch.set(col("product_costs").document(docId), productCostCreateMap(legacy.wholesalePrice))
+                batch.commit().awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
 
                 existingNames.add(normName)
                 if (normBarcode.isNotEmpty()) existingBarcodes.add(normBarcode)

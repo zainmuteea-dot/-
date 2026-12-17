@@ -24,11 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -49,9 +52,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CloudSyncStatus
-import com.example.data.model.StorePinConfig
+import com.example.data.model.DevicePinValidator
+import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
 import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.theme.EmeraldDeep
@@ -61,45 +66,86 @@ import com.example.ui.theme.WarningAmber
 
 @Composable
 fun PinLoginScreen(
-    pinConfig: StorePinConfig,
-    userEmail: String?,
+    shopSession: ShopSession,
+    needsPinSetup: Boolean,
     syncStatus: CloudSyncStatus,
-    onLoginWithPin: (String) -> UserRole?,
-    onSwitchStoreAccount: () -> Unit,
+    onSetupPersonalPin: (String) -> String?,
+    onUnlockWithPersonalPin: (String) -> Boolean,
+    onSignOutAccount: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var enteredPin by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var enteredPin by remember(needsPinSetup) { mutableStateOf("") }
+    var firstSetupPin by remember(needsPinSetup) { mutableStateOf<String?>(null) }
+    var errorMessage by remember(needsPinSetup) { mutableStateOf<String?>(null) }
 
-    val maxPinLength = maxOf(
-        pinConfig.managerPin.length,
-        pinConfig.cashierPin.length,
-        pinConfig.inventoryPin.length,
-        4
-    ).coerceAtMost(8)
+    val maxPinLength = 8
 
-    fun submitPin(pinToCheck: String) {
-        if (pinToCheck.length < 4) {
-            errorMessage = "أدخل رمز الدخول (4 أرقام على الأقل)"
-            return
-        }
-        val matched = onLoginWithPin(pinToCheck)
-        if (matched == null) {
-            errorMessage = "رمز الدخول غير صحيح، تأكد من الرمز وحاول مرة أخرى"
-            enteredPin = ""
+    fun submitPin() {
+        val candidate = enteredPin.trim()
+        if (needsPinSetup) {
+            if (firstSetupPin == null) {
+                val err = DevicePinValidator.validateNewPin(candidate)
+                if (err != null) {
+                    errorMessage = err
+                    enteredPin = ""
+                    return
+                }
+                firstSetupPin = candidate
+                enteredPin = ""
+                errorMessage = null
+            } else {
+                if (candidate != firstSetupPin) {
+                    errorMessage = "الرمزان غير متطابقين، أعد تعيين الرمز من البداية"
+                    firstSetupPin = null
+                    enteredPin = ""
+                    return
+                }
+                val err = onSetupPersonalPin(candidate)
+                if (err != null) {
+                    errorMessage = err
+                    firstSetupPin = null
+                    enteredPin = ""
+                } else {
+                    errorMessage = null
+                }
+            }
         } else {
-            errorMessage = null
+            if (candidate.length < 4) {
+                errorMessage = "أدخل رمز قفل الجهاز (4 أرقام على الأقل)"
+                return
+            }
+            val unlocked = onUnlockWithPersonalPin(candidate)
+            if (!unlocked) {
+                errorMessage = "رمز قفل الجهاز غير صحيح لهذا الحساب"
+                enteredPin = ""
+            } else {
+                errorMessage = null
+            }
         }
     }
 
     fun appendDigit(digit: String) {
         if (enteredPin.length >= maxPinLength) return
         errorMessage = null
-        val updated = enteredPin + digit
-        enteredPin = updated
-        if (pinConfig.resolveRole(updated) != null) {
-            submitPin(updated)
-        }
+        enteredPin += digit
+    }
+
+    val headerSubtitle = when {
+        needsPinSetup && firstSetupPin == null -> "الخطوة 1 من 2: عيّن رمز قفل خاص بجهازك"
+        needsPinSetup -> "الخطوة 2 من 2: أعد إدخال الرمز للتأكيد"
+        else -> "أدخل رمز قفل الجهاز الخاص بحسابك للمتابعة"
+    }
+
+    val cardPrompt = when {
+        needsPinSetup && firstSetupPin == null -> "تعيين رمز قفل الجهاز (4 إلى 8 أرقام)"
+        needsPinSetup -> "تأكيد رمز قفل الجهاز"
+        else -> "فتح قفل الجهاز"
+    }
+
+    val submitButtonLabel = when {
+        needsPinSetup && firstSetupPin == null -> "متابعة للتأكيد"
+        needsPinSetup -> "حفظ رمز القفل والدخول"
+        else -> "فتح القفل"
     }
 
     Box(
@@ -118,7 +164,7 @@ fun PinLoginScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Compact Brand & Cloud Header
+            // Brand, Fixed Role & Account Header
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 shadowElevation = 4.dp,
@@ -149,7 +195,7 @@ fun PinLoginScreen(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Filled.Storefront,
-                                    contentDescription = "متجر المصنعة",
+                                    contentDescription = shopSession.shopName,
                                     tint = EmeraldPrimary,
                                     modifier = Modifier.size(24.dp)
                                 )
@@ -157,55 +203,76 @@ fun PinLoginScreen(
                         }
                         Column {
                             Text(
-                                text = "متجر المصنعة",
+                                text = shopSession.shopName,
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "أدخل رمز الدخول (PIN) للمتابعة",
+                                text = headerSubtitle,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.9f)
+                                color = Color.White.copy(alpha = 0.92f)
                             )
                         }
                     }
 
+                    // Verified Fixed Role Badge (Server-authoritative — PIN never switches roles)
                     Surface(
-                        color = Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(99.dp)
+                        color = Color.White.copy(alpha = 0.2f),
+                        shape = RoundedCornerShape(99.dp),
+                        modifier = Modifier.testTag("pin_verified_role_badge")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = if (syncStatus == CloudSyncStatus.OFFLINE) {
-                                    Icons.Filled.CloudOff
+                                imageVector = if (shopSession.role == UserRole.MANAGER) {
+                                    Icons.Filled.AdminPanelSettings
                                 } else {
-                                    Icons.Filled.CloudDone
+                                    Icons.Filled.Person
                                 },
                                 contentDescription = null,
-                                tint = if (syncStatus == CloudSyncStatus.OFFLINE) Color(0xFFFFE082) else Color(0xFFB9F6CA),
+                                tint = Color.White,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = buildString {
-                                    append(syncStatus.shortLabel)
-                                    if (!userEmail.isNullOrBlank()) {
-                                        append(" • ")
-                                        append(userEmail)
-                                    }
-                                },
-                                style = MaterialTheme.typography.labelSmall,
+                                text = "${shopSession.role.arabicTitle} • ${shopSession.email}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (syncStatus == CloudSyncStatus.OFFLINE) {
+                                Icons.Filled.CloudOff
+                            } else {
+                                Icons.Filled.CloudDone
+                            },
+                            contentDescription = null,
+                            tint = if (syncStatus == CloudSyncStatus.OFFLINE) Color(0xFFFFE082) else Color(0xFFB9F6CA),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = syncStatus.shortLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.9f),
+                            maxLines = 1
+                        )
                     }
                 }
             }
 
-            // PIN Display Card
+            // Local Device PIN Keypad Card
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -218,7 +285,7 @@ fun PinLoginScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 18.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -231,9 +298,18 @@ fun PinLoginScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "رمز الدخول الخاص بك",
+                            text = cardPrompt,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    if (needsPinSetup && firstSetupPin == null) {
+                        Text(
+                            text = "اختر رمزاً شخصياً قوياً (الرموز الافتراضية مثل 1111 أو 2222 أو 1234 غير مسموحة).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
                     }
 
@@ -356,8 +432,8 @@ fun PinLoginScreen(
                     }
 
                     Button(
-                        onClick = { submitPin(enteredPin) },
-                        enabled = enteredPin.isNotEmpty(),
+                        onClick = { submitPin() },
+                        enabled = enteredPin.length >= 4,
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = EmeraldPrimary,
@@ -369,55 +445,56 @@ fun PinLoginScreen(
                             .testTag("pin_submit_button")
                     ) {
                         Text(
-                            text = "دخول",
+                            text = submitButtonLabel,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                     }
-                }
-            }
 
-            // Role Permissions Reference Card
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "الأدوار والصلاحيات المتاحة",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    UserRole.entries.forEach { role ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    if (needsPinSetup && firstSetupPin != null) {
+                        TextButton(
+                            onClick = {
+                                firstSetupPin = null
+                                enteredPin = ""
+                                errorMessage = null
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text(
-                                text = "• ${role.arabicTitle}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                color = EmeraldPrimary
-                            )
-                            Text(
-                                text = role.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.End
-                            )
+                            Text("تغيير الرمز الأول")
                         }
                     }
                 }
             }
 
+            // Security Guarantee Notice
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VerifiedUser,
+                        contentDescription = null,
+                        tint = EmeraldPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "رمز القفل محلي لحماية جهازك فقط ولا يغير صلاحياتك. صلاحية حسابك (${shopSession.role.arabicTitle}) مرتبطة بحسابك السحابي مباشرة.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             TextButton(
-                onClick = onSwitchStoreAccount,
+                onClick = onSignOutAccount,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("switch_store_account_button")
@@ -433,7 +510,7 @@ fun PinLoginScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "تبديل حساب البريد الإلكتروني للمتجر",
+                        text = "تسجيل الخروج وتبديل الحساب",
                         style = MaterialTheme.typography.labelLarge,
                         color = WarningAmber
                     )

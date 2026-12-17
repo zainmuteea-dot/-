@@ -9,7 +9,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Helper Functions
+    // Core Auth, Path & RBAC Helper Functions
     // =========================================================================
 
     function isSignedIn() {
@@ -24,6 +24,13 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidEmailKey(key) {
+      return key is string
+        && key.size() >= 3
+        && key.size() <= 254
+        && key.matches('^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -36,27 +43,123 @@ service cloud.firestore {
       return ts is timestamp && ts <= request.time;
     }
 
-    function isPin(v) {
-      return v is string && v.size() >= 4 && v.size() <= 8 && v.matches('^[0-9]{4,8}$');
+    function userEmailLower() {
+      return isSignedIn() && request.auth.token.email is string
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function memberPath(shopId) {
+      return /databases/$(database)/documents/shops/$(shopId)/members/$(request.auth.uid);
+    }
+
+    function isShopMember(shopId) {
+      return isSignedIn()
+        && isValidId(shopId)
+        && exists(memberPath(shopId))
+        && get(memberPath(shopId)).data.active == true
+        && get(memberPath(shopId)).data.role in ['manager', 'cashier'];
+    }
+
+    function isShopManager(shopId) {
+      return isSignedIn()
+        && isValidId(shopId)
+        && exists(memberPath(shopId))
+        && get(memberPath(shopId)).data.active == true
+        && get(memberPath(shopId)).data.role == 'manager';
+    }
+
+    function isShopCashier(shopId) {
+      return isSignedIn()
+        && isValidId(shopId)
+        && exists(memberPath(shopId))
+        && get(memberPath(shopId)).data.active == true
+        && get(memberPath(shopId)).data.role == 'cashier';
+    }
+
+    function hasValidPendingInvite(shopId) {
+      let emailKey = userEmailLower();
+      let invitePath = /databases/$(database)/documents/member_invites/$(emailKey);
+      return isValidEmailKey(emailKey)
+        && exists(invitePath)
+        && get(invitePath).data.shopId == shopId
+        && get(invitePath).data.role == 'cashier'
+        && get(invitePath).data.status == 'pending';
     }
 
     // =========================================================================
-    // Domain Validators
+    // Domain Schema Validators (Anti-Update-Gap & Anti-Poisoning)
     // =========================================================================
 
-    function isValidProduct(data) {
+    function isValidShop(data, shopId) {
+      return data.keys().hasAll(['name', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.ownerUid is string && data.ownerUid == shopId
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidShopMember(data, memberUid) {
       return data.keys().hasAll([
-          'name', 'category', 'wholesalePrice', 'retailPrice',
-          'stockQuantity', 'barcode', 'imagePath', 'createdAt', 'updatedAt'
+          'uid', 'email', 'displayName', 'role', 'active', 'addedByUid', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'category', 'wholesalePrice', 'retailPrice',
-          'stockQuantity', 'barcode', 'imagePath', 'packSize', 'packPrice',
+          'uid', 'email', 'displayName', 'role', 'active', 'addedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == memberUid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.role is string && data.role in ['manager', 'cashier']
+        && data.active is bool
+        && data.addedByUid is string && isValidId(data.addedByUid)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMemberInvite(data, emailKey) {
+      return data.keys().hasAll([
+          'shopId', 'shopName', 'email', 'employeeName', 'role', 'status',
+          'invitedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'shopId', 'shopName', 'email', 'employeeName', 'role', 'status',
+          'invitedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.shopId is string && isValidId(data.shopId)
+        && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+        && data.email is string && data.email == emailKey
+        && data.employeeName is string && data.employeeName.size() <= 120
+        && data.role is string && data.role == 'cashier'
+        && data.status is string && data.status in ['pending', 'accepted']
+        && data.invitedByUid is string && isValidId(data.invitedByUid)
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserShopLink(data) {
+      return data.keys().hasAll(['shopId', 'role', 'email', 'displayName', 'createdAt'])
+        && data.keys().hasOnly(['shopId', 'role', 'email', 'displayName', 'createdAt'])
+        && data.shopId is string && isValidId(data.shopId)
+        && data.role is string && data.role in ['manager', 'cashier']
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.displayName is string && data.displayName.size() <= 120
+        && isValidTimestamp(data.createdAt);
+    }
+
+    // Cashier-safe product document (strictly excludes wholesalePrice)
+    function isValidShopProduct(data) {
+      return data.keys().hasAll([
+          'name', 'category', 'retailPrice', 'stockQuantity',
+          'barcode', 'imagePath', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'category', 'retailPrice', 'stockQuantity',
+          'barcode', 'imagePath', 'packSize', 'packPrice',
           'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 40
-        && data.wholesalePrice is number && data.wholesalePrice >= 0
         && data.retailPrice is number && data.retailPrice >= 0
         && data.stockQuantity is int && data.stockQuantity >= 0
         && data.barcode is string && data.barcode.size() <= 80
@@ -67,16 +170,24 @@ service cloud.firestore {
         && isValidTimestamp(data.updatedAt);
     }
 
+    function isValidProductCost(data) {
+      return data.keys().hasAll(['wholesalePrice', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['wholesalePrice', 'createdAt', 'updatedAt'])
+        && data.wholesalePrice is number && data.wholesalePrice >= 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt);
+    }
+
     function isValidSale(data) {
       return data.keys().hasAll([
           'productId', 'productName', 'quantitySold', 'unitWholesalePrice',
           'unitRetailPrice', 'totalAmount', 'totalProfit', 'cashierName',
-          'soldAt', 'createdAt'
+          'cashierUid', 'soldAt', 'createdAt'
         ])
         && data.keys().hasOnly([
           'productId', 'productName', 'quantitySold', 'unitWholesalePrice',
           'unitRetailPrice', 'totalAmount', 'totalProfit', 'cashierName',
-          'soldAt', 'createdAt'
+          'cashierUid', 'soldAt', 'createdAt'
         ])
         && data.productId is int && data.productId >= 0
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 150
@@ -85,21 +196,23 @@ service cloud.firestore {
         && data.unitRetailPrice is number && data.unitRetailPrice >= 0
         && data.totalAmount is number && data.totalAmount >= 0
         && data.totalProfit is number
-        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 80
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+        && data.cashierUid is string && isValidId(data.cashierUid)
         && data.soldAt is int && data.soldAt > 0
         && isValidTimestamp(data.createdAt);
     }
 
+    // Profit-free receipt so cashier can view invoices without accessing wholesale/profit data
     function isValidInvoice(data) {
       return data.keys().hasAll([
           'invoiceNumber', 'customerName', 'paymentMethod', 'subtotal',
-          'discount', 'totalAmount', 'totalProfit', 'itemCount',
-          'cashierName', 'notes', 'items', 'createdAtMillis', 'createdAt'
+          'discount', 'totalAmount', 'itemCount', 'cashierName',
+          'cashierUid', 'notes', 'items', 'createdAtMillis', 'createdAt'
         ])
         && data.keys().hasOnly([
           'invoiceNumber', 'customerName', 'paymentMethod', 'subtotal',
-          'discount', 'totalAmount', 'totalProfit', 'itemCount',
-          'cashierName', 'notes', 'items', 'createdAtMillis', 'createdAt'
+          'discount', 'totalAmount', 'itemCount', 'cashierName',
+          'cashierUid', 'notes', 'items', 'createdAtMillis', 'createdAt'
         ])
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60
         && data.customerName is string && data.customerName.size() <= 120
@@ -107,11 +220,12 @@ service cloud.firestore {
         && data.subtotal is number && data.subtotal >= 0
         && data.discount is number && data.discount >= 0
         && data.totalAmount is number && data.totalAmount >= 0
-        && data.totalProfit is number
         && data.itemCount is int && data.itemCount > 0
-        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 80
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+        && data.cashierUid is string && isValidId(data.cashierUid)
         && data.notes is string && data.notes.size() <= 500
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
+        && data.items[0] is map
         && data.createdAtMillis is int && data.createdAtMillis > 0
         && isValidTimestamp(data.createdAt);
     }
@@ -221,135 +335,496 @@ service cloud.firestore {
         && isValidTimestamp(data.createdAt);
     }
 
-    function isValidStorePinsConfig(data) {
-      return data.keys().hasAll([
-          'managerPin', 'cashierPin', 'inventoryPin', 'createdAt', 'updatedAt'
-        ])
-        && data.keys().hasOnly([
-          'managerPin', 'cashierPin', 'inventoryPin', 'createdAt', 'updatedAt'
-        ])
-        && isPin(data.managerPin)
-        && isPin(data.cashierPin)
-        && isPin(data.inventoryPin)
-        && data.managerPin != data.cashierPin
-        && data.managerPin != data.inventoryPin
-        && data.cashierPin != data.inventoryPin
-        && isValidTimestamp(data.createdAt)
-        && isValidTimestamp(data.updatedAt);
+    // =========================================================================
+    // User -> Shop Link (Server-Enforced Role Assignment)
+    // =========================================================================
+
+    match /user_shops/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      // Owner can create ONLY:
+      // 1) Own new shop as manager (shopId == userId), OR
+      // 2) Cashier link matching a manager-issued pending invite for their email.
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserShopLink(incoming())
+        && incoming().email == userEmailLower()
+        && (
+          (incoming().role == 'manager' && incoming().shopId == userId) ||
+          (incoming().role == 'cashier' && hasValidPendingInvite(incoming().shopId))
+        );
+
+      // Immutable: user can NEVER mutate role or shopId.
+      allow update: if false;
+
+      // Shop manager can remove an employee link; user can clear own link after removal.
+      allow delete: if isValidId(userId)
+        && (isOwner(userId) || isShopManager(existing().shopId));
     }
 
     // =========================================================================
-    // User-Scoped Store Collections
+    // Email-Keyed Employee Invitations Lookup
     // =========================================================================
 
-    match /users/{userId} {
+    match /member_invites/{emailKey} {
+      allow get: if isSignedIn()
+        && isValidEmailKey(emailKey)
+        && (userEmailLower() == emailKey || isShopManager(existing().shopId));
 
-      match /products/{productId} {
-        allow get: if isOwner(userId) && isValidId(productId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(productId) && isValidProduct(incoming());
-        allow update: if isOwner(userId) && isValidId(productId)
-          && isValidProduct(incoming())
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidEmailKey(emailKey)
+        && isValidMemberInvite(incoming(), emailKey)
+        && incoming().status == 'pending'
+        && incoming().role == 'cashier'
+        && incoming().invitedByUid == request.auth.uid
+        && isShopManager(incoming().shopId);
+
+      allow update: if isSignedIn()
+        && isValidEmailKey(emailKey)
+        && isValidMemberInvite(incoming(), emailKey)
+        && incoming().shopId == existing().shopId
+        && incoming().email == existing().email
+        && incoming().role == 'cashier'
+        && incoming().invitedByUid == existing().invitedByUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            isShopManager(existing().shopId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['employeeName', 'shopName', 'status', 'updatedAt'])
+          ) || (
+            userEmailLower() == emailKey
+            && existing().status == 'pending'
+            && incoming().status == 'accepted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidEmailKey(emailKey)
+        && isShopManager(existing().shopId);
+    }
+
+    // =========================================================================
+    // Shared Shop Workspace & Role-Based Subcollections
+    // =========================================================================
+
+    match /shops/{shopId} {
+      allow get: if isSignedIn()
+        && isValidId(shopId)
+        && (request.auth.uid == shopId || isShopMember(shopId));
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(shopId)
+        && request.auth.uid == shopId
+        && isValidShop(incoming(), shopId);
+
+      allow update: if isSignedIn()
+        && isValidId(shopId)
+        && isValidShop(incoming(), shopId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && isShopManager(shopId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Authoritative Members Collection (RBAC Source of Truth)
+      match /members/{memberUid} {
+        allow get: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(memberUid)
+          && (request.auth.uid == memberUid || isShopManager(shopId));
+
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(memberUid)
+          && isValidShopMember(incoming(), memberUid)
+          && (
+            // Bootstrap shop owner as manager
+            (
+              request.auth.uid == shopId
+              && memberUid == request.auth.uid
+              && incoming().role == 'manager'
+              && incoming().active == true
+              && incoming().addedByUid == request.auth.uid
+            ) ||
+            // Invited employee claims cashier membership
+            (
+              memberUid == request.auth.uid
+              && incoming().role == 'cashier'
+              && incoming().active == true
+              && incoming().email == userEmailLower()
+              && hasValidPendingInvite(shopId)
+            ) ||
+            // Manager directly registers a cashier member
+            (
+              isShopManager(shopId)
+              && memberUid != shopId
+              && incoming().role == 'cashier'
+              && incoming().addedByUid == request.auth.uid
+            )
+          );
+
+        // Only manager can edit cashier displayName/active. Nobody can escalate a cashier to manager.
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(memberUid)
+          && isValidShopMember(incoming(), memberUid)
+          && incoming().uid == existing().uid
+          && incoming().email == existing().email
+          && incoming().role == 'cashier'
+          && incoming().addedByUid == existing().addedByUid
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'category', 'wholesalePrice', 'retailPrice',
-            'stockQuantity', 'barcode', 'imagePath', 'packSize', 'packPrice',
-            'updatedAt'
-          ]);
-        allow delete: if isOwner(userId) && isValidId(productId);
+          && isShopManager(shopId)
+          && memberUid != shopId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'active', 'updatedAt']);
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(memberUid)
+          && isShopManager(shopId)
+          && memberUid != shopId;
       }
 
+      // Shop-Scoped Pending Invites (Manager lists & manages)
+      match /invites/{emailKey} {
+        allow get: if isSignedIn()
+          && isValidId(shopId)
+          && isValidEmailKey(emailKey)
+          && (isShopManager(shopId) || userEmailLower() == emailKey);
+
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidEmailKey(emailKey)
+          && isValidMemberInvite(incoming(), emailKey)
+          && incoming().shopId == shopId
+          && incoming().status == 'pending'
+          && incoming().role == 'cashier'
+          && incoming().invitedByUid == request.auth.uid
+          && isShopManager(shopId);
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidEmailKey(emailKey)
+          && isValidMemberInvite(incoming(), emailKey)
+          && incoming().shopId == existing().shopId
+          && incoming().email == existing().email
+          && incoming().role == 'cashier'
+          && incoming().invitedByUid == existing().invitedByUid
+          && incoming().createdAt == existing().createdAt
+          && (
+            (
+              isShopManager(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['employeeName', 'shopName', 'status', 'updatedAt'])
+            ) || (
+              userEmailLower() == emailKey
+              && existing().status == 'pending'
+              && incoming().status == 'accepted'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidEmailKey(emailKey)
+          && isShopManager(shopId);
+      }
+
+      // Shared Products Catalog (Cashier-Safe: NO wholesalePrice)
+      match /products/{productId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(productId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(productId)
+          && isValidShopProduct(incoming())
+          && isShopManager(shopId);
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(productId)
+          && isValidShopProduct(incoming())
+          && incoming().createdAt == existing().createdAt
+          && (
+            // Tier 1: Manager can edit all mutable product fields
+            (
+              isShopManager(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'name', 'category', 'retailPrice', 'stockQuantity',
+                'barcode', 'imagePath', 'packSize', 'packPrice', 'updatedAt'
+              ])
+            ) ||
+            // Tier 2: Cashier can ONLY deduct stockQuantity during a sale
+            (
+              isShopCashier(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
+              && incoming().stockQuantity < existing().stockQuantity
+              && incoming().stockQuantity >= 0
+            )
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(productId)
+          && isShopManager(shopId);
+      }
+
+      // Manager-Only Wholesale Costs (100% Blocked from Cashier)
+      match /product_costs/{productId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(productId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(productId)
+          && isValidProductCost(incoming())
+          && isShopManager(shopId);
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(productId)
+          && isValidProductCost(incoming())
+          && incoming().createdAt == existing().createdAt
+          && isShopManager(shopId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['wholesalePrice', 'updatedAt']);
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(productId)
+          && isShopManager(shopId);
+      }
+
+      // Sales Ledger (Manager reads/deletes; Members can create on sale)
       match /sales/{saleId} {
-        allow get: if isOwner(userId) && isValidId(saleId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(saleId) && isValidSale(incoming());
-        allow delete: if isOwner(userId) && isValidId(saleId);
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(saleId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(saleId)
+          && isValidSale(incoming())
+          && incoming().cashierUid == request.auth.uid
+          && isShopMember(shopId);
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(saleId)
+          && isShopManager(shopId);
       }
 
+      // Profit-Free POS Invoices (Members read/create; Manager deletes)
       match /invoices/{invoiceId} {
-        allow get: if isOwner(userId) && isValidId(invoiceId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(invoiceId) && isValidInvoice(incoming());
-        allow delete: if isOwner(userId) && isValidId(invoiceId);
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(invoiceId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(invoiceId)
+          && isValidInvoice(incoming())
+          && incoming().cashierUid == request.auth.uid
+          && isShopMember(shopId);
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(invoiceId)
+          && isShopManager(shopId);
       }
 
+      // Shared Customer Debts (Cashier reads, creates, records payments; NO deletes or amount tampering)
       match /debts/{debtId} {
-        allow get: if isOwner(userId) && isValidId(debtId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(debtId) && isValidDebt(incoming());
-        allow update: if isOwner(userId) && isValidId(debtId)
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(debtId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(debtId)
+          && isValidDebt(incoming())
+          && isShopMember(shopId);
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(debtId)
           && isValidDebt(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().createdAtMillis == existing().createdAtMillis
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'customerName', 'amount', 'dueDateMillis', 'notes', 'isPaid',
-            'paidAmount', 'lastPaymentMethod', 'lastPaidAt', 'updatedAt'
-          ]);
-        allow delete: if isOwner(userId) && isValidId(debtId);
+          && (
+            (
+              isShopManager(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'customerName', 'amount', 'dueDateMillis', 'notes', 'isPaid',
+                'paidAmount', 'lastPaymentMethod', 'lastPaidAt', 'updatedAt'
+              ])
+            ) || (
+              isShopCashier(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'isPaid', 'paidAmount', 'lastPaymentMethod', 'lastPaidAt', 'updatedAt'
+              ])
+              && incoming().paidAmount >= existing().paidAmount
+            )
+          );
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(debtId)
+          && isShopManager(shopId);
       }
 
+      // Customer Debt Payments (Members read/create; Manager deletes)
       match /debt_payments/{paymentId} {
-        allow get: if isOwner(userId) && isValidId(paymentId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(paymentId) && isValidDebtPayment(incoming());
-        allow delete: if isOwner(userId) && isValidId(paymentId);
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(paymentId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(paymentId)
+          && isValidDebtPayment(incoming())
+          && isShopMember(shopId);
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(paymentId)
+          && isShopManager(shopId);
       }
 
+      // Manager-Only Suppliers & Supplier Accounts
       match /suppliers/{supplierId} {
-        allow get: if isOwner(userId) && isValidId(supplierId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(supplierId) && isValidSupplier(incoming());
-        allow update: if isOwner(userId) && isValidId(supplierId)
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(supplierId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(supplierId)
+          && isValidSupplier(incoming())
+          && isShopManager(shopId);
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(supplierId)
           && isValidSupplier(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().createdAtMillis == existing().createdAtMillis
+          && isShopManager(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'phone', 'category', 'notes', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(supplierId);
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(supplierId)
+          && isShopManager(shopId);
       }
 
       match /supplier_debts/{supplierDebtId} {
-        allow get: if isOwner(userId) && isValidId(supplierDebtId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(supplierDebtId) && isValidSupplierDebt(incoming());
-        allow update: if isOwner(userId) && isValidId(supplierDebtId)
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(supplierDebtId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(supplierDebtId)
+          && isValidSupplierDebt(incoming())
+          && isShopManager(shopId);
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(supplierDebtId)
           && isValidSupplierDebt(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().createdAtMillis == existing().createdAtMillis
           && incoming().supplierId == existing().supplierId
+          && isShopManager(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'supplierName', 'description', 'totalAmount', 'paidAmount',
             'dueDateMillis', 'isSettled', 'lastPaymentMethod', 'lastPaidAt',
             'notes', 'updatedAt'
           ]);
-        allow delete: if isOwner(userId) && isValidId(supplierDebtId);
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(supplierDebtId)
+          && isShopManager(shopId);
       }
 
       match /supplier_payments/{paymentId} {
-        allow get: if isOwner(userId) && isValidId(paymentId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(paymentId) && isValidSupplierPayment(incoming());
-        allow update: if isOwner(userId) && isValidId(paymentId)
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(paymentId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(paymentId)
+          && isValidSupplierPayment(incoming())
+          && isShopManager(shopId);
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(paymentId)
           && isValidSupplierPayment(incoming())
           && incoming().createdAt == existing().createdAt
           && incoming().supplierId == existing().supplierId
           && incoming().supplierDebtId == existing().supplierDebtId
           && incoming().amountPaid == existing().amountPaid
           && incoming().paidAt == existing().paidAt
+          && isShopManager(shopId)
           && incoming().diff(existing()).affectedKeys().hasOnly(['supplierName']);
-        allow delete: if isOwner(userId) && isValidId(paymentId);
-      }
 
-      match /store_config/{configId} {
-        allow get: if isOwner(userId) && configId == 'pins';
-        allow create: if isOwner(userId) && configId == 'pins' && isValidStorePinsConfig(incoming());
-        allow update: if isOwner(userId) && configId == 'pins'
-          && isValidStorePinsConfig(incoming())
-          && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'managerPin', 'cashierPin', 'inventoryPin', 'updatedAt'
-          ]);
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(paymentId)
+          && isShopManager(shopId);
+      }
+    }
+
+    // =========================================================================
+    // Legacy Read-Only Access for Non-Destructive One-Time Migration
+    // Existing zainmuteea@gmail.com data under users/{uid}/... stays intact.
+    // =========================================================================
+
+    match /users/{userId} {
+      match /products/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+      }
+      match /sales/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+      }
+      match /invoices/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+      }
+      match /debts/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+      }
+      match /debt_payments/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+      }
+      match /suppliers/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+      }
+      match /supplier_debts/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
+      }
+      match /supplier_payments/{docId} {
+        allow get: if isOwner(userId) && isValidId(docId);
+        allow list: if isOwner(userId);
       }
     }
   }

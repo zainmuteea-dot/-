@@ -16,37 +16,56 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.local.SupplierWithDebts
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.UserRole
 import com.google.firebase.firestore.MetadataChanges
-import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
 class FirestoreSupplierDelegate(
     private val repo: FirestoreStoreRepository
 ) {
-    val suppliersFlow: Flow<List<SupplierEntity>> = repo.col("suppliers")
-        .snapshots(MetadataChanges.INCLUDE)
-        .map { snap ->
-            snap.documents.mapNotNull { it.toSupplierEntity() }
-                .sortedBy { it.name.lowercase() }
+    private val isManager: Boolean
+        get() = repo.userRole == UserRole.MANAGER
+
+    val suppliersFlow: Flow<List<SupplierEntity>> =
+        if (isManager) {
+            repo.col("suppliers")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.documents.mapNotNull { it.toSupplierEntity() }
+                        .sortedBy { it.name.lowercase() }
+                }
+        } else {
+            flowOf(emptyList())
         }
 
-    val supplierDebtsFlow: Flow<List<SupplierDebtEntity>> = repo.col("supplier_debts")
-        .snapshots(MetadataChanges.INCLUDE)
-        .map { snap ->
-            snap.documents.mapNotNull { it.toSupplierDebtEntity() }
-                .sortedWith(compareBy<SupplierDebtEntity> { it.isSettled }.thenBy { it.dueDateMillis })
+    val supplierDebtsFlow: Flow<List<SupplierDebtEntity>> =
+        if (isManager) {
+            repo.col("supplier_debts")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.documents.mapNotNull { it.toSupplierDebtEntity() }
+                        .sortedWith(compareBy<SupplierDebtEntity> { it.isSettled }.thenBy { it.dueDateMillis })
+                }
+        } else {
+            flowOf(emptyList())
         }
 
-    val supplierPayments: Flow<List<SupplierPaymentEntity>> = repo.col("supplier_payments")
-        .snapshots(MetadataChanges.INCLUDE)
-        .map { snap ->
-            snap.documents.mapNotNull { it.toSupplierPaymentEntity() }
-                .sortedByDescending { it.paidAt }
+    val supplierPayments: Flow<List<SupplierPaymentEntity>> =
+        if (isManager) {
+            repo.col("supplier_payments")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    snap.documents.mapNotNull { it.toSupplierPaymentEntity() }
+                        .sortedByDescending { it.paidAt }
+                }
+        } else {
+            flowOf(emptyList())
         }
 
     val totalPaidToSuppliers: Flow<Double> =
@@ -75,7 +94,8 @@ class FirestoreSupplierDelegate(
         }
 
     suspend fun saveSupplier(supplier: SupplierEntity): Result<Long> {
-        val uid = try {
+        try {
+            repo.requireManager("إدارة الموردين")
             repo.requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
@@ -89,7 +109,7 @@ class FirestoreSupplierDelegate(
         val isCreate = cleaned.id == 0L
         val docIdLong = if (isCreate) repo.generateNumericId() else cleaned.id
         val docId = docIdLong.toString()
-        val path = "users/$uid/suppliers/$docId"
+        val path = "shops/${repo.shopId}/suppliers/$docId"
         return try {
             val batch = repo.db.batch()
             val supplierRef = repo.col("suppliers").document(docId)
@@ -135,12 +155,13 @@ class FirestoreSupplierDelegate(
     }
 
     suspend fun deleteSupplier(supplierId: Long): Result<Unit> {
-        val uid = try {
+        try {
+            repo.requireManager("حذف الموردين")
             repo.requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/suppliers/$supplierId"
+        val path = "shops/${repo.shopId}/suppliers/$supplierId"
         return try {
             val debts = repo.col("supplier_debts")
                 .whereEqualTo("supplierId", supplierId)
@@ -170,7 +191,8 @@ class FirestoreSupplierDelegate(
     }
 
     suspend fun saveSupplierDebt(debt: SupplierDebtEntity): Result<Long> {
-        val uid = try {
+        try {
+            repo.requireManager("إدارة ديون الموردين")
             repo.requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
@@ -184,7 +206,7 @@ class FirestoreSupplierDelegate(
         val isCreate = cleaned.id == 0L
         val docIdLong = if (isCreate) repo.generateNumericId() else cleaned.id
         val docId = docIdLong.toString()
-        val path = "users/$uid/supplier_debts/$docId"
+        val path = "shops/${repo.shopId}/supplier_debts/$docId"
         return try {
             val docRef = repo.col("supplier_debts").document(docId)
             val task = if (isCreate) {
@@ -208,12 +230,13 @@ class FirestoreSupplierDelegate(
     }
 
     suspend fun deleteSupplierDebt(debtId: Long): Result<Unit> {
-        val uid = try {
+        try {
+            repo.requireManager("حذف ديون الموردين")
             repo.requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/supplier_debts/$debtId"
+        val path = "shops/${repo.shopId}/supplier_debts/$debtId"
         return try {
             val payments = repo.col("supplier_payments")
                 .whereEqualTo("supplierDebtId", debtId)
@@ -245,12 +268,13 @@ class FirestoreSupplierDelegate(
         if (amountPaid <= 0.0) {
             return Result.failure(IllegalArgumentException("مبلغ الدفعة يجب أن يكون أكبر من 0"))
         }
-        val uid = try {
+        try {
+            repo.requireManager("تسجيل دفعات الموردين")
             repo.requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/supplier_debts/$supplierDebtId"
+        val path = "shops/${repo.shopId}/supplier_debts/$supplierDebtId"
         return try {
             val debtRef = repo.col("supplier_debts").document(supplierDebtId.toString())
             val current = debtRef.get().await().toSupplierDebtEntity()
@@ -319,12 +343,13 @@ class FirestoreSupplierDelegate(
     }
 
     suspend fun deleteSupplierPayment(paymentId: Long): Result<Unit> {
-        val uid = try {
+        try {
+            repo.requireManager("حذف دفعات الموردين")
             repo.requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val path = "users/$uid/supplier_payments/$paymentId"
+        val path = "shops/${repo.shopId}/supplier_payments/$paymentId"
         return try {
             val payRef = repo.col("supplier_payments").document(paymentId.toString())
             val payment = payRef.get().await().toSupplierPaymentEntity() ?: return Result.success(Unit)

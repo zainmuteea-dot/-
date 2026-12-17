@@ -29,15 +29,18 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.LockReset
-import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,10 +53,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,9 +69,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.CloudSyncStatus
-import com.example.data.model.StorePinConfig
+import com.example.data.model.ShopInvite
+import com.example.data.model.ShopMember
+import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
 import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.theme.AlertError
@@ -78,30 +84,40 @@ import com.example.ui.theme.WarningAmber
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
-    activeRole: UserRole,
-    pinConfig: StorePinConfig,
-    userEmail: String?,
-    userDisplayName: String?,
+    shopSession: ShopSession,
     syncStatus: CloudSyncStatus,
+    shopMembers: List<ShopMember>,
+    shopInvites: List<ShopInvite>,
     snackbarHostState: SnackbarHostState,
     onBackClick: () -> Unit,
-    onLogoutPinClick: () -> Unit,
-    onUpdatePinConfig: (StorePinConfig) -> Unit,
+    onLockDeviceClick: () -> Unit,
+    onChangePersonalPin: (currentPin: String, newPin: String) -> String?,
+    onInviteCashier: (email: String, name: String, onDone: (Result<Unit>) -> Unit) -> Unit,
+    onRevokeInvite: (email: String) -> Unit,
+    onRemoveMember: (ShopMember) -> Unit,
     onSignOutAccountClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBackClick() }
 
-    var managerPin by remember { mutableStateOf(pinConfig.managerPin) }
-    var cashierPin by remember { mutableStateOf(pinConfig.cashierPin) }
-    var inventoryPin by remember { mutableStateOf(pinConfig.inventoryPin) }
-    var showPins by remember { mutableStateOf(false) }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    val activeRole = shopSession.role
 
-    LaunchedEffect(pinConfig) {
-        managerPin = pinConfig.managerPin
-        cashierPin = pinConfig.cashierPin
-        inventoryPin = pinConfig.inventoryPin
+    // Invite Employee Form State
+    var employeeName by remember { mutableStateOf("") }
+    var employeeEmail by remember { mutableStateOf("") }
+    var isInviting by remember { mutableStateOf(false) }
+    var inviteValidationError by remember { mutableStateOf<String?>(null) }
+    var memberPendingRemoval by remember { mutableStateOf<ShopMember?>(null) }
+
+    // Personal Local PIN Change State
+    var currentPin by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirmNewPin by remember { mutableStateOf("") }
+    var showPins by remember { mutableStateOf(false) }
+    var pinValidationError by remember { mutableStateOf<String?>(null) }
+
+    val pendingInvites = remember(shopInvites) {
+        shopInvites.filter { it.status == "pending" }
     }
 
     Scaffold(
@@ -112,7 +128,7 @@ fun SettingsScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "الإعدادات والصلاحيات",
+                        text = "إعدادات المدير والفريق",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                 },
@@ -149,7 +165,7 @@ fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // 1. Active Role & PIN Session Logout Card
+                // 1. Manager Account & Device Lock Card
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -174,11 +190,7 @@ fun SettingsScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = if (activeRole == UserRole.MANAGER) {
-                                            Icons.Filled.AdminPanelSettings
-                                        } else {
-                                            Icons.Filled.Person
-                                        },
+                                        imageVector = Icons.Filled.AdminPanelSettings,
                                         contentDescription = null,
                                         tint = EmeraldPrimary,
                                         modifier = Modifier.size(28.dp)
@@ -187,14 +199,26 @@ fun SettingsScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "المستخدم الحالي: ${activeRole.arabicTitle}",
+                                    text = "${shopSession.shopName} • ${activeRole.arabicTitle}",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = activeRole.subtitle,
+                                    text = shopSession.email,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "معرّف المتجر الموحّد: ${shopSession.shopId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("settings_unified_shop_id")
                                 )
                             }
                         }
@@ -219,7 +243,7 @@ fun SettingsScreen(
                         }
 
                         Button(
-                            onClick = onLogoutPinClick,
+                            onClick = onLockDeviceClick,
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = WarningAmber,
@@ -234,9 +258,9 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(imageVector = Icons.Filled.Logout, contentDescription = null)
+                                Icon(imageVector = Icons.Filled.Lock, contentDescription = null)
                                 Text(
-                                    text = "تسجيل الخروج (العودة لشاشة كود الدخول)",
+                                    text = "قفل الجهاز الآن",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -244,7 +268,285 @@ fun SettingsScreen(
                     }
                 }
 
-                // 2. Cloud Sync Status Card
+                // 2. Manager-Only Team Management (Invite & Revoke Cashiers)
+                if (activeRole.canManageTeam) {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 2.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("team_management_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Group,
+                                    contentDescription = null,
+                                    tint = EmeraldPrimary
+                                )
+                                Text(
+                                    text = "إدارة الموظفين (الكاشير)",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            Text(
+                                text = "أضف الموظف بإيميله المستقل هنا. عند تسجيل الموظف الدخول أو إنشاء حساب بنفس الإيميل على جهازه، يرتبط تلقائياً بمتجرك بصلاحية كاشير فقط (بيع وديون بدون أرباح أو حذف أو تعديل أسعار).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            OutlinedTextField(
+                                value = employeeName,
+                                onValueChange = {
+                                    employeeName = it
+                                    inviteValidationError = null
+                                },
+                                label = { Text("اسم الموظف (اختياري)") },
+                                placeholder = { Text("مثال: أحمد الكاشير") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("employee_name_input")
+                            )
+
+                            OutlinedTextField(
+                                value = employeeEmail,
+                                onValueChange = {
+                                    employeeEmail = it
+                                    inviteValidationError = null
+                                },
+                                label = { Text("البريد الإلكتروني للموظف") },
+                                placeholder = { Text("cashier@example.com") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("employee_email_input")
+                            )
+
+                            if (inviteValidationError != null) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = inviteValidationError.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    val trimmedEmail = employeeEmail.trim()
+                                    if (!trimmedEmail.contains("@") || !trimmedEmail.contains(".")) {
+                                        inviteValidationError = "أدخل بريداً إلكترونياً صحيحاً للموظف"
+                                        return@Button
+                                    }
+                                    isInviting = true
+                                    onInviteCashier(trimmedEmail, employeeName.trim()) { result ->
+                                        isInviting = false
+                                        if (result.isSuccess) {
+                                            employeeEmail = ""
+                                            employeeName = ""
+                                            inviteValidationError = null
+                                        } else {
+                                            inviteValidationError = result.exceptionOrNull()?.message
+                                        }
+                                    }
+                                },
+                                enabled = !isInviting && employeeEmail.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldPrimary,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .testTag("invite_cashier_button")
+                            ) {
+                                if (isInviting) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.PersonAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.size(8.dp))
+                                    Text(
+                                        text = "إضافة موظف كاشير",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+
+                            Text(
+                                text = "أعضاء المتجر (${shopMembers.size})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            if (shopMembers.isEmpty()) {
+                                Text(
+                                    text = "جاري تحميل قائمة الأعضاء...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                shopMembers.forEach { member ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = member.displayName.ifBlank { member.email },
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Surface(
+                                                        color = if (member.role == UserRole.MANAGER) {
+                                                            MaterialTheme.colorScheme.primaryContainer
+                                                        } else {
+                                                            MaterialTheme.colorScheme.secondaryContainer
+                                                        },
+                                                        shape = RoundedCornerShape(8.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = if (member.role == UserRole.MANAGER) "المدير" else "كاشير",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = if (member.role == UserRole.MANAGER) {
+                                                                EmeraldPrimary
+                                                            } else {
+                                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                                            },
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = member.email,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+
+                                            if (member.role != UserRole.MANAGER && member.uid != shopSession.userId) {
+                                                IconButton(
+                                                    onClick = { memberPendingRemoval = member },
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("remove_member_${member.uid}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.DeleteOutline,
+                                                        contentDescription = "إزالة الموظف",
+                                                        tint = AlertError
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (pendingInvites.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                                Text(
+                                    text = "دعوات بانتظار دخول الموظف (${pendingInvites.size})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                pendingInvites.forEach { invite ->
+                                    Surface(
+                                        color = WarningAmber.copy(alpha = 0.1f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = invite.employeeName.ifBlank { invite.email },
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${invite.email} • بانتظار تسجيل الدخول",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            TextButton(
+                                                onClick = { onRevokeInvite(invite.email) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("revoke_invite_${invite.email}")
+                                            ) {
+                                                Text(
+                                                    text = "إلغاء",
+                                                    color = AlertError,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Cloud Sync Status & Account Sign Out Card
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -267,8 +569,7 @@ fun SettingsScreen(
                         val statusIcon = when (syncStatus) {
                             CloudSyncStatus.SYNCED -> Icons.Filled.CloudDone
                             CloudSyncStatus.SYNCING -> Icons.Filled.CloudSync
-                            CloudSyncStatus.OFFLINE -> Icons.Filled.CloudOff
-                            CloudSyncStatus.ERROR -> Icons.Filled.CloudOff
+                            CloudSyncStatus.OFFLINE, CloudSyncStatus.ERROR -> Icons.Filled.CloudOff
                         }
 
                         Row(
@@ -297,25 +598,6 @@ fun SettingsScreen(
 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
 
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "حساب المزامنة السحابية (البريد الإلكتروني)",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = buildString {
-                                    if (!userDisplayName.isNullOrBlank()) {
-                                        append(userDisplayName)
-                                        append(" • ")
-                                    }
-                                    append(userEmail ?: "حساب المتجر مرتبط")
-                                },
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-
                         OutlinedButton(
                             onClick = onSignOutAccountClick,
                             shape = RoundedCornerShape(14.dp),
@@ -327,14 +609,14 @@ fun SettingsScreen(
                                 .testTag("account_sign_out_button")
                         ) {
                             Text(
-                                text = "تسجيل الخروج من حساب البريد الإلكتروني",
+                                text = "تسجيل الخروج من الحساب",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                             )
                         }
                     }
                 }
 
-                // 3. PIN Codes Management Card
+                // 4. Personal Local Device PIN Change Card
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -363,166 +645,131 @@ fun SettingsScreen(
                                     tint = EmeraldPrimary
                                 )
                                 Text(
-                                    text = "أكواد الدخول (PIN)",
+                                    text = "تغيير رمز قفل جهازك الشخصي",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            if (activeRole.canManagePins) {
-                                IconButton(
-                                    onClick = { showPins = !showPins },
-                                    modifier = Modifier.testTag("toggle_pins_visibility_button")
-                                ) {
-                                    Icon(
-                                        imageVector = if (showPins) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                        contentDescription = if (showPins) "إخفاء الأكواد" else "إظهار الأكواد"
-                                    )
-                                }
+                            IconButton(
+                                onClick = { showPins = !showPins },
+                                modifier = Modifier.testTag("toggle_pins_visibility_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showPins) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showPins) "إخفاء الرموز" else "إظهار الرموز"
+                                )
                             }
                         }
 
-                        if (!activeRole.canManagePins) {
-                            Text(
-                                text = "تعديل أكواد الدخول متاح لصلاحية المدير فقط. تواصل مع مدير المتجر لتحديث الأكواد.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        Text(
+                            text = "هذا الرمز محلي لقفل هاتفك فقط (4 إلى 8 أرقام قوية). الرموز الافتراضية مثل 1111 و 2222 و 1234 غير مسموحة.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        val transformation = if (showPins) {
+                            VisualTransformation.None
                         } else {
-                            Text(
-                                text = "يمكنك تخصيص رموز الدخول (4 إلى 8 أرقام مختلفة لكل دور) وسيتم حفظها ومزامنتها تلقائياً على جميع الهواتف.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            PasswordVisualTransformation()
+                        }
 
-                            val transformation = if (showPins) {
-                                VisualTransformation.None
-                            } else {
-                                PasswordVisualTransformation()
-                            }
+                        OutlinedTextField(
+                            value = currentPin,
+                            onValueChange = { input ->
+                                currentPin = input.filter { it.isDigit() }.take(8)
+                                pinValidationError = null
+                            },
+                            label = { Text("رمز القفل الحالي") },
+                            singleLine = true,
+                            visualTransformation = transformation,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("current_pin_input")
+                        )
 
-                            OutlinedTextField(
-                                value = managerPin,
-                                onValueChange = { input ->
-                                    managerPin = input.filter { it.isDigit() }.take(8)
-                                    validationError = null
-                                },
-                                label = { Text("كود المدير (صلاحية كاملة)") },
-                                singleLine = true,
-                                visualTransformation = transformation,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("manager_pin_input")
-                            )
+                        OutlinedTextField(
+                            value = newPin,
+                            onValueChange = { input ->
+                                newPin = input.filter { it.isDigit() }.take(8)
+                                pinValidationError = null
+                            },
+                            label = { Text("رمز القفل الجديد") },
+                            singleLine = true,
+                            visualTransformation = transformation,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("new_pin_input")
+                        )
 
-                            OutlinedTextField(
-                                value = cashierPin,
-                                onValueChange = { input ->
-                                    cashierPin = input.filter { it.isDigit() }.take(8)
-                                    validationError = null
-                                },
-                                label = { Text("كود الكاشير / المبيعات (المبيعات والديون)") },
-                                singleLine = true,
-                                visualTransformation = transformation,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("cashier_pin_input")
-                            )
+                        OutlinedTextField(
+                            value = confirmNewPin,
+                            onValueChange = { input ->
+                                confirmNewPin = input.filter { it.isDigit() }.take(8)
+                                pinValidationError = null
+                            },
+                            label = { Text("تأكيد رمز القفل الجديد") },
+                            singleLine = true,
+                            visualTransformation = transformation,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("confirm_new_pin_input")
+                        )
 
-                            OutlinedTextField(
-                                value = inventoryPin,
-                                onValueChange = { input ->
-                                    inventoryPin = input.filter { it.isDigit() }.take(8)
-                                    validationError = null
-                                },
-                                label = { Text("كود المخزون (المخزون فقط)") },
-                                singleLine = true,
-                                visualTransformation = transformation,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("inventory_pin_input")
-                            )
-
-                            if (validationError != null) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.errorContainer,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = validationError.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        if (pinValidationError != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        managerPin = UserRole.MANAGER.defaultPin
-                                        cashierPin = UserRole.CASHIER.defaultPin
-                                        inventoryPin = UserRole.INVENTORY.defaultPin
-                                        validationError = null
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 50.dp)
-                                        .testTag("reset_pins_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.LockReset,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text("افتراضي")
-                                }
-
-                                Button(
-                                    onClick = {
-                                        val candidate = StorePinConfig(
-                                            managerPin = managerPin.trim(),
-                                            cashierPin = cashierPin.trim(),
-                                            inventoryPin = inventoryPin.trim()
-                                        )
-                                        val err = candidate.validate()
-                                        if (err != null) {
-                                            validationError = err
-                                        } else {
-                                            validationError = null
-                                            onUpdatePinConfig(candidate)
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = EmeraldPrimary,
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier
-                                        .weight(1.6f)
-                                        .heightIn(min = 50.dp)
-                                        .testTag("save_pins_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Save,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.size(6.dp))
-                                    Text(
-                                        text = "حفظ الأكواد",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                }
+                                Text(
+                                    text = pinValidationError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
                             }
+                        }
+
+                        Button(
+                            onClick = {
+                                if (newPin != confirmNewPin) {
+                                    pinValidationError = "الرمز الجديد وتأكيده غير متطابقين"
+                                    return@Button
+                                }
+                                val err = onChangePersonalPin(currentPin.trim(), newPin.trim())
+                                if (err != null) {
+                                    pinValidationError = err
+                                } else {
+                                    currentPin = ""
+                                    newPin = ""
+                                    confirmNewPin = ""
+                                    pinValidationError = null
+                                }
+                            },
+                            enabled = currentPin.length >= 4 && newPin.length >= 4 && confirmNewPin.length >= 4,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EmeraldPrimary,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("save_pins_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Save,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.size(6.dp))
+                            Text(
+                                text = "حفظ رمز القفل الشخصي",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
                         }
                     }
                 }
@@ -530,5 +777,31 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
+    }
+
+    memberPendingRemoval?.let { member ->
+        AlertDialog(
+            onDismissRequest = { memberPendingRemoval = null },
+            title = { Text("إزالة الموظف من المتجر") },
+            text = {
+                Text("هل أنت متأكد من إزالة \"${member.displayName.ifBlank { member.email }}\"؟ سيتم إيقاف وصوله للمخزون فوراً.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveMember(member)
+                        memberPendingRemoval = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = AlertError, contentColor = Color.White)
+                ) {
+                    Text("إزالة فوراً")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { memberPendingRemoval = null }) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 }
