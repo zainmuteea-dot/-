@@ -101,6 +101,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
 import com.example.data.model.ProductUnit
@@ -312,7 +314,7 @@ fun AddProductScreen(
 
     val previewModel: Any? = when {
         pickedPhotoUri != null -> pickedPhotoUri
-        !removeExistingPhoto && !existingProduct?.imagePath.isNullOrBlank() -> File(existingProduct!!.imagePath!!)
+        !removeExistingPhoto && !existingProduct?.resolvedImageUrl.isNullOrBlank() -> existingProduct?.resolvedImageUrl
         else -> null
     }
 
@@ -459,7 +461,12 @@ fun AddProductScreen(
                             }
                             if (previewModel != null) {
                                 AsyncImage(
-                                    model = previewModel,
+                                    model = ImageRequest.Builder(context)
+                                        .data(previewModel)
+                                        .crossfade(true)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .build(),
                                     contentDescription = "صورة المنتج",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
@@ -1375,7 +1382,7 @@ fun AddProductScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         ProductThumbnail(
-                                            imagePath = product.imagePath,
+                                            imageUrl = product.resolvedImageUrl,
                                             category = product.category,
                                             size = 46.dp
                                         )

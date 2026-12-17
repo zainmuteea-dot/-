@@ -18,6 +18,7 @@ data class ProductEntity(
     val stockQuantity: Int,
     val barcode: String = "",
     val imagePath: String? = null,
+    val imageUrl: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val packSize: Int = 1,
     val packPrice: Double = 0.0,
@@ -28,6 +29,14 @@ data class ProductEntity(
     val isAvailableForSale: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 ) {
+    /**
+     * Authoritative cloud HTTPS image URL for cross-device display via Coil.
+     * Strictly ignores local device paths (/data/..., /storage/..., file://) and content:// URIs.
+     */
+    val resolvedImageUrl: String?
+        get() = imageUrl?.trim()?.takeIf { isCloudImageUrl(it) }
+            ?: imagePath?.trim()?.takeIf { isCloudImageUrl(it) }
+
     val categoryEnum: ProductCategory
         get() = ProductCategory.fromStorageKey(category)
 
@@ -61,6 +70,14 @@ data class ProductEntity(
             packSize > 1 -> retailPrice * packSize
             else -> retailPrice
         }
+
+    companion object {
+        fun isCloudImageUrl(value: String?): Boolean {
+            val trimmed = value?.trim().orEmpty()
+            return trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.startsWith("http://", ignoreCase = true)
+        }
+    }
 }
 
 @Entity(tableName = "debts")

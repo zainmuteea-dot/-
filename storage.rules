@@ -1,0 +1,62 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Global default deny — NEVER public
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function memberDocPath(shopId) {
+      return /databases/ai-studio-android-remix-ae3bc488-8cdf-4436-8691-8fd9c5c5dd12/documents/shops/$(shopId)/members/$(request.auth.uid);
+    }
+
+    function isShopMember(shopId) {
+      return isSignedIn()
+        && isValidId(shopId)
+        && firestore.exists(memberDocPath(shopId))
+        && firestore.get(memberDocPath(shopId)).data.active == true
+        && firestore.get(memberDocPath(shopId)).data.role in ['manager', 'cashier'];
+    }
+
+    function isShopManager(shopId) {
+      return isSignedIn()
+        && isValidId(shopId)
+        && firestore.exists(memberDocPath(shopId))
+        && firestore.get(memberDocPath(shopId)).data.active == true
+        && firestore.get(memberDocPath(shopId)).data.role == 'manager';
+    }
+
+    function isValidProductImage() {
+      return request.resource != null
+        && request.resource.size > 0
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType != null
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // Shared shop product images: strictly scoped to active members (manager & cashier) of the same shop
+    match /shops/{shopId}/products/{fileName} {
+      allow read: if isShopMember(shopId)
+        && fileName.matches('^[a-zA-Z0-9_\\-]+\\.jpg$');
+
+      allow create, update: if isShopMember(shopId)
+        && fileName.matches('^[a-zA-Z0-9_\\-]+\\.jpg$')
+        && isValidProductImage();
+
+      allow delete: if isShopManager(shopId)
+        && fileName.matches('^[a-zA-Z0-9_\\-]+\\.jpg$');
+    }
+  }
+}

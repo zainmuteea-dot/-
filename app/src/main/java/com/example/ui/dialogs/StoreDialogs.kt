@@ -245,8 +245,9 @@ fun ProductFormDialog(
                 }
 
                 // Product Image Section: Direct Camera Capture + Pick From Files
-                val existingPath = if (!removeExistingPhoto) existingProduct?.imagePath else null
-                val hasPreview = pickedPhotoUri != null || (!existingPath.isNullOrBlank() && File(existingPath).exists())
+                val existingUrl = if (!removeExistingPhoto) existingProduct?.resolvedImageUrl else null
+                val previewData: Any? = pickedPhotoUri ?: existingUrl
+                val hasPreview = previewData != null
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -269,7 +270,7 @@ fun ProductFormDialog(
                             if (hasPreview) {
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
-                                        .data(pickedPhotoUri ?: File(existingPath!!))
+                                        .data(previewData)
                                         .crossfade(true)
                                         .build(),
                                     contentDescription = "صورة الصنف",

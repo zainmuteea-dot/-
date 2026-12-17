@@ -1,5 +1,7 @@
 package com.example
 
+import android.net.Uri
+import com.example.data.firebase.FirestoreMappers
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.InvoiceEntity
@@ -23,10 +25,12 @@ import com.example.data.model.UserRole
 import com.example.data.repository.DebtPaymentResult
 import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.InvoiceResult
+import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.SaleResult
 import com.example.data.repository.StoreDataSource
 import com.example.data.repository.SupplierPaymentResult
 import com.example.ui.StoreViewModel
+import java.io.File
 import com.example.ui.util.FormatUtils
 import com.example.ui.util.ReceiptExporter
 import kotlinx.coroutines.Dispatchers
@@ -731,6 +735,158 @@ class ShopRbacSecurityTest {
         assertFalse(cashierVm.addByBarcode(secondBarcode))
     }
 
+    @Test
+    fun `cloud product images E2E - bidirectional manager and cashier sync, cold reopen persistence, anti-local-path enforcement, and legacy migration`() = runTest {
+        // 0. Strict anti-local-path enforcement in mappers & ProductEntity
+        assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("/data/user/0/com.example/files/product_images/p1.jpg"))
+        assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("/storage/emulated/0/DCIM/p1.jpg"))
+        assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("file:///data/user/0/p1.jpg"))
+        assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("content://media/picker/0/photopicker/media/1001"))
+        val validUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F101.jpg?alt=media"
+        assertEquals(validUrl, FirestoreMappers.sanitizeCloudImageUrl(validUrl))
+        assertEquals(
+            "shops/manager-uid-1/products/101.jpg",
+            ProductImageStorage.buildStoragePath("manager-uid-1", "101")
+        )
+        assertNull(
+            ProductEntity(
+                name = "محلي قديم",
+                category = "STATIONERY",
+                wholesalePrice = 10.0,
+                retailPrice = 20.0,
+                stockQuantity = 5,
+                imagePath = "/data/user/0/com.example/files/product_images/old.jpg",
+                imageUrl = null
+            ).resolvedImageUrl
+        )
+
+        // Seed 2 legacy products with local device image files (simulating pre-fix Firestore docs)
+        val tempPhoto1 = File.createTempFile("legacy_prod_1_", ".jpg").apply {
+            writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+            deleteOnExit()
+        }
+        val tempPhoto2 = File.createTempFile("legacy_prod_2_", ".jpg").apply {
+            writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xD9.toByte()))
+            deleteOnExit()
+        }
+        sharedBackend.seedLegacyLocalPathProduct(
+            name = "منتج قديم 1",
+            localImagePath = tempPhoto1.absolutePath
+        )
+        sharedBackend.seedLegacyLocalPathProduct(
+            name = "منتج قديم 2",
+            localImagePath = tempPhoto2.absolutePath
+        )
+
+        // 1. Manager opens app -> auto-migrates both legacy local photos to Storage without deleting products
+        val managerVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashierVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.CASHIER, cashierSession.userId),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        assertEquals(
+            "تم رفع وتحديث صور 2 منتج إلى التخزين السحابي بنجاح",
+            managerVm.statusMessage.value
+        )
+        assertEquals(2, managerVm.uiState.value.allProducts.size)
+        assertEquals(2, cashierVm.uiState.value.allProducts.size)
+        cashierVm.uiState.value.allProducts.forEach { migrated ->
+            assertNotNull(migrated.resolvedImageUrl)
+            assertTrue(migrated.resolvedImageUrl!!.startsWith("https://firebasestorage.googleapis.com/"))
+            assertTrue(migrated.resolvedImageUrl!!.contains("shops%2F${managerSession.shopId}%2Fproducts%2F"))
+            assertTrue(migrated.imagePath.isNullOrBlank())
+        }
+
+        // 2. Manager adds NEW product with photo -> uploaded to shops/{shopId}/products/{id}.jpg -> visible at Cashier
+        val managerRepo = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId)
+        val managerNewUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2F${managerSession.shopId}%2Fproducts%2Fmanager_cam.jpg?alt=media"
+        assertTrue(
+            managerRepo.saveProduct(
+                ProductEntity(
+                    name = "منتج مدير بصورة",
+                    category = "أدوات مكتبية",
+                    wholesalePrice = 100.0,
+                    retailPrice = 180.0,
+                    stockQuantity = 10,
+                    barcode = "6291112223331",
+                    imageUrl = managerNewUrl
+                )
+            ).isSuccess
+        )
+
+        val cashierSeesManagerProd = cashierVm.uiState.value.allProducts.firstOrNull { it.name == "منتج مدير بصورة" }
+        assertNotNull(cashierSeesManagerProd)
+        assertEquals(managerNewUrl, cashierSeesManagerProd!!.resolvedImageUrl)
+        assertTrue(cashierSeesManagerProd.imagePath.isNullOrBlank())
+
+        // 3. Cashier adds NEW product with photo -> uploaded to shops/{shopId}/products/{id}.jpg -> visible at Manager
+        val cashierRepo = sharedBackend.forRole(UserRole.CASHIER, cashierSession.userId)
+        val cashierNewUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2F${managerSession.shopId}%2Fproducts%2Fcashier_cam.jpg?alt=media"
+        assertTrue(
+            cashierRepo.addProductByCashier(
+                product = ProductEntity(
+                    name = "منتج كاشير بصورة",
+                    category = "إلكترونيات",
+                    wholesalePrice = 0.0,
+                    retailPrice = 250.0,
+                    stockQuantity = 6,
+                    barcode = "6291112223332",
+                    imageUrl = cashierNewUrl
+                ),
+                addedByName = "الكاشير (أحمد)"
+            ).isSuccess
+        )
+
+        val managerSeesCashierProd = managerVm.uiState.value.allProducts.firstOrNull { it.name == "منتج كاشير بصورة" }
+        assertNotNull(managerSeesCashierProd)
+        assertEquals(cashierNewUrl, managerSeesCashierProd!!.resolvedImageUrl)
+        assertTrue(managerSeesCashierProd.imagePath.isNullOrBlank())
+
+        // 4. Cold app close & reopen -> brand-new ViewModels for BOTH Manager and Cashier retain ALL HTTPS imageUrls
+        val coldManagerVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val coldCashierVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.CASHIER, cashierSession.userId),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        assertEquals(4, coldManagerVm.uiState.value.allProducts.size)
+        assertEquals(4, coldCashierVm.uiState.value.allProducts.size)
+        assertEquals(
+            managerNewUrl,
+            coldCashierVm.uiState.value.allProducts.first { it.name == "منتج مدير بصورة" }.resolvedImageUrl
+        )
+        assertEquals(
+            cashierNewUrl,
+            coldManagerVm.uiState.value.allProducts.first { it.name == "منتج كاشير بصورة" }.resolvedImageUrl
+        )
+        // Re-running migration on reopen migrates 0 additional products (idempotent)
+        assertNull(coldManagerVm.statusMessage.value)
+        // No product in shared backend contains any local file path or content URI
+        coldManagerVm.uiState.value.allProducts.forEach { prod ->
+            assertTrue(prod.imagePath.isNullOrBlank())
+            assertTrue(prod.resolvedImageUrl!!.startsWith("https://"))
+        }
+    }
+
     private class InMemoryDevicePinLock : DevicePinLockGateway {
         private val salts = mutableMapOf<String, String>()
         private val hashes = mutableMapOf<String, String>()
@@ -786,6 +942,22 @@ class ShopRbacSecurityTest {
         private val _supplierPayments = MutableStateFlow<List<SupplierPaymentEntity>>(emptyList())
         private val _cashHandovers = MutableStateFlow<List<CashHandover>>(emptyList())
         private val _categories = MutableStateFlow<List<ShopCategory>>(emptyList())
+
+        fun seedLegacyLocalPathProduct(name: String, localImagePath: String) {
+            val id = idGen.incrementAndGet()
+            _products.value = _products.value + ProductEntity(
+                id = id,
+                name = name,
+                category = ProductCategory.STATIONERY.storageKey,
+                wholesalePrice = 0.0,
+                retailPrice = 120.0,
+                stockQuantity = 10,
+                barcode = "629999000$id",
+                imagePath = localImagePath,
+                imageUrl = null
+            )
+            _costs.value = _costs.value + (id to 80.0)
+        }
 
         fun forRole(role: UserRole, userId: String = if (role == UserRole.MANAGER) "manager-uid-1" else "cashier-uid-2"): StoreDataSource = object : StoreDataSource {
             override val hasPendingWrites: StateFlow<Boolean> = MutableStateFlow(false)
@@ -852,14 +1024,31 @@ class ShopRbacSecurityTest {
                 return Result.success(cat)
             }
 
-            override suspend fun saveProduct(product: ProductEntity, previousImagePath: String?): Result<Unit> {
+            override suspend fun saveProduct(
+                product: ProductEntity,
+                previousImagePath: String?,
+                pickedPhotoUri: Uri?,
+                removeExistingPhoto: Boolean
+            ): Result<Unit> {
                 if (!role.canManageInventory) return Result.failure(SecurityException("denied"))
                 val cleanBarcode = product.barcode.trim()
                 if (cleanBarcode.isNotEmpty() && _products.value.any { it.id != product.id && it.barcode.equals(cleanBarcode, ignoreCase = true) }) {
                     return Result.failure(IllegalArgumentException("الباركود ($cleanBarcode) مستخدم بالفعل"))
                 }
                 val id = if (product.id == 0L) idGen.incrementAndGet() else product.id
-                val publicProduct = product.copy(id = id, wholesalePrice = 0.0, addedBy = product.addedBy.ifBlank { userId })
+                val uploadedUrl = when {
+                    pickedPhotoUri != null ->
+                        "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F$id.jpg?alt=media"
+                    removeExistingPhoto -> null
+                    else -> FirestoreMappers.sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath).ifBlank { null }
+                }
+                val publicProduct = product.copy(
+                    id = id,
+                    wholesalePrice = 0.0,
+                    imagePath = null,
+                    imageUrl = uploadedUrl,
+                    addedBy = product.addedBy.ifBlank { userId }
+                )
                 val list = _products.value.toMutableList()
                 val idx = list.indexOfFirst { it.id == id }
                 if (idx >= 0) list[idx] = publicProduct else list.add(0, publicProduct)
@@ -868,15 +1057,26 @@ class ShopRbacSecurityTest {
                 return Result.success(Unit)
             }
 
-            override suspend fun addProductByCashier(product: ProductEntity, addedByName: String): Result<Unit> {
+            override suspend fun addProductByCashier(
+                product: ProductEntity,
+                addedByName: String,
+                pickedPhotoUri: Uri?
+            ): Result<Unit> {
                 val cleanBarcode = product.barcode.trim()
                 if (cleanBarcode.isNotEmpty() && _products.value.any { it.barcode.equals(cleanBarcode, ignoreCase = true) }) {
                     return Result.failure(IllegalArgumentException("الباركود ($cleanBarcode) مستخدم بالفعل"))
                 }
                 val id = idGen.incrementAndGet()
+                val uploadedUrl = if (pickedPhotoUri != null) {
+                    "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F$id.jpg?alt=media"
+                } else {
+                    FirestoreMappers.sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath).ifBlank { null }
+                }
                 val publicProduct = product.copy(
                     id = id,
                     wholesalePrice = 0.0,
+                    imagePath = null,
+                    imageUrl = uploadedUrl,
                     addedBy = userId,
                     addedByName = addedByName
                 )
@@ -1037,6 +1237,28 @@ class ShopRbacSecurityTest {
                     }
                 }
                 return Result.success(added)
+            }
+
+            override suspend fun migrateLocalProductImagesToStorage(): Result<Int> {
+                if (!role.canManageInventory) return Result.success(0)
+                var migrated = 0
+                val updated = _products.value.map { product ->
+                    val existingUrl = product.resolvedImageUrl
+                    val legacyLocal = product.imagePath?.trim().orEmpty()
+                    if (existingUrl == null && legacyLocal.isNotEmpty() && File(legacyLocal).exists()) {
+                        migrated++
+                        product.copy(
+                            imagePath = null,
+                            imageUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F${product.id}.jpg?alt=media"
+                        )
+                    } else {
+                        product
+                    }
+                }
+                if (migrated > 0) {
+                    _products.value = updated
+                }
+                return Result.success(migrated)
             }
 
             override suspend fun submitCashHandover(

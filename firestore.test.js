@@ -1302,5 +1302,141 @@ test("Shared shop categories & Add Product extended fields (unit, description, i
   );
 });
 
+test("Product imageUrl enforces cloud HTTPS URLs, rejects local file paths & content URIs, and supports legacy migration", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const ts = pastDate(1500);
+
+  const managerCloudUrl =
+    "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager_zain_001%2Fproducts%2Fimg_m1.jpg?alt=media";
+  const cashierCloudUrl =
+    "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager_zain_001%2Fproducts%2Fimg_c1.jpg?alt=media";
+
+  // 1. Manager creates product with Firebase Storage HTTPS imageUrl -> SUCCEEDS & Cashier reads exact URL
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("img_m1").set({
+      name: "حقيبة مدرسية بصورة",
+      category: "أدوات مكتبية",
+      retailPrice: 1200,
+      stockQuantity: 8,
+      barcode: "6291000000011",
+      imagePath: "",
+      imageUrl: managerCloudUrl,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  const cashierReadsM = await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("img_m1").get()
+  );
+  assert.equal(cashierReadsM.data().imageUrl, managerCloudUrl);
+  assert.equal(cashierReadsM.data().imagePath, "");
+
+  // 2. Cashier creates product with Firebase Storage HTTPS imageUrl -> SUCCEEDS & Manager reads exact URL
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("img_c1").set({
+      name: "سماعة بلوتوث بصورة",
+      category: "إلكترونيات",
+      retailPrice: 950,
+      stockQuantity: 5,
+      barcode: "6291000000022",
+      imagePath: "",
+      imageUrl: cashierCloudUrl,
+      addedBy: CASHIER_UID,
+      addedByName: "علي كاشير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  const managerReadsC = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("img_c1").get()
+  );
+  assert.equal(managerReadsC.data().imageUrl, cashierCloudUrl);
+  assert.equal(managerReadsC.data().imagePath, "");
+
+  // 3. Local device file paths and content:// URIs are STRICTLY REJECTED on create (both Manager & Cashier)
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("bad_local_1").set({
+      name: "مسار محلي ممنوع",
+      category: "STATIONERY",
+      retailPrice: 100,
+      stockQuantity: 5,
+      barcode: "6291000000033",
+      imagePath: "/data/user/0/com.aistudio.almasnaastore.celkzo/files/product_images/p.jpg",
+      imageUrl: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("bad_content_2").set({
+      name: "رابط محتوى ممنوع",
+      category: "STATIONERY",
+      retailPrice: 100,
+      stockQuantity: 5,
+      barcode: "6291000000044",
+      imagePath: "",
+      imageUrl: "content://media/picker/0/photopicker/media/55",
+      addedBy: CASHIER_UID,
+      addedByName: "علي كاشير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 4. Existing legacy doc with local imagePath: Cashier can still sell 1 unit, and Manager can migrate it to HTTPS imageUrl
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("shops")
+      .doc(MANAGER_UID)
+      .collection("products")
+      .doc("legacy_local_img")
+      .set({
+        name: "منتج قديم بصورة محلية",
+        category: "STATIONERY",
+        retailPrice: 200,
+        stockQuantity: 10,
+        barcode: "6291000000055",
+        imagePath: "/data/user/0/com.aistudio.almasnaastore.celkzo/files/product_images/legacy.jpg",
+        createdAt: ts,
+        updatedAt: ts,
+      });
+  });
+
+  // Cashier can sell 1 unit without being blocked by legacy local imagePath
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("legacy_local_img").update({
+      stockQuantity: 9,
+      updatedAt: pastDate(600),
+    })
+  );
+
+  // Manager migrates legacy product -> sets HTTPS imageUrl & clears imagePath
+  const migratedUrl =
+    "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager_zain_001%2Fproducts%2Flegacy_local_img.jpg?alt=media";
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("legacy_local_img").update({
+      imageUrl: migratedUrl,
+      imagePath: "",
+      updatedAt: pastDate(300),
+    })
+  );
+
+  // Cold reconnect: fresh Manager & Cashier contexts both read migrated HTTPS imageUrl
+  const freshCashierRead = await assertSucceeds(
+    cashierDb().collection("shops").doc(MANAGER_UID).collection("products").doc("legacy_local_img").get()
+  );
+  const freshManagerRead = await assertSucceeds(
+    managerDb().collection("shops").doc(MANAGER_UID).collection("products").doc("img_c1").get()
+  );
+  assert.equal(freshCashierRead.data().imageUrl, migratedUrl);
+  assert.equal(freshCashierRead.data().imagePath, "");
+  assert.equal(freshManagerRead.data().imageUrl, cashierCloudUrl);
+});
+
+
 
 

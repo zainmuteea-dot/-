@@ -43,7 +43,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
@@ -58,7 +59,6 @@ import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.BrandOutline
 import com.example.ui.theme.BrandSurface
 import com.example.ui.util.FormatUtils
-import java.io.File
 
 enum class CashierFilterCategory(val label: String) {
     ALL("الكل"),
@@ -114,24 +114,61 @@ fun CashierProductCard(
                     .background(BrandBackground),
                 contentAlignment = Alignment.Center
             ) {
-                val imageFilePath = product.imagePath
-                val hasPhoto = !imageFilePath.isNullOrBlank() && File(imageFilePath).exists()
-                if (hasPhoto) {
-                    AsyncImage(
+                val cloudImageUrl = product.resolvedImageUrl
+                val fallbackIcon = when (product.categoryEnum) {
+                    ProductCategory.STATIONERY -> Icons.Filled.EditNote
+                    ProductCategory.ELECTRONICS -> Icons.Filled.Devices
+                    ProductCategory.TOYS -> Icons.Filled.ChildCare
+                }
+                if (cloudImageUrl != null) {
+                    SubcomposeAsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
-                            .data(File(imageFilePath!!))
+                            .data(cloudImageUrl)
                             .crossfade(true)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
                             .build(),
                         contentDescription = product.name,
                         contentScale = ContentScale.Crop,
+                        loading = {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = BrandBlueTint.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(52.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = fallbackIcon,
+                                            contentDescription = null,
+                                            tint = BrandBlue.copy(alpha = 0.5f),
+                                            modifier = Modifier.size(26.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        },
+                        error = {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = BrandBlueTint,
+                                    modifier = Modifier.size(56.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = fallbackIcon,
+                                            contentDescription = product.name,
+                                            tint = BrandBlue,
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    val icon = when (product.categoryEnum) {
-                        ProductCategory.STATIONERY -> Icons.Filled.EditNote
-                        ProductCategory.ELECTRONICS -> Icons.Filled.Devices
-                        ProductCategory.TOYS -> Icons.Filled.ChildCare
-                    }
                     Surface(
                         shape = CircleShape,
                         color = BrandBlueTint,
@@ -139,7 +176,7 @@ fun CashierProductCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = icon,
+                                imageVector = fallbackIcon,
                                 contentDescription = product.name,
                                 tint = BrandBlue,
                                 modifier = Modifier.size(30.dp)

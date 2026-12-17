@@ -147,6 +147,12 @@ service cloud.firestore {
         && isValidTimestamp(data.createdAt);
     }
 
+    function isCloudImageUrlOrEmpty(val) {
+      return val is string
+        && val.size() <= 1000
+        && (val == '' || val.matches('^https://.*'));
+    }
+
     // Cashier-safe product document (strictly excludes wholesalePrice)
     function isValidShopProduct(data) {
       return data.keys().hasAll([
@@ -155,7 +161,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'category', 'retailPrice', 'stockQuantity',
-          'barcode', 'imagePath', 'packSize', 'packPrice',
+          'barcode', 'imagePath', 'imageUrl', 'packSize', 'packPrice',
           'unit', 'description', 'isAvailableForSale',
           'addedBy', 'addedByName', 'createdAtMillis', 'createdAt', 'updatedAt'
         ])
@@ -165,6 +171,7 @@ service cloud.firestore {
         && data.stockQuantity is int && data.stockQuantity >= 0
         && data.barcode is string && data.barcode.size() <= 80
         && data.imagePath is string && data.imagePath.size() <= 500
+        && (!('imageUrl' in data) || isCloudImageUrlOrEmpty(data.imageUrl))
         && (!('packSize' in data) || (data.packSize is int && data.packSize >= 1 && data.packSize <= 10000))
         && (!('packPrice' in data) || (data.packPrice is number && data.packPrice >= 0))
         && (!('unit' in data) || (data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30))
@@ -610,6 +617,8 @@ service cloud.firestore {
           && isValidId(shopId)
           && isValidId(productId)
           && isValidShopProduct(incoming())
+          && isCloudImageUrlOrEmpty(incoming().imagePath)
+          && (!('imageUrl' in incoming()) || isCloudImageUrlOrEmpty(incoming().imageUrl))
           && (
             isShopManager(shopId) ||
             (
@@ -629,12 +638,14 @@ service cloud.firestore {
           && isValidShopProduct(incoming())
           && incoming().createdAt == existing().createdAt
           && (
-            // Tier 1: Manager can edit all mutable product fields
+            // Tier 1: Manager can edit all mutable product fields (and migrate legacy imagePath -> imageUrl)
             (
               isShopManager(shopId)
+              && isCloudImageUrlOrEmpty(incoming().imagePath)
+              && (!('imageUrl' in incoming()) || isCloudImageUrlOrEmpty(incoming().imageUrl))
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'category', 'retailPrice', 'stockQuantity',
-                'barcode', 'imagePath', 'packSize', 'packPrice',
+                'barcode', 'imagePath', 'imageUrl', 'packSize', 'packPrice',
                 'unit', 'description', 'isAvailableForSale', 'updatedAt'
               ])
             ) ||

@@ -113,6 +113,15 @@ object FirestoreMappers {
     // -------------------------------------------------------------------------
     // Product (Cashier-Safe Catalog) & ProductCost (Manager-Only)
     // -------------------------------------------------------------------------
+    fun sanitizeCloudImageUrl(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        return if (trimmed.startsWith("https://", ignoreCase = true)) {
+            trimmed.take(1000)
+        } else {
+            ""
+        }
+    }
+
     fun DocumentSnapshot.toProductEntity(wholesalePriceOverride: Double? = null): ProductEntity? {
         val name = strVal("name")
             .ifBlank { strVal("productName") }
@@ -121,6 +130,10 @@ object FirestoreMappers {
         if (name.isBlank()) return null
         val resolvedWholesale = wholesalePriceOverride ?: doubleVal("wholesalePrice", 0.0)
         val createdMillis = longVal("createdAtMillis", timestampMillis("createdAt"))
+        val rawImageUrl = strVal("imageUrl").trim()
+        val rawImagePath = strVal("imagePath").trim()
+        val cloudImageUrl = rawImageUrl.takeIf { ProductEntity.isCloudImageUrl(it) }
+            ?: rawImagePath.takeIf { ProductEntity.isCloudImageUrl(it) }
         return ProductEntity(
             id = docIdToLong(id),
             name = name,
@@ -129,7 +142,8 @@ object FirestoreMappers {
             retailPrice = doubleVal("retailPrice").coerceAtLeast(0.0),
             stockQuantity = intVal("stockQuantity").coerceAtLeast(0),
             barcode = strVal("barcode"),
-            imagePath = strVal("imagePath").takeIf { it.isNotBlank() },
+            imagePath = rawImagePath.takeIf { it.isNotBlank() },
+            imageUrl = cloudImageUrl,
             updatedAt = timestampMillis("updatedAt"),
             packSize = intVal("packSize", 1).coerceAtLeast(1),
             packPrice = doubleVal("packPrice", 0.0).coerceAtLeast(0.0),
@@ -148,19 +162,22 @@ object FirestoreMappers {
     /**
      * Cashier-safe product create payload — strictly excludes wholesalePrice so
      * wholesale costs are never readable by Cashier accounts.
+     * Enforces cloud HTTPS imageUrl ONLY — NEVER writes local file paths or content:// URIs.
      */
     fun productCreateMap(
         product: ProductEntity,
         addedBy: String = product.addedBy,
         addedByName: String = product.addedByName
     ): Map<String, Any> {
+        val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath)
         val map = linkedMapOf<String, Any>(
             "name" to product.name.trim().take(150),
             "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
             "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
             "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
             "barcode" to product.barcode.trim().take(80),
-            "imagePath" to product.imagePath.orEmpty().take(500),
+            "imagePath" to "",
+            "imageUrl" to safeImageUrl,
             "packSize" to product.packSize.coerceIn(1, 10000),
             "packPrice" to product.packPrice.coerceAtLeast(0.0),
             "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
@@ -181,20 +198,24 @@ object FirestoreMappers {
         return map
     }
 
-    fun productUpdateMap(product: ProductEntity): Map<String, Any> = mapOf(
-        "name" to product.name.trim().take(150),
-        "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
-        "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
-        "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
-        "barcode" to product.barcode.trim().take(80),
-        "imagePath" to product.imagePath.orEmpty().take(500),
-        "packSize" to product.packSize.coerceIn(1, 10000),
-        "packPrice" to product.packPrice.coerceAtLeast(0.0),
-        "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
-        "description" to product.description.trim().take(200),
-        "isAvailableForSale" to product.isAvailableForSale,
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    fun productUpdateMap(product: ProductEntity): Map<String, Any> {
+        val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath)
+        return mapOf(
+            "name" to product.name.trim().take(150),
+            "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
+            "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
+            "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
+            "barcode" to product.barcode.trim().take(80),
+            "imagePath" to "",
+            "imageUrl" to safeImageUrl,
+            "packSize" to product.packSize.coerceIn(1, 10000),
+            "packPrice" to product.packPrice.coerceAtLeast(0.0),
+            "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
+            "description" to product.description.trim().take(200),
+            "isAvailableForSale" to product.isAvailableForSale,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
 
     fun productCostCreateMap(wholesalePrice: Double): Map<String, Any> = mapOf(
         "wholesalePrice" to wholesalePrice.coerceAtLeast(0.0),

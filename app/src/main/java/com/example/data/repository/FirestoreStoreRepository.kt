@@ -33,6 +33,7 @@ import com.example.data.local.SaleEntity
 import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
+import android.net.Uri
 import android.util.Log
 import com.example.data.model.CashHandover
 import com.example.data.model.CashHandoverStatus
@@ -72,7 +73,7 @@ class FirestoreStoreRepository(
     internal val shopId: String,
     internal val userId: String,
     internal val userRole: UserRole,
-    private val imageStorage: ProductImageStorage,
+    private val imageStorage: ProductImageUploader,
     internal val isOnlineProvider: () -> Boolean
 ) : StoreDataSource {
     private val idCounter = AtomicLong(1L)
@@ -342,9 +343,14 @@ class FirestoreStoreRepository(
     }
 
     // -------------------------------------------------------------------------
-    // Products (Manager CRUD: writes products + product_costs atomically)
+    // Products (Manager CRUD: uploads compressed photo to Storage + writes products & product_costs)
     // -------------------------------------------------------------------------
-    override suspend fun saveProduct(product: ProductEntity, previousImagePath: String?): Result<Unit> {
+    override suspend fun saveProduct(
+        product: ProductEntity,
+        previousImagePath: String?,
+        pickedPhotoUri: Uri?,
+        removeExistingPhoto: Boolean
+    ): Result<Unit> {
         try {
             requireManager("إضافة أو تعديل الأصناف")
             requireUserId()
@@ -377,10 +383,28 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/products/$docId"
         return try {
             checkDuplicateBarcode(product.barcode, excludeDocId = if (isCreate) null else docId)
+
+            val resolvedCloudImageUrl: String? = when {
+                pickedPhotoUri != null -> {
+                    val uploadResult = imageStorage.uploadProductImage(
+                        shopId = shopId,
+                        productId = docId,
+                        sourceUri = pickedPhotoUri
+                    )
+                    uploadResult.getOrElse { err ->
+                        return Result.failure(err)
+                    }
+                }
+                removeExistingPhoto -> null
+                else -> product.resolvedImageUrl
+            }
+
             val normalizedProduct = product.copy(
                 name = cleanName,
                 category = cleanCategory,
                 barcode = product.barcode.trim(),
+                imagePath = null,
+                imageUrl = resolvedCloudImageUrl,
                 unit = product.unit.trim().take(30).ifBlank { "حبة" },
                 description = product.description.trim().take(200)
             )
@@ -412,7 +436,10 @@ class FirestoreStoreRepository(
             )
             latestCostsByDocId[docId] = normalizedProduct.wholesalePrice.coerceAtLeast(0.0)
             docId.toLongOrNull()?.let { latestCostsByNumericId[it] = normalizedProduct.wholesalePrice.coerceAtLeast(0.0) }
-            if (previousImagePath != null && previousImagePath != normalizedProduct.imagePath) {
+            if (removeExistingPhoto && pickedPhotoUri == null) {
+                imageStorage.deleteProductImage(shopId, docId)
+            }
+            if (!previousImagePath.isNullOrBlank()) {
                 imageStorage.deleteLocalImageIfOwned(previousImagePath)
             }
             Result.success(Unit)
@@ -431,11 +458,13 @@ class FirestoreStoreRepository(
     /**
      * Cashier adds a product directly into the unified shops/{shopId}/products collection
      * WITHOUT wholesalePrice and WITHOUT touching product_costs.
-     * Records addedBy = uid and addedByName so Cashier can later adjust stock on own products only.
+     * Compresses & uploads optional photo to Firebase Storage at shops/{shopId}/products/{docId}.jpg
+     * and saves HTTPS download URL in `imageUrl` so Manager & Cashier both see it immediately.
      */
     override suspend fun addProductByCashier(
         product: ProductEntity,
-        addedByName: String
+        addedByName: String,
+        pickedPhotoUri: Uri?
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -467,12 +496,27 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/products/$docId"
         return try {
             checkDuplicateBarcode(product.barcode, excludeDocId = null)
+
+            val resolvedCloudImageUrl: String? = if (pickedPhotoUri != null) {
+                imageStorage.uploadProductImage(
+                    shopId = shopId,
+                    productId = docId,
+                    sourceUri = pickedPhotoUri
+                ).getOrElse { err ->
+                    return Result.failure(err)
+                }
+            } else {
+                product.resolvedImageUrl
+            }
+
             val cashierSafeProduct = product.copy(
                 id = 0L,
                 name = cleanName,
                 category = cleanCategory,
                 wholesalePrice = 0.0,
                 barcode = product.barcode.trim(),
+                imagePath = null,
+                imageUrl = resolvedCloudImageUrl,
                 unit = product.unit.trim().take(30).ifBlank { "حبة" },
                 description = product.description.trim().take(200),
                 addedBy = uid,
@@ -556,6 +600,7 @@ class FirestoreStoreRepository(
             productDocIds.remove(product.id)
             latestCostsByDocId.remove(docId)
             latestCostsByNumericId.remove(product.id)
+            imageStorage.deleteProductImage(shopId, docId)
             imageStorage.deleteLocalImageIfOwned(product.imagePath)
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1422,10 +1467,23 @@ class FirestoreStoreRepository(
 
                 val normalizedCategory = ProductCategory.fromStorageKey(legacy.category).storageKey
                 val docId = generateNumericId().toString()
+                val migratedImageUrl = legacy.resolvedImageUrl ?: legacy.imagePath
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !ProductEntity.isCloudImageUrl(it) }
+                    ?.let { localPath ->
+                        imageStorage.uploadLocalFileImage(shopId, docId, localPath).getOrNull()
+                    }
                 val batch = db.batch()
                 batch.set(
                     col("products").document(docId),
-                    productCreateMap(legacy.copy(id = 0L, category = normalizedCategory))
+                    productCreateMap(
+                        legacy.copy(
+                            id = 0L,
+                            category = normalizedCategory,
+                            imagePath = null,
+                            imageUrl = migratedImageUrl
+                        )
+                    )
                 )
                 batch.set(col("product_costs").document(docId), productCostCreateMap(legacy.wholesalePrice))
                 batch.commit().awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
@@ -1442,6 +1500,80 @@ class FirestoreStoreRepository(
             throw e
         } catch (e: Exception) {
             FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Manager-only non-destructive cloud image migration:
+     * Inspects existing products in shops/{shopId}/products whose `imageUrl` is empty
+     * but `imagePath` points to an existing local device file.
+     * Compresses and uploads each image to Firebase Storage at shops/{shopId}/products/{docId}.jpg,
+     * updates `imageUrl` with the HTTPS download URL, clears local `imagePath`, and NEVER deletes products.
+     */
+    override suspend fun migrateLocalProductImagesToStorage(): Result<Int> {
+        if (userRole != UserRole.MANAGER) return Result.success(0)
+        try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "shops/$shopId/products"
+        return try {
+            val snap = if (isOnlineProvider()) {
+                runCatching { col("products").get(Source.SERVER).await() }
+                    .getOrElse { col("products").get(Source.DEFAULT).await() }
+            } else {
+                return Result.success(0)
+            }
+            var migratedCount = 0
+            for (doc in snap.documents) {
+                val existingCloudUrl = doc.getString("imageUrl").orEmpty().trim()
+                if (ProductEntity.isCloudImageUrl(existingCloudUrl)) continue
+
+                val legacyPath = doc.getString("imagePath").orEmpty().trim()
+                if (legacyPath.isEmpty()) continue
+
+                val docId = doc.id
+                val targetDownloadUrl: String? = if (ProductEntity.isCloudImageUrl(legacyPath)) {
+                    legacyPath
+                } else {
+                    val uploadResult = imageStorage.uploadLocalFileImage(
+                        shopId = shopId,
+                        productId = docId,
+                        localFilePath = legacyPath
+                    )
+                    uploadResult.getOrNull()
+                }
+
+                if (!targetDownloadUrl.isNullOrBlank() && ProductEntity.isCloudImageUrl(targetDownloadUrl)) {
+                    col("products").document(docId)
+                        .update(
+                            mapOf(
+                                "imageUrl" to targetDownloadUrl,
+                                "imagePath" to "",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        .await()
+                    if (!ProductEntity.isCloudImageUrl(legacyPath)) {
+                        imageStorage.deleteLocalImageIfOwned(legacyPath)
+                    }
+                    migratedCount++
+                    Log.i(
+                        "FirestoreStoreRepo",
+                        "Migrated legacy local photo -> shops/$shopId/products/$docId.jpg"
+                    )
+                }
+            }
+            if (migratedCount > 0) {
+                refreshProductsFromServer()
+            }
+            Result.success(migratedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

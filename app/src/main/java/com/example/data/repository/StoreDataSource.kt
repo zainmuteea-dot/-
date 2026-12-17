@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.net.Uri
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.InvoiceWithItems
@@ -40,8 +41,17 @@ interface StoreDataSource {
 
     suspend fun addShopCategory(name: String): Result<ShopCategory> =
         Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
-    suspend fun saveProduct(product: ProductEntity, previousImagePath: String? = null): Result<Unit>
-    suspend fun addProductByCashier(product: ProductEntity, addedByName: String): Result<Unit> =
+    suspend fun saveProduct(
+        product: ProductEntity,
+        previousImagePath: String? = null,
+        pickedPhotoUri: Uri? = null,
+        removeExistingPhoto: Boolean = false
+    ): Result<Unit>
+    suspend fun addProductByCashier(
+        product: ProductEntity,
+        addedByName: String,
+        pickedPhotoUri: Uri? = null
+    ): Result<Unit> =
         Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
     suspend fun updateCashierOwnProductStock(productId: Long, newStockQuantity: Int): Result<Unit> =
         Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
@@ -112,4 +122,6 @@ interface StoreDataSource {
     suspend fun refreshProductsFromServer(): Result<List<ProductEntity>> = Result.success(emptyList())
 
     suspend fun migrateLegacyProductsIfNeeded(legacyProducts: List<ProductEntity>): Result<Int> = Result.success(0)
+
+    suspend fun migrateLocalProductImagesToStorage(): Result<Int> = Result.success(0)
 }

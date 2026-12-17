@@ -35,17 +35,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.theme.WarningAmberOnContainer
-import java.io.File
 
 @Composable
 fun ProductThumbnail(
-    imagePath: String?,
+    imageUrl: String?,
     category: ProductCategory,
     productName: String,
     size: Dp = 64.dp,
@@ -67,6 +68,7 @@ fun ProductThumbnail(
         ProductCategory.ELECTRONICS -> Icons.Filled.Devices
         ProductCategory.TOYS -> Icons.Filled.ChildCare
     }
+    val validCloudUrl = imageUrl?.trim()?.takeIf { ProductEntity.isCloudImageUrl(it) }
 
     Box(
         modifier = modifier
@@ -76,14 +78,36 @@ fun ProductThumbnail(
             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
         contentAlignment = Alignment.Center
     ) {
-        if (!imagePath.isNullOrBlank() && File(imagePath).exists()) {
-            AsyncImage(
+        if (validCloudUrl != null) {
+            SubcomposeAsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
-                    .data(File(imagePath))
+                    .data(validCloudUrl)
                     .crossfade(true)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
                     .build(),
                 contentDescription = productName,
                 contentScale = ContentScale.Crop,
+                loading = {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = iconTint.copy(alpha = 0.4f),
+                            modifier = Modifier.size(size * 0.42f)
+                        )
+                    }
+                },
+                error = {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = category.arabicLabel,
+                            tint = iconTint,
+                            modifier = Modifier.size(size * 0.45f)
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -99,14 +123,14 @@ fun ProductThumbnail(
 
 @Composable
 fun ProductThumbnail(
-    imagePath: String?,
+    imageUrl: String?,
     category: String,
     productName: String = "",
     size: Dp = 64.dp,
     modifier: Modifier = Modifier
 ) {
     ProductThumbnail(
-        imagePath = imagePath,
+        imageUrl = imageUrl,
         category = ProductCategory.fromStorageKey(category),
         productName = productName,
         size = size,

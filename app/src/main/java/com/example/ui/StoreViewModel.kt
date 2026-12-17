@@ -617,6 +617,10 @@ class StoreViewModel(
                 if (legacyProducts.isNotEmpty()) {
                     repository.migrateLegacyProductsIfNeeded(legacyProducts)
                 }
+                val migratedImages = repository.migrateLocalProductImagesToStorage().getOrDefault(0)
+                if (migratedImages > 0) {
+                    _statusMessage.value = "تم رفع وتحديث صور $migratedImages منتج إلى التخزين السحابي بنجاح"
+                }
             }
             repository.refreshProductsFromServer()
         }
@@ -855,11 +859,7 @@ class StoreViewModel(
         }
         viewModelScope.launch {
             val previousPath = existingProduct?.imagePath
-            val finalImagePath = when {
-                pickedPhotoUri != null -> imageStorage?.copyImageToInternalStorage(pickedPhotoUri)
-                removeExistingPhoto -> null
-                else -> previousPath
-            }
+            val existingCloudUrl = if (removeExistingPhoto) null else existingProduct?.resolvedImageUrl
             val entity = ProductEntity(
                 id = existingProduct?.id ?: 0L,
                 name = cleanName,
@@ -868,7 +868,8 @@ class StoreViewModel(
                 retailPrice = retailPrice.coerceAtLeast(0.0),
                 stockQuantity = stockQuantity.coerceAtLeast(0),
                 barcode = cleanBarcode,
-                imagePath = finalImagePath,
+                imagePath = null,
+                imageUrl = existingCloudUrl,
                 packSize = packSize.coerceIn(1, 10000),
                 packPrice = packPrice.coerceAtLeast(0.0),
                 addedBy = existingProduct?.addedBy?.ifBlank { shopSession.userId } ?: shopSession.userId,
@@ -878,7 +879,12 @@ class StoreViewModel(
                 isAvailableForSale = isAvailableForSale,
                 createdAt = existingProduct?.createdAt ?: System.currentTimeMillis()
             )
-            val result = repository.saveProduct(entity, previousImagePath = previousPath)
+            val result = repository.saveProduct(
+                product = entity,
+                previousImagePath = previousPath,
+                pickedPhotoUri = pickedPhotoUri,
+                removeExistingPhoto = removeExistingPhoto
+            )
             _statusMessage.value = result.fold(
                 onSuccess = {
                     if (existingProduct == null) {
@@ -961,7 +967,6 @@ class StoreViewModel(
             return
         }
         viewModelScope.launch {
-            val finalImagePath = pickedPhotoUri?.let { imageStorage?.copyImageToInternalStorage(it) }
             val entity = ProductEntity(
                 id = 0L,
                 name = cleanName,
@@ -970,7 +975,8 @@ class StoreViewModel(
                 retailPrice = retailPrice.coerceAtLeast(0.0),
                 stockQuantity = stockQuantity.coerceAtLeast(0),
                 barcode = cleanBarcode,
-                imagePath = finalImagePath,
+                imagePath = null,
+                imageUrl = null,
                 packSize = packSize.coerceIn(1, 10000),
                 packPrice = packPrice.coerceAtLeast(0.0),
                 addedBy = shopSession.userId,
@@ -982,7 +988,8 @@ class StoreViewModel(
             )
             val result = repository.addProductByCashier(
                 product = entity,
-                addedByName = currentSellerLabel()
+                addedByName = currentSellerLabel(),
+                pickedPhotoUri = pickedPhotoUri
             )
             _statusMessage.value = result.fold(
                 onSuccess = {

@@ -666,7 +666,7 @@ fun CashierAddProductScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         ProductThumbnail(
-                            imagePath = product.imagePath,
+                            imageUrl = product.resolvedImageUrl,
                             category = product.categoryEnum,
                             productName = product.name,
                             size = 56.dp
