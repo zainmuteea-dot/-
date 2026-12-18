@@ -39,11 +39,41 @@ import androidx.compose.ui.unit.dp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.theme.WarningAmberOnContainer
+
+private object Base64ImageMemoryCache {
+    // Cache up to 48 decoded product ImageBitmaps in RAM to keep scrolling instant and flicker-free
+    private val cache = object : LruCache<String, ImageBitmap>(48) {}
+
+    fun getOrDecode(base64: String): ImageBitmap? {
+        val pure = ProductEntity.stripBase64DataPrefix(base64)
+        if (!ProductEntity.isValidBase64Image(pure)) return null
+        val key = "${pure.length}_${pure.hashCode()}"
+        cache.get(key)?.let { return it }
+        val bytes = ProductEntity.decodeBase64ImageBytes(pure) ?: return null
+        val bmp = runCatching {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull() ?: return null
+        cache.put(key, bmp)
+        return bmp
+    }
+}
+
+@Composable
+fun rememberDecodedBase64Bitmap(source: String?): ImageBitmap? =
+    remember(source) {
+        if (source.isNullOrBlank()) null else Base64ImageMemoryCache.getOrDecode(source)
+    }
 
 internal fun productImageCacheKey(imageUrl: String, imageVersion: Long): String =
     "$imageUrl#imageVersion=$imageVersion"
@@ -73,7 +103,11 @@ fun ProductThumbnail(
         ProductCategory.ELECTRONICS -> Icons.Filled.Devices
         ProductCategory.TOYS -> Icons.Filled.ChildCare
     }
-    val validCloudUrl = imageUrl?.trim()?.takeIf { ProductEntity.isCloudImageUrl(it) }
+    val trimmedSource = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val decodedBase64Bitmap = rememberDecodedBase64Bitmap(
+        trimmedSource?.takeIf { ProductEntity.isValidBase64Image(it) }
+    )
+    val validCloudUrl = trimmedSource?.takeIf { ProductEntity.isCloudImageUrl(it) }
 
     Box(
         modifier = modifier
@@ -83,54 +117,65 @@ fun ProductThumbnail(
             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
         contentAlignment = Alignment.Center
     ) {
-        if (validCloudUrl != null) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
-                    .data(validCloudUrl)
-                    .memoryCacheKey(productImageCacheKey(validCloudUrl, imageVersion))
-                    .diskCacheKey(productImageCacheKey(validCloudUrl, imageVersion))
-                    .crossfade(true)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build(),
-                contentDescription = productName,
-                contentScale = ContentScale.Crop,
-                onError = { state ->
-                    Log.e(
-                        "ProductThumbnail",
-                        "Failed loading product image for '$productName'",
-                        state.result.throwable
-                    )
-                },
-                loading = {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = iconTint.copy(alpha = 0.4f),
-                            modifier = Modifier.size(size * 0.42f)
+        when {
+            decodedBase64Bitmap != null -> {
+                Image(
+                    bitmap = decodedBase64Bitmap,
+                    contentDescription = productName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            validCloudUrl != null -> {
+                SubcomposeAsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(validCloudUrl)
+                        .memoryCacheKey(productImageCacheKey(validCloudUrl, imageVersion))
+                        .diskCacheKey(productImageCacheKey(validCloudUrl, imageVersion))
+                        .crossfade(true)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build(),
+                    contentDescription = productName,
+                    contentScale = ContentScale.Crop,
+                    onError = { state ->
+                        Log.e(
+                            "ProductThumbnail",
+                            "Failed loading product image for '$productName'",
+                            state.result.throwable
                         )
-                    }
-                },
-                error = {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = category.arabicLabel,
-                            tint = iconTint,
-                            modifier = Modifier.size(size * 0.45f)
-                        )
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                imageVector = icon,
-                contentDescription = category.arabicLabel,
-                tint = iconTint,
-                modifier = Modifier.size(size * 0.45f)
-            )
+                    },
+                    loading = {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = iconTint.copy(alpha = 0.4f),
+                                modifier = Modifier.size(size * 0.42f)
+                            )
+                        }
+                    },
+                    error = {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = category.arabicLabel,
+                                tint = iconTint,
+                                modifier = Modifier.size(size * 0.45f)
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = category.arabicLabel,
+                    tint = iconTint,
+                    modifier = Modifier.size(size * 0.45f)
+                )
+            }
         }
     }
 }

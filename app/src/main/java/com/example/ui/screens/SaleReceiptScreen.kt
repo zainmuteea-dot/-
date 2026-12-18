@@ -365,7 +365,7 @@ fun SaleReceiptScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             ProductThumbnail(
-                                                imageUrl = product?.resolvedImageUrl,
+                                                imageUrl = product?.resolvedDisplayImage,
                                                 category = product?.categoryEnum ?: ProductCategory.STATIONERY,
                                                 productName = item.productName,
                                                 size = 46.dp,

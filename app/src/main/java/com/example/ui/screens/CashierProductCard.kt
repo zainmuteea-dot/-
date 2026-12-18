@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -116,13 +117,23 @@ fun CashierProductCard(
                     .background(BrandBackground),
                 contentAlignment = Alignment.Center
             ) {
+                val base64Bitmap = com.example.ui.components.rememberDecodedBase64Bitmap(
+                    product.resolvedImageBase64
+                )
                 val cloudImageUrl = product.resolvedImageUrl
                 val fallbackIcon = when (product.categoryEnum) {
                     ProductCategory.STATIONERY -> Icons.Filled.EditNote
                     ProductCategory.ELECTRONICS -> Icons.Filled.Devices
                     ProductCategory.TOYS -> Icons.Filled.ChildCare
                 }
-                if (cloudImageUrl != null) {
+                if (base64Bitmap != null) {
+                    Image(
+                        bitmap = base64Bitmap,
+                        contentDescription = product.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (cloudImageUrl != null) {
                     SubcomposeAsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(cloudImageUrl)

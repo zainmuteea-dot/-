@@ -19,6 +19,7 @@ data class ProductEntity(
     val barcode: String = "",
     val imagePath: String? = null,
     val imageUrl: String? = null,
+    val imageBase64: String? = null,
     val updatedAt: Long = System.currentTimeMillis(),
     val packSize: Int = 1,
     val packPrice: Double = 0.0,
@@ -31,12 +32,24 @@ data class ProductEntity(
     val wholesaleSalePrice: Double = 0.0
 ) {
     /**
-     * Authoritative cloud HTTPS image URL for cross-device display via Coil.
+     * Authoritative compressed Base64 JPEG stored directly in Firestore (`imageBase64`).
+     */
+    val resolvedImageBase64: String?
+        get() = imageBase64?.trim()?.takeIf { isValidBase64Image(it) }
+
+    /**
+     * Legacy cloud HTTPS image URL for backward compatibility with older records.
      * Strictly ignores local device paths (/data/..., /storage/..., file://) and content:// URIs.
      */
     val resolvedImageUrl: String?
         get() = imageUrl?.trim()?.takeIf { isCloudImageUrl(it) }
             ?: imagePath?.trim()?.takeIf { isCloudImageUrl(it) }
+
+    /**
+     * Unified display image source: prefers Firestore Base64 image, falling back to legacy HTTPS URL.
+     */
+    val resolvedDisplayImage: String?
+        get() = resolvedImageBase64 ?: resolvedImageUrl
 
     val categoryEnum: ProductCategory
         get() = ProductCategory.fromStorageKey(category)
@@ -76,9 +89,42 @@ data class ProductEntity(
         }
 
     companion object {
+        const val MAX_BASE64_LENGTH = 450_000
+
         fun isCloudImageUrl(value: String?): Boolean {
             val trimmed = value?.trim().orEmpty()
             return trimmed.startsWith("https://", ignoreCase = true)
+        }
+
+        fun stripBase64DataPrefix(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            val markerIndex = trimmed.indexOf("base64,", ignoreCase = true)
+            return if (trimmed.startsWith("data:", ignoreCase = true) && markerIndex >= 0) {
+                trimmed.substring(markerIndex + 7).trim()
+            } else {
+                trimmed
+            }
+        }
+
+        fun isValidBase64Image(value: String?): Boolean {
+            val pure = stripBase64DataPrefix(value)
+            if (pure.length < 16 || pure.length > MAX_BASE64_LENGTH) return false
+            return !pure.startsWith("http://", ignoreCase = true) &&
+                !pure.startsWith("https://", ignoreCase = true) &&
+                !pure.startsWith("content://", ignoreCase = true) &&
+                !pure.startsWith("file://", ignoreCase = true) &&
+                !pure.startsWith("/")
+        }
+
+        fun decodeBase64ImageBytes(value: String?): ByteArray? {
+            val pure = stripBase64DataPrefix(value)
+            if (!isValidBase64Image(pure)) return null
+            return runCatching {
+                java.util.Base64.getDecoder().decode(pure)
+            }.recoverCatching {
+                android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
         }
     }
 }

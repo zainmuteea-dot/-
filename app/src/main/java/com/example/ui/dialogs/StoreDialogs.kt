@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -252,8 +253,11 @@ fun ProductFormDialog(
                 }
 
                 // Product Image Section: Direct Camera Capture + Pick From Files
+                val existingBase64Bitmap = com.example.ui.components.rememberDecodedBase64Bitmap(
+                    if (!removeExistingPhoto) existingProduct?.resolvedImageBase64 else null
+                )
                 val existingUrl = if (!removeExistingPhoto) existingProduct?.resolvedImageUrl else null
-                val previewData: Any? = pickedPhotoUri ?: existingUrl
+                val previewData: Any? = pickedPhotoUri ?: existingBase64Bitmap ?: existingUrl
                 val hasPreview = previewData != null
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -274,7 +278,14 @@ fun ProductFormDialog(
                                 .testTag("product_photo_preview_box"),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (hasPreview) {
+                            if (pickedPhotoUri == null && existingBase64Bitmap != null) {
+                                Image(
+                                    bitmap = existingBase64Bitmap,
+                                    contentDescription = "صورة الصنف",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else if (hasPreview) {
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
                                         .data(previewData)

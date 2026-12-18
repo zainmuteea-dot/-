@@ -372,19 +372,33 @@ class FirestoreStoreRepository(
         return try {
             checkDuplicateBarcode(product.barcode, excludeDocId = if (isCreate) null else docId)
 
-            val resolvedCloudImageUrl: String? = when {
+            val resolvedBase64: String?
+            val resolvedCloudImageUrl: String?
+            when {
                 pickedPhotoUri != null -> {
-                    val uploadResult = imageStorage.uploadProductImage(
+                    val encoded = imageStorage.uploadProductImage(
                         shopId = shopId,
                         productId = docId,
                         sourceUri = pickedPhotoUri
-                    )
-                    uploadResult.getOrElse { err ->
+                    ).getOrElse { err ->
                         return Result.failure(err)
                     }
+                    if (ProductEntity.isCloudImageUrl(encoded)) {
+                        resolvedBase64 = null
+                        resolvedCloudImageUrl = encoded
+                    } else {
+                        resolvedBase64 = encoded
+                        resolvedCloudImageUrl = null
+                    }
                 }
-                removeExistingPhoto -> null
-                else -> product.resolvedImageUrl
+                removeExistingPhoto -> {
+                    resolvedBase64 = null
+                    resolvedCloudImageUrl = null
+                }
+                else -> {
+                    resolvedBase64 = product.resolvedImageBase64
+                    resolvedCloudImageUrl = if (resolvedBase64 != null) null else product.resolvedImageUrl
+                }
             }
 
             val normalizedProduct = product.copy(
@@ -393,6 +407,7 @@ class FirestoreStoreRepository(
                 barcode = product.barcode.trim(),
                 imagePath = null,
                 imageUrl = resolvedCloudImageUrl,
+                imageBase64 = resolvedBase64,
                 unit = product.unit.trim().take(30).ifBlank { "حبة" },
                 description = product.description.trim().take(200)
             )
@@ -482,16 +497,26 @@ class FirestoreStoreRepository(
         return try {
             checkDuplicateBarcode(product.barcode, excludeDocId = null)
 
-            val resolvedCloudImageUrl: String? = if (pickedPhotoUri != null) {
-                imageStorage.uploadProductImage(
+            val resolvedBase64: String?
+            val resolvedCloudImageUrl: String?
+            if (pickedPhotoUri != null) {
+                val encoded = imageStorage.uploadProductImage(
                     shopId = shopId,
                     productId = docId,
                     sourceUri = pickedPhotoUri
                 ).getOrElse { err ->
                     return Result.failure(err)
                 }
+                if (ProductEntity.isCloudImageUrl(encoded)) {
+                    resolvedBase64 = null
+                    resolvedCloudImageUrl = encoded
+                } else {
+                    resolvedBase64 = encoded
+                    resolvedCloudImageUrl = null
+                }
             } else {
-                product.resolvedImageUrl
+                resolvedBase64 = product.resolvedImageBase64
+                resolvedCloudImageUrl = if (resolvedBase64 != null) null else product.resolvedImageUrl
             }
 
             val cashierProduct = product.copy(
@@ -503,6 +528,7 @@ class FirestoreStoreRepository(
                 barcode = product.barcode.trim(),
                 imagePath = null,
                 imageUrl = resolvedCloudImageUrl,
+                imageBase64 = resolvedBase64,
                 unit = product.unit.trim().take(30).ifBlank { "حبة" },
                 description = product.description.trim().take(200),
                 addedBy = uid,
@@ -1466,18 +1492,20 @@ class FirestoreStoreRepository(
                 val legacyCloudUrl = legacy.resolvedImageUrl
 
                 if (matchingProduct != null) {
-                    if (matchingProduct.resolvedImageUrl == null &&
-                        (legacyCloudUrl != null || localImageLocation != null)
+                    if (matchingProduct.resolvedImageBase64 == null &&
+                        matchingProduct.resolvedImageUrl == null &&
+                        (legacy.resolvedImageBase64 != null || legacyCloudUrl != null || localImageLocation != null)
                     ) {
                         val docId = resolveProductDocId(matchingProduct.id)
-                        val migratedImageUrl = legacyCloudUrl ?: uploadLegacyImage(
-                            docId = docId,
-                            imageLocation = localImageLocation!!
-                        )
+                        val migratedBase64 = legacy.resolvedImageBase64 ?: localImageLocation?.let {
+                            uploadLegacyImage(docId = docId, imageLocation = it)
+                        }?.takeIf { ProductEntity.isValidBase64Image(it) }
+                        val migratedCloudUrl = if (migratedBase64 != null) "" else (legacyCloudUrl ?: "")
                         col("products").document(docId)
                             .update(
                                 mapOf(
-                                    "imageUrl" to migratedImageUrl,
+                                    "imageBase64" to (migratedBase64 ?: ""),
+                                    "imageUrl" to migratedCloudUrl,
                                     "imagePath" to "",
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 )
@@ -1494,9 +1522,10 @@ class FirestoreStoreRepository(
 
                 val normalizedCategory = ProductCategory.fromStorageKey(legacy.category).storageKey
                 val docId = generateNumericId().toString()
-                val migratedImageUrl = legacyCloudUrl ?: localImageLocation?.let { imageLocation ->
+                val migratedBase64 = legacy.resolvedImageBase64 ?: localImageLocation?.let { imageLocation ->
                     uploadLegacyImage(docId, imageLocation)
-                }
+                }?.takeIf { ProductEntity.isValidBase64Image(it) }
+                val migratedImageUrl = if (migratedBase64 != null) null else legacyCloudUrl
                 val batch = db.batch()
                 batch.set(
                     col("products").document(docId),
@@ -1505,13 +1534,14 @@ class FirestoreStoreRepository(
                             id = 0L,
                             category = normalizedCategory,
                             imagePath = null,
-                            imageUrl = migratedImageUrl
+                            imageUrl = migratedImageUrl,
+                            imageBase64 = migratedBase64
                         )
                     )
                 )
                 batch.set(col("product_costs").document(docId), productCostCreateMap(legacy.wholesalePrice))
                 batch.commit().awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
-                if (migratedImageUrl != null) {
+                if (migratedBase64 != null || migratedImageUrl != null) {
                     migratedImageCount++
                     imageStorage.deleteLocalImageIfOwned(localImageLocation)
                 }
@@ -1555,8 +1585,11 @@ class FirestoreStoreRepository(
             }
             var migratedCount = 0
             for (doc in snap.documents) {
+                val existingBase64 = doc.getString("imageBase64").orEmpty().trim()
                 val existingCloudUrl = doc.getString("imageUrl").orEmpty().trim()
-                if (ProductEntity.isCloudImageUrl(existingCloudUrl)) continue
+                if (ProductEntity.isValidBase64Image(existingBase64) ||
+                    ProductEntity.isCloudImageUrl(existingCloudUrl)
+                ) continue
 
                 val legacyLocation = sequenceOf(
                     doc.getString("imagePath"),
@@ -1566,13 +1599,14 @@ class FirestoreStoreRepository(
                     .firstOrNull() ?: continue
 
                 val docId = doc.id
-                val targetDownloadUrl = uploadLegacyImage(docId, legacyLocation)
+                val encodedBase64 = uploadLegacyImage(docId, legacyLocation)
 
-                if (ProductEntity.isCloudImageUrl(targetDownloadUrl)) {
+                if (ProductEntity.isValidBase64Image(encodedBase64)) {
                     col("products").document(docId)
                         .update(
                             mapOf(
-                                "imageUrl" to targetDownloadUrl,
+                                "imageBase64" to encodedBase64,
+                                "imageUrl" to "",
                                 "imagePath" to "",
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -1582,7 +1616,7 @@ class FirestoreStoreRepository(
                     migratedCount++
                     Log.i(
                         "FirestoreStoreRepo",
-                        "Migrated legacy local photo -> shops/$shopId/products/$docId.jpg"
+                        "Migrated legacy local photo -> imageBase64 (${encodedBase64.length} chars) for $docId"
                     )
                 }
             }

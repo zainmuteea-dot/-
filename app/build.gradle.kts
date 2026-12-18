@@ -115,7 +115,8 @@ dependencies {
   // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
   // Sign-In via Credential Manager:
   implementation(libs.firebase.auth)
-  implementation(libs.firebase.storage)
+  // Firebase Storage disabled (staying on Spark plan): product images are stored as compressed Base64 in Firestore.
+  // implementation(libs.firebase.storage)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)

@@ -321,7 +321,7 @@ private fun ProductInventoryCard(
                 verticalAlignment = Alignment.Top
             ) {
                 ProductThumbnail(
-                    imageUrl = product.resolvedImageUrl,
+                    imageUrl = product.resolvedDisplayImage,
                     category = product.categoryEnum,
                     productName = product.name,
                     size = 68.dp,

@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SupplierDebtEntity::class,
         SupplierPaymentEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class StoreDatabase : RoomDatabase() {
@@ -198,6 +198,12 @@ abstract class StoreDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `imageBase64` TEXT")
+            }
+        }
+
         fun getInstance(context: Context): StoreDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -212,7 +218,8 @@ abstract class StoreDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also { INSTANCE = it }

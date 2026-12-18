@@ -898,6 +898,7 @@ class StoreViewModel(
         viewModelScope.launch {
             val previousPath = existingProduct?.imagePath
             val existingCloudUrl = if (removeExistingPhoto) null else existingProduct?.resolvedImageUrl
+            val existingBase64 = if (removeExistingPhoto) null else existingProduct?.resolvedImageBase64
             val entity = ProductEntity(
                 id = existingProduct?.id ?: 0L,
                 name = cleanName,
@@ -908,6 +909,7 @@ class StoreViewModel(
                 barcode = cleanBarcode,
                 imagePath = null,
                 imageUrl = existingCloudUrl,
+                imageBase64 = existingBase64,
                 packSize = packSize.coerceIn(1, 10000),
                 packPrice = packPrice.coerceAtLeast(0.0),
                 addedBy = existingProduct?.addedBy?.ifBlank { shopSession.userId } ?: shopSession.userId,

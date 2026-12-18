@@ -9,6 +9,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -335,8 +336,12 @@ fun AddProductScreen(
         }
     }
 
+    val existingBase64Bitmap = com.example.ui.components.rememberDecodedBase64Bitmap(
+        if (!removeExistingPhoto) existingProduct?.resolvedImageBase64 else null
+    )
     val previewModel: Any? = when {
         pickedPhotoUri != null -> pickedPhotoUri
+        existingBase64Bitmap != null -> existingBase64Bitmap
         !removeExistingPhoto && !existingProduct?.resolvedImageUrl.isNullOrBlank() -> existingProduct?.resolvedImageUrl
         else -> null
     }
@@ -500,6 +505,13 @@ fun AddProductScreen(
                                         color = BrandNavy
                                     )
                                 }
+                            } else if (pickedPhotoUri == null && existingBase64Bitmap != null) {
+                                Image(
+                                    bitmap = existingBase64Bitmap,
+                                    contentDescription = "صورة المنتج",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             } else if (previewModel != null) {
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
@@ -1464,12 +1476,34 @@ fun AddProductScreen(
                                 contentDescription = "خطأ في الإدخال",
                                 tint = BrandOrange
                             )
-                            Text(
-                                text = validationError.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = BrandNavy
-                            )
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                validationError.orEmpty().lines().forEach { line ->
+                                    val trimmed = line.trim()
+                                    val isTechLine = trimmed.startsWith("StorageException") ||
+                                        trimmed.startsWith("bucket:") ||
+                                        trimmed.startsWith("path:") ||
+                                        trimmed.startsWith("url:") ||
+                                        trimmed.startsWith("Object ")
+                                    Text(
+                                        text = line,
+                                        style = if (isTechLine) {
+                                            MaterialTheme.typography.bodySmall.copy(
+                                                fontFamily = FontFamily.Monospace,
+                                                textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+                                            )
+                                        } else {
+                                            MaterialTheme.typography.bodyMedium
+                                        },
+                                        fontWeight = if (isTechLine) FontWeight.SemiBold else FontWeight.Bold,
+                                        color = BrandNavy,
+                                        textAlign = if (isTechLine) TextAlign.Left else TextAlign.Start,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1515,7 +1549,7 @@ fun AddProductScreen(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         ProductThumbnail(
-                                            imageUrl = product.resolvedImageUrl,
+                                            imageUrl = product.resolvedDisplayImage,
                                             category = product.category,
                                             size = 46.dp,
                                             imageVersion = product.updatedAt

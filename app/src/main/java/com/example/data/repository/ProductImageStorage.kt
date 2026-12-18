@@ -10,17 +10,13 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import android.util.Log
 import androidx.core.content.FileProvider
-import com.google.firebase.Firebase
-import com.google.firebase.storage.FirebaseStorage
-import com.google.firebase.storage.StorageException
-import com.google.firebase.storage.storage
-import com.google.firebase.storage.storageMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -38,6 +34,10 @@ data class PreparedProductImage(
 )
 
 interface ProductImageUploader {
+    /**
+     * Compresses the product image strictly below 300 KB (target <= 250 KB)
+     * and returns a pure Base64 JPEG string stored directly in Firestore (`imageBase64`).
+     */
     suspend fun uploadProductImage(
         shopId: String,
         productId: String,
@@ -56,20 +56,16 @@ interface ProductImageUploader {
 }
 
 /**
- * Reliable product image pipeline:
- * 1) Immediately copies picked/captured Uri from InputStream ONCE into app cache
+ * Spark-plan-compatible product image pipeline (zero Firebase Storage dependency):
+ * 1) Immediately copies picked/captured Uri from InputStream ONCE into app cache.
  * 2) Decodes JPG, PNG, HEIC/HEIF, WebP, and screenshots (ImageDecoder API 28+ with
- *    BitmapFactory + ExifInterface fallback), downscales to max 1024px, composites
- *    alpha onto white, and compresses to cached JPEG (quality 80%)
- * 3) Uploads compressed JPEG to Firebase Storage at:
- *      shops/{shopId}/products/{productId}.jpg
- *    and returns ONLY the HTTPS download URL for Firestore `imageUrl`.
- * 4) Logs and propagates real root-cause errors on any failure — never silently masks
- *    errors or persists local/broken paths.
+ *    BitmapFactory + ExifInterface fallback), composites alpha onto white, downscales,
+ *    and adaptively compresses JPEG strictly below 300 KB (target <= 250 KB).
+ * 3) Encodes the compressed JPEG bytes directly to Base64 (`NO_WRAP`) for storage inside
+ *    Firestore `shops/{shopId}/products/{productId}.imageBase64`.
  */
 class ProductImageStorage(
-    private val context: Context,
-    private val storageProvider: () -> FirebaseStorage = { Firebase.storage }
+    private val context: Context
 ) : ProductImageUploader {
 
     private val legacyImagesDir: File
@@ -82,41 +78,43 @@ class ProductImageStorage(
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val preparedFile = resolveOrPrepareCompressedJpeg(sourceUri).getOrElse { err ->
-                Log.e(TAG, "Image preparation failed before upload for uri=$sourceUri", err)
+                Log.e(TAG, "Image preparation failed before Base64 encoding uri=$sourceUri", err)
                 return@withContext Result.failure(err)
             }
-            val jpegBytes = preparedFile.readBytes()
+            val jpegBytes = ensureBytesUnderLimit(preparedFile)
             if (jpegBytes.isEmpty()) {
-                val emptyErr = IllegalStateException("ملف الصورة المضغوطة فارغ (0 بايت) قبل الرفع")
-                Log.e(TAG, "Empty compressed JPEG file: ${preparedFile.absolutePath}", emptyErr)
-                return@withContext Result.failure(emptyErr)
+                return@withContext Result.failure(
+                    IllegalStateException("ملف الصورة المضغوطة فارغ (0 بايت)")
+                )
             }
-            uploadCompressedBytes(shopId = shopId, productId = productId, jpegBytes = jpegBytes)
+            if (jpegBytes.size > MAX_JPEG_BYTES) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "تعذر ضغط الصورة إلى أقل من 300KB (الحجم الحالي: ${jpegBytes.size / 1024}KB)"
+                    )
+                )
+            }
+            val encoded = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+            if (encoded.length > MAX_BASE64_CHARS) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        "حجم بيانات الصورة Base64 تجاوز الحد المسموح (${encoded.length} حرف)"
+                    )
+                )
+            }
+            Log.i(
+                TAG,
+                "Encoded product image to Base64 for $shopId/$productId: raw=${jpegBytes.size} bytes (${jpegBytes.size / 1024} KB), base64=${encoded.length} chars"
+            )
+            Result.success(encoded)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: StorageException) {
-            val detail = "StorageException(code=${e.errorCode}, http=${e.httpResultCode})"
-            Log.e(
-                TAG,
-                "Firebase Storage upload failed [$detail] path=${buildStoragePath(shopId, productId)}",
-                e
-            )
-            Result.failure(
-                IllegalStateException(
-                    "فشل رفع الصورة إلى التخزين السحابي ($detail): ${e.localizedMessage ?: e.message ?: "تحقق من الصلاحيات والاتصال"}",
-                    e
-                )
-            )
         } catch (e: Exception) {
             val detail = e.javaClass.simpleName
-            Log.e(
-                TAG,
-                "Failed uploading product image for ${buildStoragePath(shopId, productId)} [$detail]",
-                e
-            )
+            Log.e(TAG, "Failed encoding product image to Base64 for $shopId/$productId [$detail]", e)
             Result.failure(
                 IllegalStateException(
-                    "فشل رفع صورة المنتج إلى التخزين السحابي ($detail): ${e.localizedMessage ?: e.message ?: "خطأ غير معروف"}",
+                    "فشل ضغط وتحويل الصورة إلى Base64 ($detail): ${e.localizedMessage ?: e.message ?: "خطأ غير معروف"}",
                     e
                 )
             )
@@ -146,31 +144,17 @@ class ProductImageStorage(
             val prepared = preparePickedImageToCache(context, Uri.fromFile(file)).getOrElse { err ->
                 return@withContext Result.failure(err)
             }
-            val jpegBytes = prepared.cachedFile.readBytes()
-            uploadCompressedBytes(shopId = shopId, productId = productId, jpegBytes = jpegBytes)
+            uploadProductImage(shopId, productId, prepared.previewUri)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed migrating local image $localFilePath to ${buildStoragePath(shopId, productId)}", e)
+            Log.e(TAG, "Failed migrating local image $localFilePath to Base64 for $shopId/$productId", e)
             Result.failure(e)
         }
     }
 
     override suspend fun deleteProductImage(shopId: String, productId: String) {
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val safeShopId = shopId.trim()
-                val safeProductId = productId.trim()
-                if (safeShopId.isEmpty() || safeProductId.isEmpty()) return@runCatching
-                storageProvider()
-                    .reference
-                    .child(buildStoragePath(safeShopId, safeProductId))
-                    .delete()
-                    .await()
-            }.onFailure { ex ->
-                Log.w(TAG, "Non-fatal deleteProductImage for ${buildStoragePath(shopId, productId)}", ex)
-            }
-        }
+        // No-op: images live inline as imageBase64 inside the Firestore product document.
     }
 
     override suspend fun deleteLocalImageIfOwned(path: String?) {
@@ -202,7 +186,7 @@ class ProductImageStorage(
                 .getOrElse { existingFile.parentFile?.absolutePath }
             if (existingFile.exists() &&
                 existingFile.isFile &&
-                existingFile.length() in 1L..MAX_UPLOAD_BYTES &&
+                existingFile.length() in 1L..MAX_JPEG_BYTES.toLong() &&
                 parentCanonical == cacheDirCanonical &&
                 existingFile.name.startsWith(COMPRESSED_PREFIX) &&
                 existingFile.name.endsWith(".jpg")
@@ -216,62 +200,45 @@ class ProductImageStorage(
                     )
                 )
             }
+            // File exists and is larger than 300KB — re-compress adaptively
+            val recompressed = preparePickedImageToCache(context, sourceUri).getOrElse { return Result.failure(it) }
+            return Result.success(recompressed.cachedFile)
         }
         return preparePickedImageToCache(context, sourceUri).map { it.cachedFile }
     }
 
-    private suspend fun uploadCompressedBytes(
-        shopId: String,
-        productId: String,
-        jpegBytes: ByteArray
-    ): Result<String> {
-        val safeShopId = shopId.trim()
-        val safeProductId = productId.trim()
-        if (safeShopId.isEmpty() || safeProductId.isEmpty()) {
-            return Result.failure(IllegalArgumentException("معرف المتجر أو المنتج غير صالح للرفع السحابي"))
+    private fun ensureBytesUnderLimit(file: File): ByteArray {
+        val currentBytes = file.readBytes()
+        if (currentBytes.size <= MAX_JPEG_BYTES) {
+            return currentBytes
         }
-        val storagePath = buildStoragePath(safeShopId, safeProductId)
-        val ref = storageProvider().reference.child(storagePath)
-        val metadata = storageMetadata {
-            contentType = "image/jpeg"
-            setCustomMetadata("shopId", safeShopId)
-            setCustomMetadata("productId", safeProductId)
+        val decoded = BitmapFactory.decodeByteArray(currentBytes, 0, currentBytes.size)
+            ?: return currentBytes
+        return try {
+            compressBitmapUnderLimit(decoded).first
+        } finally {
+            if (!decoded.isRecycled) decoded.recycle()
         }
-        ref.putBytes(jpegBytes, metadata).await()
-        val downloadUrl = ref.downloadUrl.await().toString().trim()
-        if (!downloadUrl.startsWith("https://", ignoreCase = true)) {
-            return Result.failure(
-                IllegalStateException("رابط الصورة السحابي المستلم غير صالح: $downloadUrl")
-            )
-        }
-        Log.i(TAG, "Uploaded compressed product image (${jpegBytes.size} bytes) -> $storagePath")
-        return Result.success(downloadUrl)
     }
 
     companion object {
         private const val TAG = "ProductImageStorage"
-        private const val MAX_DIMENSION_PX = 1024
-        private const val JPEG_QUALITY = 80
-        private const val MAX_UPLOAD_BYTES = 5L * 1024L * 1024L
+        private const val MAX_INITIAL_DIMENSION_PX = 960
+        private const val TARGET_JPEG_BYTES = 250 * 1024 // Target <= 250 KB (~333 KB Base64)
+        const val MAX_JPEG_BYTES = 300 * 1024 // Strict < 300 KB cap
+        const val MAX_BASE64_CHARS = 450_000
         private const val CACHE_SUBDIR = "picked_product_images"
         private const val COMPRESSED_PREFIX = "picked_compressed_"
         private const val STALE_CACHE_MS = 24L * 60L * 60L * 1000L
 
-        fun buildStoragePath(shopId: String, productId: String): String =
-            "shops/$shopId/products/$productId.jpg"
-
-        private fun pickedImagesCacheDir(context: Context): File =
-            File(context.cacheDir, CACHE_SUBDIR).apply {
-                if (!exists()) mkdirs()
-            }
+        private val DIMENSION_STEPS = intArrayOf(960, 800, 640, 512, 400, 320)
+        private val QUALITY_STEPS = intArrayOf(80, 70, 60, 50, 40, 30, 22)
 
         /**
          * Immediately copies a picked or captured image Uri from InputStream ONCE into app cache,
-         * decodes it (supporting JPG, PNG, HEIC/HEIF, WebP, and screenshots), resizes to max 1024px,
-         * handles EXIF orientation, and compresses to a cached JPEG ready for instant preview and
-         * subsequent Firebase Storage upload.
-         *
-         * Any error is logged to Logcat with full exception details and returned verbatim in Result.failure.
+         * decodes it (supporting JPG, PNG, HEIC/HEIF, WebP, and screenshots), resizes and
+         * adaptively compresses to a cached JPEG strictly under 300 KB ready for instant preview
+         * and direct Base64 storage in Firestore.
          */
         suspend fun preparePickedImageToCache(
             context: Context,
@@ -299,39 +266,44 @@ class ProductImageStorage(
                     Log.e(TAG, "Step[$currentStep] failed for uri=$sourceUri", err)
                     return@withContext Result.failure(err)
                 }
-                Log.d(
-                    TAG,
-                    "Copied picked image to cache: ${rawTempFile.name} ($copiedBytes bytes, mime=$mimeHint)"
-                )
 
                 // Step 2: Decode (ImageDecoder API 28+ with BitmapFactory + EXIF fallback) & scale
                 currentStep = "فك ترميز وتصغير الصورة ($mimeHint)"
                 val decodedBitmap = decodeFileToBoundedBitmap(rawTempFile)
 
-                // Step 3: Composite alpha (PNG/WebP screenshots) onto white and compress to JPEG
-                currentStep = "تحويل وضغط الصورة إلى JPEG"
-                val finalWidth = decodedBitmap.width
-                val finalHeight = decodedBitmap.height
-                try {
-                    writeBitmapAsJpeg(decodedBitmap, compressedFile)
+                // Step 3: Adaptively compress strictly below 300 KB (target <= 250 KB)
+                currentStep = "ضغط الصورة لأقل من 300KB وتحويلها JPEG"
+                val (jpegBytes, finalDims) = try {
+                    compressBitmapUnderLimit(decodedBitmap)
                 } finally {
                     if (!decodedBitmap.isRecycled) {
                         decodedBitmap.recycle()
                     }
                 }
+                val (finalWidth, finalHeight) = finalDims
+
+                FileOutputStream(compressedFile).use { out ->
+                    out.write(jpegBytes)
+                    out.flush()
+                }
 
                 val outSize = compressedFile.length()
                 if (!compressedFile.exists() || outSize <= 0L) {
-                    val err = IllegalStateException(
-                        "فشل $currentStep: ملف JPEG الناتج فارغ (size=$outSize)"
+                    return@withContext Result.failure(
+                        IllegalStateException("فشل $currentStep: ملف JPEG الناتج فارغ (size=$outSize)")
                     )
-                    Log.e(TAG, "Step[$currentStep] produced empty file for uri=$sourceUri", err)
-                    return@withContext Result.failure(err)
+                }
+                if (outSize > MAX_JPEG_BYTES) {
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            "فشل $currentStep: الحجم الناتج (${outSize / 1024}KB) ما زال أكبر من 300KB"
+                        )
+                    )
                 }
 
                 Log.i(
                     TAG,
-                    "Prepared product image: ${compressedFile.name} (${finalWidth}x${finalHeight}, ${outSize} bytes, srcMime=$mimeHint)"
+                    "Prepared Base64-ready product image: ${compressedFile.name} (${finalWidth}x${finalHeight}, $outSize bytes / ${outSize / 1024} KB, srcMime=$mimeHint)"
                 )
                 Result.success(
                     PreparedProductImage(
@@ -361,6 +333,11 @@ class ProductImageStorage(
                 }
             }
         }
+
+        private fun pickedImagesCacheDir(context: Context): File =
+            File(context.cacheDir, CACHE_SUBDIR).apply {
+                if (!exists()) mkdirs()
+            }
 
         private fun copyUriOnceToFile(context: Context, sourceUri: Uri, targetFile: File): Long {
             val input = if (sourceUri.scheme.equals("file", ignoreCase = true)) {
@@ -393,8 +370,8 @@ class ProductImageStorage(
                         val srcW = info.size.width
                         val srcH = info.size.height
                         val maxSide = max(srcW, srcH)
-                        if (maxSide > MAX_DIMENSION_PX && srcW > 0 && srcH > 0) {
-                            val scale = MAX_DIMENSION_PX.toFloat() / maxSide.toFloat()
+                        if (maxSide > MAX_INITIAL_DIMENSION_PX && srcW > 0 && srcH > 0) {
+                            val scale = MAX_INITIAL_DIMENSION_PX.toFloat() / maxSide.toFloat()
                             val targetW = (srcW * scale).roundToInt().coerceAtLeast(1)
                             val targetH = (srcH * scale).roundToInt().coerceAtLeast(1)
                             decoder.setTargetSize(targetW, targetH)
@@ -412,7 +389,6 @@ class ProductImageStorage(
                     )
                 }
             }
-
             return decodeWithBitmapFactoryFallback(rawFile, decoderError)
         }
 
@@ -436,8 +412,8 @@ class ProductImageStorage(
             }
 
             var inSampleSize = 1
-            while ((rawW / inSampleSize) > MAX_DIMENSION_PX * 2 ||
-                (rawH / inSampleSize) > MAX_DIMENSION_PX * 2
+            while ((rawW / inSampleSize) > MAX_INITIAL_DIMENSION_PX * 2 ||
+                (rawH / inSampleSize) > MAX_INITIAL_DIMENSION_PX * 2
             ) {
                 inSampleSize *= 2
             }
@@ -453,14 +429,10 @@ class ProductImageStorage(
 
             val oriented = applyExifOrientation(rawFile, decoded)
             val maxSide = max(oriented.width, oriented.height)
-            if (maxSide <= MAX_DIMENSION_PX) {
+            if (maxSide <= MAX_INITIAL_DIMENSION_PX) {
                 return oriented
             }
-
-            val scale = MAX_DIMENSION_PX.toFloat() / maxSide.toFloat()
-            val targetW = (oriented.width * scale).roundToInt().coerceAtLeast(1)
-            val targetH = (oriented.height * scale).roundToInt().coerceAtLeast(1)
-            val scaled = Bitmap.createScaledBitmap(oriented, targetW, targetH, true)
+            val scaled = scaleBitmapToMaxSide(oriented, MAX_INITIAL_DIMENSION_PX)
             if (scaled !== oriented && !oriented.isRecycled) {
                 oriented.recycle()
             }
@@ -494,13 +466,7 @@ class ProductImageStorage(
             }
 
             val transformed = Bitmap.createBitmap(
-                source,
-                0,
-                0,
-                source.width,
-                source.height,
-                matrix,
-                true
+                source, 0, 0, source.width, source.height, matrix, true
             )
             if (transformed !== source && !source.isRecycled) {
                 source.recycle()
@@ -508,28 +474,61 @@ class ProductImageStorage(
             return transformed
         }
 
-        private fun writeBitmapAsJpeg(bitmap: Bitmap, targetFile: File) {
+        private fun scaleBitmapToMaxSide(source: Bitmap, maxSideLimit: Int): Bitmap {
+            val maxSide = max(source.width, source.height)
+            if (maxSide <= maxSideLimit || source.width <= 0 || source.height <= 0) return source
+            val scale = maxSideLimit.toFloat() / maxSide.toFloat()
+            val targetW = (source.width * scale).roundToInt().coerceAtLeast(1)
+            val targetH = (source.height * scale).roundToInt().coerceAtLeast(1)
+            return Bitmap.createScaledBitmap(source, targetW, targetH, true)
+        }
+
+        private fun flattenOntoWhiteIfNeeded(bitmap: Bitmap): Bitmap {
             val needsWhiteBackdrop = bitmap.hasAlpha() || bitmap.config != Bitmap.Config.RGB_565
-            val jpegReadyBitmap = if (needsWhiteBackdrop) {
-                Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also { canvasBmp ->
-                    val canvas = Canvas(canvasBmp)
-                    canvas.drawColor(Color.WHITE)
-                    canvas.drawBitmap(bitmap, 0f, 0f, null)
-                }
-            } else {
-                bitmap
+            if (!needsWhiteBackdrop) return bitmap
+            return Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also { canvasBmp ->
+                val canvas = Canvas(canvasBmp)
+                canvas.drawColor(Color.WHITE)
+                canvas.drawBitmap(bitmap, 0f, 0f, null)
             }
+        }
+
+        /**
+         * Adaptively compresses a bitmap by stepping down JPEG quality and dimensions
+         * until the output JPEG is strictly <= TARGET_JPEG_BYTES (250 KB, hard cap < 300 KB).
+         */
+        private fun compressBitmapUnderLimit(source: Bitmap): Pair<ByteArray, Pair<Int, Int>> {
+            val whiteFlattened = flattenOntoWhiteIfNeeded(source)
+            var bestBytes = ByteArray(0)
+            var bestDims = whiteFlattened.width to whiteFlattened.height
             try {
-                FileOutputStream(targetFile).use { out ->
-                    val ok = jpegReadyBitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-                    out.flush()
-                    if (!ok) {
-                        throw IllegalStateException("Bitmap.compress(JPEG) أعاد false")
+                for (dim in DIMENSION_STEPS) {
+                    val working = scaleBitmapToMaxSide(whiteFlattened, dim)
+                    try {
+                        for (quality in QUALITY_STEPS) {
+                            val baos = ByteArrayOutputStream()
+                            val ok = working.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                            if (!ok) continue
+                            val bytes = baos.toByteArray()
+                            bestBytes = bytes
+                            bestDims = working.width to working.height
+                            if (bytes.size <= TARGET_JPEG_BYTES) {
+                                return bytes to bestDims
+                            }
+                        }
+                        if (bestBytes.size <= MAX_JPEG_BYTES && bestBytes.isNotEmpty()) {
+                            return bestBytes to bestDims
+                        }
+                    } finally {
+                        if (working !== whiteFlattened && !working.isRecycled) {
+                            working.recycle()
+                        }
                     }
                 }
+                return bestBytes to bestDims
             } finally {
-                if (jpegReadyBitmap !== bitmap && !jpegReadyBitmap.isRecycled) {
-                    jpegReadyBitmap.recycle()
+                if (whiteFlattened !== source && !whiteFlattened.isRecycled) {
+                    whiteFlattened.recycle()
                 }
             }
         }

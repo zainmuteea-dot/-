@@ -153,6 +153,10 @@ service cloud.firestore {
         && (val == '' || val.matches('^https://.*'));
     }
 
+    function isValidImageBase64OrEmpty(val) {
+      return val is string && val.size() <= 450000;
+    }
+
     // Shared product document (includes optional wholesalePrice selling price per unit;
     // Manager purchase cost stays strictly isolated in shops/{shopId}/product_costs/{productId})
     function isValidShopProduct(data) {
@@ -162,7 +166,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
-          'barcode', 'imagePath', 'imageUrl', 'packSize', 'packPrice',
+          'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
           'unit', 'description', 'isAvailableForSale',
           'addedBy', 'addedByName', 'createdAtMillis', 'createdAt', 'updatedAt'
         ])
@@ -174,6 +178,7 @@ service cloud.firestore {
         && data.barcode is string && data.barcode.size() <= 80
         && data.imagePath is string && data.imagePath.size() <= 500
         && (!('imageUrl' in data) || isCloudImageUrlOrEmpty(data.imageUrl))
+        && (!('imageBase64' in data) || isValidImageBase64OrEmpty(data.imageBase64))
         && (!('packSize' in data) || (data.packSize is int && data.packSize >= 1 && data.packSize <= 10000))
         && (!('packPrice' in data) || (data.packPrice is number && data.packPrice >= 0))
         && (!('unit' in data) || (data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30))
@@ -622,6 +627,7 @@ service cloud.firestore {
           && isValidShopProduct(incoming())
           && isCloudImageUrlOrEmpty(incoming().imagePath)
           && (!('imageUrl' in incoming()) || isCloudImageUrlOrEmpty(incoming().imageUrl))
+          && (!('imageBase64' in incoming()) || isValidImageBase64OrEmpty(incoming().imageBase64))
           && (
             isShopManager(shopId) ||
             (
@@ -646,9 +652,10 @@ service cloud.firestore {
               isShopManager(shopId)
               && isCloudImageUrlOrEmpty(incoming().imagePath)
               && (!('imageUrl' in incoming()) || isCloudImageUrlOrEmpty(incoming().imageUrl))
+              && (!('imageBase64' in incoming()) || isValidImageBase64OrEmpty(incoming().imageBase64))
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
-                'barcode', 'imagePath', 'imageUrl', 'packSize', 'packPrice',
+                'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
                 'unit', 'description', 'isAvailableForSale', 'updatedAt'
               ])
             ) ||

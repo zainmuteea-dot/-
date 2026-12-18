@@ -122,6 +122,11 @@ object FirestoreMappers {
         }
     }
 
+    fun sanitizeImageBase64(raw: String?): String {
+        val pure = ProductEntity.stripBase64DataPrefix(raw)
+        return if (ProductEntity.isValidBase64Image(pure)) pure else ""
+    }
+
     fun DocumentSnapshot.toProductEntity(wholesalePriceOverride: Double? = null): ProductEntity? {
         val name = strVal("name")
             .ifBlank { strVal("productName") }
@@ -132,6 +137,7 @@ object FirestoreMappers {
         val createdMillis = longVal("createdAtMillis", timestampMillis("createdAt"))
         val rawImageUrl = strVal("imageUrl").trim()
         val rawImagePath = strVal("imagePath").trim()
+        val rawImageBase64 = sanitizeImageBase64(strVal("imageBase64")).ifBlank { null }
         val cloudImageUrl = rawImageUrl.takeIf { ProductEntity.isCloudImageUrl(it) }
             ?: rawImagePath.takeIf { ProductEntity.isCloudImageUrl(it) }
         return ProductEntity(
@@ -144,6 +150,7 @@ object FirestoreMappers {
             barcode = strVal("barcode"),
             imagePath = rawImagePath.takeIf { it.isNotBlank() },
             imageUrl = cloudImageUrl,
+            imageBase64 = rawImageBase64,
             updatedAt = timestampMillis("updatedAt"),
             packSize = intVal("packSize", 1).coerceAtLeast(1),
             packPrice = doubleVal("packPrice", 0.0).coerceAtLeast(0.0),
@@ -171,6 +178,7 @@ object FirestoreMappers {
     ): Map<String, Any> {
         val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl)
             .ifBlank { sanitizeCloudImageUrl(product.imagePath) }
+        val safeImageBase64 = sanitizeImageBase64(product.imageBase64)
         val map = linkedMapOf<String, Any>(
             "name" to product.name.trim().take(150),
             "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
@@ -179,6 +187,7 @@ object FirestoreMappers {
             "barcode" to product.barcode.trim().take(80),
             "imagePath" to "",
             "imageUrl" to safeImageUrl,
+            "imageBase64" to safeImageBase64,
             "packSize" to product.packSize.coerceIn(1, 10000),
             "packPrice" to product.packPrice.coerceAtLeast(0.0),
             "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
@@ -202,6 +211,7 @@ object FirestoreMappers {
     fun productUpdateMap(product: ProductEntity): Map<String, Any> {
         val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl)
             .ifBlank { sanitizeCloudImageUrl(product.imagePath) }
+        val safeImageBase64 = sanitizeImageBase64(product.imageBase64)
         return mapOf(
             "name" to product.name.trim().take(150),
             "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
@@ -210,6 +220,7 @@ object FirestoreMappers {
             "barcode" to product.barcode.trim().take(80),
             "imagePath" to "",
             "imageUrl" to safeImageUrl,
+            "imageBase64" to safeImageBase64,
             "packSize" to product.packSize.coerceIn(1, 10000),
             "packPrice" to product.packPrice.coerceAtLeast(0.0),
             "unit" to product.unit.trim().take(30).ifBlank { "حبة" },

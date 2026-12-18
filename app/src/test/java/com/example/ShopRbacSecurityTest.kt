@@ -753,10 +753,16 @@ class ShopRbacSecurityTest {
         assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("http://example.com/product.jpg"))
         val validUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F101.jpg?alt=media"
         assertEquals(validUrl, FirestoreMappers.sanitizeCloudImageUrl(validUrl))
-        assertEquals(
-            "shops/manager-uid-1/products/101.jpg",
-            ProductImageStorage.buildStoragePath("manager-uid-1", "101")
-        )
+        assertTrue(ProductImageStorage.MAX_JPEG_BYTES <= 300 * 1024)
+        val sampleBytes = ByteArray(1024) { (it % 255).toByte() }
+        val sampleBase64 = java.util.Base64.getEncoder().encodeToString(sampleBytes)
+        assertTrue(ProductEntity.isValidBase64Image(sampleBase64))
+        assertEquals(sampleBase64, FirestoreMappers.sanitizeImageBase64(sampleBase64))
+        assertEquals(sampleBase64, FirestoreMappers.sanitizeImageBase64("data:image/jpeg;base64,$sampleBase64"))
+        assertEquals(1024, ProductEntity.decodeBase64ImageBytes(sampleBase64)!!.size)
+        assertFalse(ProductEntity.isValidBase64Image("https://example.com/x.jpg"))
+        assertFalse(ProductEntity.isValidBase64Image("content://media/picker/1"))
+        assertFalse(ProductEntity.isValidBase64Image("A".repeat(ProductEntity.MAX_BASE64_LENGTH + 1)))
         assertNull(
             ProductEntity(
                 name = "محلي قديم",
