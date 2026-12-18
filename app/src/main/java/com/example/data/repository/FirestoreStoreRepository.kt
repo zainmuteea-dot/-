@@ -1456,23 +1456,53 @@ class FirestoreStoreRepository(
                 .filter { it.isNotEmpty() }
                 .toMutableSet()
 
-            var migratedCount = 0
+            var migratedImageCount = 0
             for (legacy in legacyProducts) {
                 val normName = legacy.name.trim().lowercase(Locale.ROOT)
                 val normBarcode = legacy.barcode.trim().lowercase(Locale.ROOT)
                 if (normName.isEmpty()) continue
-                val alreadyExists = normName in existingNames ||
+                val matchingProduct = existing.firstOrNull { current ->
+                    (normBarcode.isNotEmpty() &&
+                        current.barcode.trim().lowercase(Locale.ROOT) == normBarcode) ||
+                        current.name.trim().lowercase(Locale.ROOT) == normName
+                }
+                val localImageLocation = sequenceOf(legacy.imagePath, legacy.imageUrl)
+                    .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+                    .firstOrNull { !ProductEntity.isCloudImageUrl(it) }
+                val legacyCloudUrl = legacy.resolvedImageUrl
+
+                if (matchingProduct != null) {
+                    if (matchingProduct.resolvedImageUrl == null &&
+                        (legacyCloudUrl != null || localImageLocation != null)
+                    ) {
+                        val docId = resolveProductDocId(matchingProduct.id)
+                        val migratedImageUrl = legacyCloudUrl ?: uploadLegacyImage(
+                            docId = docId,
+                            imageLocation = localImageLocation!!
+                        )
+                        col("products").document(docId)
+                            .update(
+                                mapOf(
+                                    "imageUrl" to migratedImageUrl,
+                                    "imagePath" to "",
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                            .await()
+                        migratedImageCount++
+                        imageStorage.deleteLocalImageIfOwned(localImageLocation)
+                    }
+                    continue
+                }
+                if (normName in existingNames ||
                     (normBarcode.isNotEmpty() && normBarcode in existingBarcodes)
-                if (alreadyExists) continue
+                ) continue
 
                 val normalizedCategory = ProductCategory.fromStorageKey(legacy.category).storageKey
                 val docId = generateNumericId().toString()
-                val migratedImageUrl = legacy.resolvedImageUrl ?: legacy.imagePath
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() && !ProductEntity.isCloudImageUrl(it) }
-                    ?.let { localPath ->
-                        imageStorage.uploadLocalFileImage(shopId, docId, localPath).getOrNull()
-                    }
+                val migratedImageUrl = legacyCloudUrl ?: localImageLocation?.let { imageLocation ->
+                    uploadLegacyImage(docId, imageLocation)
+                }
                 val batch = db.batch()
                 batch.set(
                     col("products").document(docId),
@@ -1487,15 +1517,18 @@ class FirestoreStoreRepository(
                 )
                 batch.set(col("product_costs").document(docId), productCostCreateMap(legacy.wholesalePrice))
                 batch.commit().awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
+                if (migratedImageUrl != null) {
+                    migratedImageCount++
+                    imageStorage.deleteLocalImageIfOwned(localImageLocation)
+                }
 
                 existingNames.add(normName)
                 if (normBarcode.isNotEmpty()) existingBarcodes.add(normBarcode)
-                migratedCount++
             }
-            if (migratedCount > 0) {
+            if (migratedImageCount > 0) {
                 refreshProductsFromServer()
             }
-            Result.success(migratedCount)
+            Result.success(migratedImageCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1506,8 +1539,8 @@ class FirestoreStoreRepository(
 
     /**
      * Manager-only non-destructive cloud image migration:
-     * Inspects existing products in shops/{shopId}/products whose `imageUrl` is empty
-     * but `imagePath` points to an existing local device file.
+     * Inspects existing products in shops/{shopId}/products whose image URL is not cloud-hosted
+     * and whose `imagePath` or legacy `imageUrl` points to a local device image.
      * Compresses and uploads each image to Firebase Storage at shops/{shopId}/products/{docId}.jpg,
      * updates `imageUrl` with the HTTPS download URL, clears local `imagePath`, and NEVER deletes products.
      */
@@ -1531,22 +1564,17 @@ class FirestoreStoreRepository(
                 val existingCloudUrl = doc.getString("imageUrl").orEmpty().trim()
                 if (ProductEntity.isCloudImageUrl(existingCloudUrl)) continue
 
-                val legacyPath = doc.getString("imagePath").orEmpty().trim()
-                if (legacyPath.isEmpty()) continue
+                val legacyLocation = sequenceOf(
+                    doc.getString("imagePath"),
+                    doc.getString("imageUrl")
+                )
+                    .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+                    .firstOrNull() ?: continue
 
                 val docId = doc.id
-                val targetDownloadUrl: String? = if (ProductEntity.isCloudImageUrl(legacyPath)) {
-                    legacyPath
-                } else {
-                    val uploadResult = imageStorage.uploadLocalFileImage(
-                        shopId = shopId,
-                        productId = docId,
-                        localFilePath = legacyPath
-                    )
-                    uploadResult.getOrNull()
-                }
+                val targetDownloadUrl = uploadLegacyImage(docId, legacyLocation)
 
-                if (!targetDownloadUrl.isNullOrBlank() && ProductEntity.isCloudImageUrl(targetDownloadUrl)) {
+                if (ProductEntity.isCloudImageUrl(targetDownloadUrl)) {
                     col("products").document(docId)
                         .update(
                             mapOf(
@@ -1556,9 +1584,7 @@ class FirestoreStoreRepository(
                             )
                         )
                         .await()
-                    if (!ProductEntity.isCloudImageUrl(legacyPath)) {
-                        imageStorage.deleteLocalImageIfOwned(legacyPath)
-                    }
+                    imageStorage.deleteLocalImageIfOwned(legacyLocation)
                     migratedCount++
                     Log.i(
                         "FirestoreStoreRepo",
@@ -1577,6 +1603,13 @@ class FirestoreStoreRepository(
             Result.failure(e)
         }
     }
+
+    private suspend fun uploadLegacyImage(docId: String, imageLocation: String): String =
+        imageStorage.uploadLocalFileImage(
+            shopId = shopId,
+            productId = docId,
+            localFilePath = imageLocation
+        ).getOrElse { throw it }
 
     private fun generateInvoiceNumber(timestampMillis: Long): String {
         val formatter = SimpleDateFormat("yyMMdd-HHmmss", Locale.US)

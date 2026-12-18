@@ -29,6 +29,7 @@ import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.SaleResult
 import com.example.data.repository.StoreDataSource
 import com.example.data.repository.SupplierPaymentResult
+import com.example.ui.components.productImageCacheKey
 import com.example.ui.StoreViewModel
 import java.io.File
 import com.example.ui.util.FormatUtils
@@ -57,6 +58,13 @@ import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ShopRbacSecurityTest {
+
+    @Test
+    fun `overwritten product images receive a new cache key`() {
+        val url = "https://firebasestorage.googleapis.com/v0/b/shop/o/products%2F1.jpg?alt=media&token=token"
+
+        assertTrue(productImageCacheKey(url, 42L) != productImageCacheKey(url, 43L))
+    }
 
     private val testDispatcher = UnconfinedTestDispatcher()
     private lateinit var sharedBackend: FakeShopBackend
@@ -742,6 +750,7 @@ class ShopRbacSecurityTest {
         assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("/storage/emulated/0/DCIM/p1.jpg"))
         assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("file:///data/user/0/p1.jpg"))
         assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("content://media/picker/0/photopicker/media/1001"))
+        assertEquals("", FirestoreMappers.sanitizeCloudImageUrl("http://example.com/product.jpg"))
         val validUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F101.jpg?alt=media"
         assertEquals(validUrl, FirestoreMappers.sanitizeCloudImageUrl(validUrl))
         assertEquals(

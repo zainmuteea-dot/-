@@ -669,7 +669,8 @@ fun CashierAddProductScreen(
                             imageUrl = product.resolvedImageUrl,
                             category = product.categoryEnum,
                             productName = product.name,
-                            size = 56.dp
+                            size = 56.dp,
+                            imageVersion = product.updatedAt
                         )
                         Column(
                             modifier = Modifier.weight(1f),

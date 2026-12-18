@@ -1384,7 +1384,8 @@ fun AddProductScreen(
                                         ProductThumbnail(
                                             imageUrl = product.resolvedImageUrl,
                                             category = product.category,
-                                            size = 46.dp
+                                            size = 46.dp,
+                                            imageVersion = product.updatedAt
                                         )
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(

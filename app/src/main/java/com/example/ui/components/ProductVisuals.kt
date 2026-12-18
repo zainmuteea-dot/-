@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,13 +45,17 @@ import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.theme.WarningAmberOnContainer
 
+internal fun productImageCacheKey(imageUrl: String, imageVersion: Long): String =
+    "$imageUrl#imageVersion=$imageVersion"
+
 @Composable
 fun ProductThumbnail(
     imageUrl: String?,
     category: ProductCategory,
     productName: String,
     size: Dp = 64.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    imageVersion: Long = 0L
 ) {
     val startColor = when (category) {
         ProductCategory.STATIONERY -> MaterialTheme.colorScheme.primaryContainer
@@ -82,12 +87,21 @@ fun ProductThumbnail(
             SubcomposeAsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
                     .data(validCloudUrl)
+                    .memoryCacheKey(productImageCacheKey(validCloudUrl, imageVersion))
+                    .diskCacheKey(productImageCacheKey(validCloudUrl, imageVersion))
                     .crossfade(true)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .build(),
                 contentDescription = productName,
                 contentScale = ContentScale.Crop,
+                onError = { state ->
+                    Log.e(
+                        "ProductThumbnail",
+                        "Failed loading product image for '$productName'",
+                        state.result.throwable
+                    )
+                },
                 loading = {
                     Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                         Icon(
@@ -127,14 +141,16 @@ fun ProductThumbnail(
     category: String,
     productName: String = "",
     size: Dp = 64.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    imageVersion: Long = 0L
 ) {
     ProductThumbnail(
         imageUrl = imageUrl,
         category = ProductCategory.fromStorageKey(category),
         productName = productName,
         size = size,
-        modifier = modifier
+        modifier = modifier,
+        imageVersion = imageVersion
     )
 }
 

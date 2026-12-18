@@ -611,15 +611,37 @@ class StoreViewModel(
     init {
         viewModelScope.launch {
             if (activeRole == UserRole.MANAGER) {
-                val legacyProducts = runCatching {
+                var migratedImageCount = 0
+                val migrationErrors = mutableListOf<String>()
+                val legacyProducts = try {
                     legacyLocalProductsProvider?.invoke().orEmpty()
-                }.getOrDefault(emptyList())
-                if (legacyProducts.isNotEmpty()) {
-                    repository.migrateLegacyProductsIfNeeded(legacyProducts)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    migrationErrors += "تعذر قراءة صور المنتجات المحلية: ${e.message ?: "خطأ غير معروف"}"
+                    emptyList()
                 }
-                val migratedImages = repository.migrateLocalProductImagesToStorage().getOrDefault(0)
-                if (migratedImages > 0) {
-                    _statusMessage.value = "تم رفع وتحديث صور $migratedImages منتج إلى التخزين السحابي بنجاح"
+                if (legacyProducts.isNotEmpty()) {
+                    repository.migrateLegacyProductsIfNeeded(legacyProducts).fold(
+                        onSuccess = { migratedImageCount += it },
+                        onFailure = { error ->
+                            migrationErrors +=
+                                "تعذر ترحيل صور المنتجات القديمة: ${error.message ?: "خطأ غير معروف"}"
+                        }
+                    )
+                }
+                repository.migrateLocalProductImagesToStorage().fold(
+                    onSuccess = { migratedImageCount += it },
+                    onFailure = { error ->
+                        migrationErrors +=
+                            "تعذر ترحيل صور المنتجات إلى التخزين السحابي: ${error.message ?: "خطأ غير معروف"}"
+                    }
+                )
+                _statusMessage.value = when {
+                    migrationErrors.isNotEmpty() -> migrationErrors.joinToString("\n")
+                    migratedImageCount > 0 ->
+                        "تم رفع وتحديث صور $migratedImageCount منتج إلى التخزين السحابي بنجاح"
+                    else -> _statusMessage.value
                 }
             }
             repository.refreshProductsFromServer()

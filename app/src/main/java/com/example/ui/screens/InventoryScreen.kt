@@ -324,7 +324,8 @@ private fun ProductInventoryCard(
                     imageUrl = product.resolvedImageUrl,
                     category = product.categoryEnum,
                     productName = product.name,
-                    size = 68.dp
+                    size = 68.dp,
+                    imageVersion = product.updatedAt
                 )
 
                 Column(

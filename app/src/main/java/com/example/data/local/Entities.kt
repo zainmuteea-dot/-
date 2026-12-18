@@ -74,8 +74,7 @@ data class ProductEntity(
     companion object {
         fun isCloudImageUrl(value: String?): Boolean {
             val trimmed = value?.trim().orEmpty()
-            return trimmed.startsWith("https://", ignoreCase = true) ||
-                trimmed.startsWith("http://", ignoreCase = true)
+            return trimmed.startsWith("https://", ignoreCase = true)
         }
     }
 }
