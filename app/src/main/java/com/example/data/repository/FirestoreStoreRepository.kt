@@ -387,8 +387,20 @@ class FirestoreStoreRepository(
                         resolvedBase64 = null
                         resolvedCloudImageUrl = encoded
                     } else {
-                        resolvedBase64 = encoded
+                        val cleanedBase64 = ProductEntity.stripBase64DataPrefix(encoded)
+                        if (!ProductEntity.isValidBase64Image(cleanedBase64) ||
+                            ProductEntity.decodeBase64ImageBytes(cleanedBase64) == null
+                        ) {
+                            return Result.failure(
+                                IllegalStateException("صورة المنتج المضغوطة Base64 غير صالحة للحفظ (length=${cleanedBase64.length})")
+                            )
+                        }
+                        resolvedBase64 = cleanedBase64
                         resolvedCloudImageUrl = null
+                        Log.i(
+                            "FirestoreStoreRepo",
+                            "Prepared imageBase64 for saveProduct docId=$docId length=${cleanedBase64.length} chars"
+                        )
                     }
                 }
                 removeExistingPhoto -> {
@@ -511,8 +523,20 @@ class FirestoreStoreRepository(
                     resolvedBase64 = null
                     resolvedCloudImageUrl = encoded
                 } else {
-                    resolvedBase64 = encoded
+                    val cleanedBase64 = ProductEntity.stripBase64DataPrefix(encoded)
+                    if (!ProductEntity.isValidBase64Image(cleanedBase64) ||
+                        ProductEntity.decodeBase64ImageBytes(cleanedBase64) == null
+                    ) {
+                        return Result.failure(
+                            IllegalStateException("صورة المنتج المضغوطة Base64 غير صالحة للحفظ (length=${cleanedBase64.length})")
+                        )
+                    }
+                    resolvedBase64 = cleanedBase64
                     resolvedCloudImageUrl = null
+                    Log.i(
+                        "FirestoreStoreRepo",
+                        "Prepared imageBase64 for addProductByCashier docId=$docId length=${cleanedBase64.length} chars"
+                    )
                 }
             } else {
                 resolvedBase64 = product.resolvedImageBase64

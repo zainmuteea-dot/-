@@ -762,6 +762,8 @@ class ShopRbacSecurityTest {
         assertEquals(1024, ProductEntity.decodeBase64ImageBytes(sampleBase64)!!.size)
         assertFalse(ProductEntity.isValidBase64Image("https://example.com/x.jpg"))
         assertFalse(ProductEntity.isValidBase64Image("content://media/picker/1"))
+        assertFalse(ProductEntity.isValidBase64Image("/data/user/0/com.example/files/p.jpg"))
+        assertFalse(ProductEntity.isValidBase64Image("/storage/emulated/0/DCIM/p.jpg"))
         assertFalse(ProductEntity.isValidBase64Image("A".repeat(ProductEntity.MAX_BASE64_LENGTH + 1)))
         assertNull(
             ProductEntity(
@@ -1094,6 +1096,71 @@ class ShopRbacSecurityTest {
         assertEquals(800.0, sale.unitWholesalePrice, 0.01)
         assertEquals(1000.0, sale.totalAmount, 0.01)
         assertEquals(200.0, sale.totalProfit, 0.01)
+    }
+
+    @Test
+    fun `testProductImageRoundTrip - 41 KB JPEG starting with slash-9j survives createMap, updateMap, data-prefix, newlines, entity reopen, and decode`() {
+        // Real 41 KB JPEG byte header (FF D8 FF E0 -> Base64 starts with "/9j/4")
+        val jpegBytes = ByteArray(41 * 1024) { idx ->
+            when (idx) {
+                0 -> 0xFF.toByte()
+                1 -> 0xD8.toByte()
+                2 -> 0xFF.toByte()
+                3 -> 0xE0.toByte()
+                else -> (idx * 31 % 256).toByte()
+            }
+        }
+        val pureBase64 = java.util.Base64.getEncoder().encodeToString(jpegBytes)
+        assertTrue("JPEG Base64 MUST start with /9j/", pureBase64.startsWith("/9j/"))
+        assertEquals(55_980, pureBase64.length) // ceil(41984 / 3) * 4
+
+        val withDataPrefix = "data:image/jpeg;base64,$pureBase64"
+        val withNewlines = pureBase64.chunked(76).joinToString("\n")
+
+        // 1. Validation & sanitizer MUST accept /9j/ JPEG Base64 (pure, data-prefixed, and line-wrapped)
+        assertTrue(ProductEntity.isValidBase64Image(pureBase64))
+        assertTrue(ProductEntity.isValidBase64Image(withDataPrefix))
+        assertTrue(ProductEntity.isValidBase64Image(withNewlines))
+        assertEquals(pureBase64, FirestoreMappers.sanitizeImageBase64(pureBase64))
+        assertEquals(pureBase64, FirestoreMappers.sanitizeImageBase64(withDataPrefix))
+        assertEquals(pureBase64, FirestoreMappers.sanitizeImageBase64(withNewlines))
+
+        // 2. Save mapper writes exact "imageBase64" field into Firestore create & update payloads
+        val productToSave = ProductEntity(
+            id = 0L,
+            name = "العاب كيبورت",
+            category = "ألعاب",
+            wholesalePrice = 800.0,
+            retailPrice = 1000.0,
+            stockQuantity = 10,
+            barcode = "6291234567890",
+            imageBase64 = pureBase64
+        )
+        val createPayload = FirestoreMappers.productCreateMap(productToSave, addedBy = "uid-1", addedByName = "الكاشير")
+        val updatePayload = FirestoreMappers.productUpdateMap(productToSave)
+        val savedCreateBase64 = createPayload["imageBase64"] as String
+        val savedUpdateBase64 = updatePayload["imageBase64"] as String
+        assertEquals(55_980, savedCreateBase64.length)
+        assertEquals(pureBase64, savedCreateBase64)
+        assertEquals(pureBase64, savedUpdateBase64)
+
+        // 3. Simulate Firestore read -> Room persistence -> cold restart reopen -> CashierProductCard decode
+        val reopenedEntity = productToSave.copy(id = 42L, imageBase64 = savedCreateBase64)
+        assertEquals(pureBase64, reopenedEntity.resolvedImageBase64)
+        assertEquals(pureBase64, reopenedEntity.resolvedDisplayImage)
+        val decodedPure = ProductEntity.decodeBase64ImageBytes(reopenedEntity.resolvedImageBase64)!!
+        val decodedPrefixed = ProductEntity.decodeBase64ImageBytes(withDataPrefix)!!
+        val decodedWrapped = ProductEntity.decodeBase64ImageBytes(withNewlines)!!
+        org.junit.Assert.assertArrayEquals(jpegBytes, decodedPure)
+        org.junit.Assert.assertArrayEquals(jpegBytes, decodedPrefixed)
+        org.junit.Assert.assertArrayEquals(jpegBytes, decodedWrapped)
+
+        // 4. Local device paths & URIs remain strictly blocked
+        assertFalse(ProductEntity.isValidBase64Image("/data/user/0/com.aistudio.almasnaastore.celkzo/files/a.jpg"))
+        assertFalse(ProductEntity.isValidBase64Image("/storage/emulated/0/DCIM/Camera/IMG_1.jpg"))
+        assertFalse(ProductEntity.isValidBase64Image("content://media/picker/0/123"))
+        assertFalse(ProductEntity.isValidBase64Image("file:///cache/picked_compressed_1.jpg"))
+        assertFalse(ProductEntity.isValidBase64Image("https://example.com/product.jpg"))
     }
 
     private class InMemoryDevicePinLock : DevicePinLockGateway {

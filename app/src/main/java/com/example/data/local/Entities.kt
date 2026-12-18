@@ -96,35 +96,67 @@ data class ProductEntity(
             return trimmed.startsWith("https://", ignoreCase = true)
         }
 
+        private val BLOCKED_PATH_PREFIXES = arrayOf(
+            "http://",
+            "https://",
+            "content://",
+            "file://",
+            "/data/",
+            "/storage/",
+            "/sdcard/",
+            "/mnt/",
+            "/proc/",
+            "/system/",
+            "/cache/",
+            "/var/",
+            "/tmp/",
+            "/users/",
+            "/home/"
+        )
+
         fun stripBase64DataPrefix(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()
             if (trimmed.isEmpty()) return ""
             val markerIndex = trimmed.indexOf("base64,", ignoreCase = true)
-            return if (trimmed.startsWith("data:", ignoreCase = true) && markerIndex >= 0) {
-                trimmed.substring(markerIndex + 7).trim()
+            val withoutPrefix = if (trimmed.startsWith("data:", ignoreCase = true) && markerIndex >= 0) {
+                trimmed.substring(markerIndex + 7)
             } else {
                 trimmed
             }
+            // Strip any embedded CR/LF or spaces (e.g. Base64.DEFAULT encoded strings)
+            val sb = StringBuilder(withoutPrefix.length)
+            for (ch in withoutPrefix) {
+                if (!ch.isWhitespace()) sb.append(ch)
+            }
+            return sb.toString()
         }
+
+        private fun isBase64AlphabetChar(ch: Char): Boolean =
+            ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '+' || ch == '/' || ch == '='
 
         fun isValidBase64Image(value: String?): Boolean {
             val pure = stripBase64DataPrefix(value)
             if (pure.length < 16 || pure.length > MAX_BASE64_LENGTH) return false
-            return !pure.startsWith("http://", ignoreCase = true) &&
-                !pure.startsWith("https://", ignoreCase = true) &&
-                !pure.startsWith("content://", ignoreCase = true) &&
-                !pure.startsWith("file://", ignoreCase = true) &&
-                !pure.startsWith("/")
+            // NOTE: Do NOT reject leading '/' — every JPEG encoded in Base64 starts with "/9j/"!
+            val lowerPrefix = pure.take(16).lowercase()
+            for (blocked in BLOCKED_PATH_PREFIXES) {
+                if (lowerPrefix.startsWith(blocked)) return false
+            }
+            // Verify every character belongs to the Base64 alphabet (rejects local paths with '.', ':', '-', etc.)
+            for (i in pure.indices) {
+                if (!isBase64AlphabetChar(pure[i])) return false
+            }
+            return true
         }
 
         fun decodeBase64ImageBytes(value: String?): ByteArray? {
             val pure = stripBase64DataPrefix(value)
             if (!isValidBase64Image(pure)) return null
-            return runCatching {
-                java.util.Base64.getDecoder().decode(pure)
-            }.recoverCatching {
+            return try {
                 android.util.Base64.decode(pure, android.util.Base64.DEFAULT)
-            }.getOrNull()?.takeIf { it.isNotEmpty() }
+            } catch (_: Throwable) {
+                runCatching { java.util.Base64.getDecoder().decode(pure) }.getOrNull()
+            }?.takeIf { it.isNotEmpty() }
         }
     }
 }
