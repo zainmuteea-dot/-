@@ -1025,6 +1025,7 @@ fun AlmasnaaStoreApp(
                                             allProducts = uiState.allProducts,
                                             shopCategories = uiState.shopCategories,
                                             cashierAddedProducts = uiState.cashierAddedProducts,
+                                            applySystemBarPadding = false,
                                             onAddShopCategory = viewModel::addShopCategory,
                                             onSaveProduct = { name, categoryName, wholesale, retail, wholesaleSalePrice, stock, barcode, pickedUri, _, packSize, packPrice, unit, description, isAvailable, onResult ->
                                                 val unifiedWholesale = maxOf(wholesale, wholesaleSalePrice)

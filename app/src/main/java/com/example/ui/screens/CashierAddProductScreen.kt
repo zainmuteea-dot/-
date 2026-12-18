@@ -6,16 +6,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,10 +24,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
@@ -53,7 +52,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,10 +70,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -85,13 +87,18 @@ import com.example.ui.StoreUiState
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.theme.AlertError
+import com.example.ui.theme.BrandBackground
 import com.example.ui.theme.BrandBlue
+import com.example.ui.theme.BrandBlueTint
+import com.example.ui.theme.BrandNavy
 import com.example.ui.theme.BrandOrange
+import com.example.ui.theme.BrandOrangeTint
+import com.example.ui.theme.SoftBorder
 import com.example.ui.theme.WarningAmber
 import com.example.ui.util.FormatUtils
+import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CashierAddProductScreen(
     uiState: StoreUiState,
@@ -147,9 +154,7 @@ fun CashierAddProductScreen(
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            preparePickedImage(uri)
-        }
+        if (uri != null) preparePickedImage(uri)
     }
 
     val cameraCaptureLauncher = rememberLauncherForActivityResult(
@@ -212,481 +217,501 @@ fun CashierAddProductScreen(
         }
     }
 
-    LazyColumn(
+    // Compact single-screen form; verticalScroll kept strictly as fallback for keyboard / tiny screens / own-products list
+    Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("cashier_add_product_screen"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
-                tonalElevation = 1.dp,
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+            tonalElevation = 1.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 640.dp)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                // Compact Header (~36dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.size(34.dp)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.AddBox,
-                                    contentDescription = null,
-                                    tint = BrandBlue,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "إضافة منتج جديد للمخزون",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "يُحفظ مباشرة في المخزون المشترك باسم المُضيف: $cashierName",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    // Photo picker section (Direct camera + File picker)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .border(
-                                    1.dp,
-                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
-                                    RoundedCornerShape(16.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (pickedPhotoUri != null) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(pickedPhotoUri)
-                                        .crossfade(true)
-                                        .build(),
-                                    contentDescription = "صورة المنتج",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.AddAPhoto,
-                                    contentDescription = "إضافة صورة اختيارية",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "صورة المنتج (اختيارية)",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                FilledTonalButton(
-                                    onClick = { requestCameraAndCapture() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("cashier_product_camera_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PhotoCamera,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("تصوير", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                OutlinedButton(
-                                    onClick = { launchFilePicker() },
-                                    shape = RoundedCornerShape(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("cashier_product_file_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.FolderOpen,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("ملف", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                            if (pickedPhotoUri != null) {
-                                TextButton(
-                                    onClick = { pickedPhotoUri = null },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = null,
-                                        tint = AlertError,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("إزالة الصورة", color = AlertError)
-                                }
-                            }
-                        }
-                    }
-
-                    if (photoStatusMessage != null) {
-                        Text(
-                            text = photoStatusMessage!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = WarningAmber
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it; validationError = null },
-                        label = { Text("اسم المنتج *") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cashier_product_name_input")
-                    )
-
-                    Text(
-                        text = "القسم",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        ProductCategory.entries.forEach { cat ->
-                            FilterChip(
-                                selected = category == cat,
-                                onClick = { category = cat },
-                                label = { Text(cat.arabicLabel) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = BrandOrange,
-                                    selectedLabelColor = Color.White
-                                ),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("cashier_cat_${cat.name.lowercase()}")
-                            )
-                        }
-                    }
-
-                    // Retail price & Stock quantity ONLY — NO wholesale/cost price!
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = retailText,
-                            onValueChange = { retailText = it; validationError = null },
-                            label = { Text("سعر البيع (ر.ي) *") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("cashier_product_price_input")
-                        )
-                        OutlinedTextField(
-                            value = stockText,
-                            onValueChange = { stockText = it.filter { ch -> ch.isDigit() }; validationError = null },
-                            label = { Text("الكمية المتوفرة *") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("cashier_product_stock_input")
-                        )
-                    }
-
-                    // Optional Barcode
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = barcode,
-                            onValueChange = { barcode = it },
-                            label = { Text("الباركود (اختياري)") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("cashier_product_barcode_input")
-                        )
-                        FilledTonalButton(
-                            onClick = { barcode = FormatUtils.generateBarcode() },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .heightIn(min = 52.dp)
-                                .testTag("cashier_generate_barcode_button")
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Filled.AutoAwesome,
-                                contentDescription = "توليد باركود",
-                                modifier = Modifier.size(18.dp)
+                                imageVector = Icons.Filled.AddBox,
+                                contentDescription = null,
+                                tint = BrandBlue,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "إضافة منتج جديد للمخزون",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "المُضيف: $cashierName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // Row 1: Small Photo Square beside Product Name + Compact Action Pills
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.7f),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .clickable { launchFilePicker() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (pickedPhotoUri != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(pickedPhotoUri)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = "صورة المنتج",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.AddAPhoto,
+                                contentDescription = "إضافة صورة اختيارية",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }
 
-                    if (validationError != null) {
-                        Text(
-                            text = validationError!!,
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = AlertError
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        CompactLabeledField(
+                            value = name,
+                            onValueChange = { name = it; validationError = null },
+                            label = "اسم المنتج",
+                            placeholder = "مثال: دفتر سلك",
+                            required = true,
+                            height = 48.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("cashier_product_name_input")
                         )
-                    }
 
-                    Button(
-                        onClick = {
-                            val trimmedName = name.trim()
-                            val parsedRetail = retailText.trim().toDoubleOrNull()
-                            val parsedStock = stockText.trim().toIntOrNull()
-
-                            when {
-                                trimmedName.isEmpty() -> validationError = "يرجى إدخال اسم المنتج"
-                                parsedRetail == null || parsedRetail <= 0.0 -> validationError = "يرجى إدخال سعر بيع صحيح أكبر من صفر"
-                                parsedStock == null || parsedStock < 0 -> validationError = "يرجى إدخال كمية صحيحة"
-                                else -> {
-                                    validationError = null
-                                    isSaving = true
-                                    onAddProduct(
-                                        trimmedName,
-                                        category,
-                                        parsedRetail,
-                                        parsedStock,
-                                        barcode.trim(),
-                                        pickedPhotoUri,
-                                        1,
-                                        0.0
-                                    ) { result ->
-                                        isSaving = false
-                                        if (result.isSuccess) {
-                                            name = ""
-                                            retailText = ""
-                                            stockText = ""
-                                            barcode = ""
-                                            pickedPhotoUri = null
-                                            photoStatusMessage = null
-                                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CompactActionPill(
+                                label = "تصوير",
+                                icon = Icons.Filled.PhotoCamera,
+                                tint = BrandNavy,
+                                bgColor = BrandBackground,
+                                borderColor = SoftBorder,
+                                onClick = { requestCameraAndCapture() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cashier_product_camera_button")
+                            )
+                            CompactActionPill(
+                                label = "ملف",
+                                icon = Icons.Filled.FolderOpen,
+                                tint = BrandBlue,
+                                bgColor = BrandBlueTint.copy(alpha = 0.65f),
+                                borderColor = BrandBlue.copy(alpha = 0.25f),
+                                onClick = { launchFilePicker() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("cashier_product_file_button")
+                            )
+                            if (pickedPhotoUri != null) {
+                                IconButton(
+                                    onClick = { pickedPhotoUri = null }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(BrandOrangeTint)
+                                            .border(1.dp, AlertError.copy(alpha = 0.4f), RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "إزالة الصورة",
+                                            tint = AlertError,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
                             }
-                        },
-                        enabled = !isSaving,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BrandOrange,
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .testTag("cashier_save_product_button")
-                    ) {
-                        if (isSaving) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        } else {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "إضافة المنتج للمخزون المشترك",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                            )
                         }
+                    }
+                }
+
+                if (photoStatusMessage != null) {
+                    Text(
+                        text = photoStatusMessage!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = WarningAmber
+                    )
+                }
+
+                // Row 2: Categories in ONE Horizontally Scrollable Row
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(ProductCategory.entries, key = { it.name }) { cat ->
+                        FilterChip(
+                            selected = category == cat,
+                            onClick = { category = cat },
+                            label = {
+                                Text(
+                                    text = cat.arabicLabel,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (category == cat) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BrandOrange,
+                                selectedLabelColor = Color.White
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cashier_cat_${cat.name.lowercase()}")
+                        )
+                    }
+                }
+
+                // Row 3: Retail Price & Stock Quantity Side-by-Side (<= 56dp; NO wholesale/cost price in legacy cashier screen)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CompactLabeledField(
+                        value = retailText,
+                        onValueChange = { retailText = it; validationError = null },
+                        label = "سعر البيع",
+                        placeholder = "0",
+                        required = true,
+                        suffixText = FormatUtils.currencyLabel(),
+                        suffixColor = BrandOrange,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        height = 48.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cashier_product_price_input")
+                    )
+                    CompactLabeledField(
+                        value = stockText,
+                        onValueChange = { stockText = it.filter { ch -> ch.isDigit() }; validationError = null },
+                        label = "الكمية المتوفرة",
+                        placeholder = "0",
+                        required = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        height = 48.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cashier_product_stock_input")
+                    )
+                }
+
+                // Row 4: Barcode + Generate Button (<= 56dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CompactLabeledField(
+                        value = barcode,
+                        onValueChange = { barcode = it },
+                        label = "الباركود (اختياري)",
+                        placeholder = "629...",
+                        fontFamily = FontFamily.Monospace,
+                        textDirection = TextDirection.Ltr,
+                        height = 48.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cashier_product_barcode_input")
+                    )
+                    FilledTonalButton(
+                        onClick = { barcode = FormatUtils.generateBarcode() },
+                        shape = RoundedCornerShape(11.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("cashier_generate_barcode_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "توليد باركود",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "توليد",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (validationError != null) {
+                    Text(
+                        text = validationError!!,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = AlertError
+                    )
+                }
+
+                // Save Button immediately visible with form
+                Button(
+                    onClick = {
+                        val trimmedName = name.trim()
+                        val parsedRetail = retailText.trim().toDoubleOrNull()
+                        val parsedStock = stockText.trim().toIntOrNull()
+
+                        when {
+                            trimmedName.isEmpty() -> validationError = "يرجى إدخال اسم المنتج"
+                            parsedRetail == null || parsedRetail <= 0.0 -> validationError = "يرجى إدخال سعر بيع صحيح أكبر من صفر"
+                            parsedStock == null || parsedStock < 0 -> validationError = "يرجى إدخال كمية صحيحة"
+                            else -> {
+                                validationError = null
+                                isSaving = true
+                                onAddProduct(
+                                    trimmedName,
+                                    category,
+                                    parsedRetail,
+                                    parsedStock,
+                                    barcode.trim(),
+                                    pickedPhotoUri,
+                                    1,
+                                    0.0
+                                ) { result ->
+                                    isSaving = false
+                                    if (result.isSuccess) {
+                                        name = ""
+                                        retailText = ""
+                                        stockText = ""
+                                        barcode = ""
+                                        pickedPhotoUri = null
+                                        photoStatusMessage = null
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isSaving,
+                    shape = RoundedCornerShape(13.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandOrange,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("cashier_save_product_button")
+                ) {
+                    if (isSaving) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "إضافة المنتج للمخزون المشترك",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1
+                        )
                     }
                 }
             }
         }
 
-        // Section: Products added by THIS cashier (stock quantity adjustment ONLY)
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 640.dp)
-                    .padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = "المنتجات التي أضفتها (${uiState.cashierAddedProducts.size})",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "يمكنك تعديل الكمية فقط للأصناف التي أضفتها أنت (بدون تعديل السعر أو الحذف)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        // Own added products section placed cleanly below the form inside fallback scroll
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "المنتجات التي أضفتها (${uiState.cashierAddedProducts.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "تعديل الكمية فقط للأصناف التي أضفتها أنت",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
         if (uiState.cashierAddedProducts.isEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
+            ) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 640.dp)
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Inventory2,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(36.dp)
-                        )
+                    Icon(
+                        imageVector = Icons.Filled.Inventory2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column {
                         Text(
                             text = "لم تضف أي منتجات بعد",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "أي منتج تضيفه من النموذج أعلاه سيظهر هنا وفي شاشة البيع وعند المدير فوراً.",
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "أي منتج تضيفه سيظهر هنا وفي شاشة البيع فوراً.",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
             }
         } else {
-            items(uiState.cashierAddedProducts, key = { it.id }) { product ->
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 640.dp)
-                        .testTag("cashier_added_product_${product.id}")
-                ) {
-                    Row(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                uiState.cashierAddedProducts.forEach { product ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .testTag("cashier_added_product_${product.id}")
                     ) {
-                        ProductThumbnail(
-                            imageUrl = product.resolvedDisplayImage,
-                            category = product.categoryEnum,
-                            productName = product.name,
-                            size = 56.dp,
-                            imageVersion = product.updatedAt
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = product.name,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            ProductThumbnail(
+                                imageUrl = product.resolvedDisplayImage,
+                                category = product.categoryEnum,
+                                productName = product.name,
+                                size = 48.dp,
+                                imageVersion = product.updatedAt
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                CategoryBadge(category = product.categoryEnum)
                                 Text(
-                                    text = FormatUtils.formatCurrency(product.retailPrice),
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = BrandOrange
+                                    text = product.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CategoryBadge(category = product.categoryEnum)
+                                    Text(
+                                        text = FormatUtils.formatCurrency(product.retailPrice),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = BrandOrange
+                                    )
+                                }
+                                Text(
+                                    text = "الكمية الحالية: ${product.stockQuantity}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (product.stockQuantity <= 3) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Text(
-                                text = "الكمية الحالية: ${product.stockQuantity}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (product.stockQuantity <= 3) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = { editingStockProduct = product },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("edit_own_stock_button_${product.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Edit,
-                                contentDescription = "تعديل الكمية",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("الكمية")
+                            FilledTonalButton(
+                                onClick = { editingStockProduct = product },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("edit_own_stock_button_${product.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "تعديل الكمية",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("الكمية")
+                            }
                         }
                     }
                 }
             }
         }
 
-        item { Spacer(modifier = Modifier.height(16.dp)) }
+        Spacer(modifier = Modifier.height(8.dp))
     }
 
     editingStockProduct?.let { product ->
@@ -695,9 +720,7 @@ fun CashierAddProductScreen(
             onDismiss = { editingStockProduct = null },
             onConfirm = { newQty ->
                 onUpdateOwnStock(product, newQty) { result ->
-                    if (result.isSuccess) {
-                        editingStockProduct = null
-                    }
+                    if (result.isSuccess) editingStockProduct = null
                 }
             }
         )
