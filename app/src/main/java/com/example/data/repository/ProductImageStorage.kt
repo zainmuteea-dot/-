@@ -83,7 +83,15 @@ class ProductImageStorage(
         localFilePath: String
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val file = File(localFilePath)
+            val sourceUri = Uri.parse(localFilePath)
+            if (sourceUri.scheme.equals("content", ignoreCase = true)) {
+                return@withContext uploadProductImage(shopId, productId, sourceUri)
+            }
+            val file = if (sourceUri.scheme.equals("file", ignoreCase = true)) {
+                File(sourceUri.path.orEmpty())
+            } else {
+                File(localFilePath)
+            }
             if (!file.exists() || !file.isFile || file.length() <= 0L) {
                 return@withContext Result.failure(
                     IllegalStateException("ملف الصورة المحلي غير موجود على هذا الجهاز")

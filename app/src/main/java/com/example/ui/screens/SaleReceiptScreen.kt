@@ -368,7 +368,8 @@ fun SaleReceiptScreen(
                                                 imageUrl = product?.resolvedImageUrl,
                                                 category = product?.categoryEnum ?: ProductCategory.STATIONERY,
                                                 productName = item.productName,
-                                                size = 46.dp
+                                                size = 46.dp,
+                                                imageVersion = product?.updatedAt ?: 0L
                                             )
                                             Column(
                                                 modifier = Modifier.weight(1f),

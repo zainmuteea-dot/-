@@ -169,7 +169,8 @@ object FirestoreMappers {
         addedBy: String = product.addedBy,
         addedByName: String = product.addedByName
     ): Map<String, Any> {
-        val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath)
+        val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl)
+            .ifBlank { sanitizeCloudImageUrl(product.imagePath) }
         val map = linkedMapOf<String, Any>(
             "name" to product.name.trim().take(150),
             "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
@@ -199,7 +200,8 @@ object FirestoreMappers {
     }
 
     fun productUpdateMap(product: ProductEntity): Map<String, Any> {
-        val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath)
+        val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl)
+            .ifBlank { sanitizeCloudImageUrl(product.imagePath) }
         return mapOf(
             "name" to product.name.trim().take(150),
             "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },

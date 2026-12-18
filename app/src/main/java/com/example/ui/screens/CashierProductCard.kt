@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -124,12 +125,25 @@ fun CashierProductCard(
                     SubcomposeAsyncImage(
                         model = ImageRequest.Builder(LocalContext.current)
                             .data(cloudImageUrl)
+                            .memoryCacheKey(
+                                com.example.ui.components.productImageCacheKey(cloudImageUrl, product.updatedAt)
+                            )
+                            .diskCacheKey(
+                                com.example.ui.components.productImageCacheKey(cloudImageUrl, product.updatedAt)
+                            )
                             .crossfade(true)
                             .memoryCachePolicy(CachePolicy.ENABLED)
                             .diskCachePolicy(CachePolicy.ENABLED)
                             .build(),
                         contentDescription = product.name,
                         contentScale = ContentScale.Crop,
+                        onError = { state ->
+                            Log.e(
+                                "CashierProductCard",
+                                "Failed loading image for product ${product.id} '${product.name}'",
+                                state.result.throwable
+                            )
+                        },
                         loading = {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                 Surface(
