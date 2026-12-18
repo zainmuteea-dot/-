@@ -50,6 +50,7 @@ import coil.request.ImageRequest
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
 import com.example.ui.CartLineUi
+import com.example.ui.theme.AlertError
 import com.example.ui.theme.BrandBackground
 import com.example.ui.theme.BrandBlue
 import com.example.ui.theme.BrandBlueTint
@@ -210,10 +211,10 @@ fun CashierProductCard(
                             .padding(6.dp)
                             .testTag("cashier_card_badge_${product.id}")
                     ) {
-                        val badgeLabel = if (cartLine.isPack) {
-                            "${cartLine.quantity} باكت"
-                        } else {
-                            "${cartLine.quantity}"
+                        val badgeLabel = when {
+                            cartLine.isPack -> "${cartLine.quantity} باكت"
+                            cartLine.isWholesalePrice -> "${cartLine.quantity} جملة"
+                            else -> "${cartLine.quantity}"
                         }
                         Text(
                             text = badgeLabel,
@@ -235,7 +236,7 @@ fun CashierProductCard(
                 overflow = TextOverflow.Ellipsis
             )
 
-            // Unit Price (Orange #FF7A00) & Optional Pack Price
+            // Selling Price, Wholesale Price & Profit (visible to BOTH Manager & Cashier)
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -243,7 +244,7 @@ fun CashierProductCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "سعر المفرد",
+                        text = "سعر البيع",
                         style = MaterialTheme.typography.labelSmall,
                         color = BrandMutedText,
                         maxLines = 1
@@ -257,27 +258,54 @@ fun CashierProductCard(
                     )
                 }
 
-                val hasPackDisplay = product.packPrice > 0.0 || product.packSize > 1
-                if (hasPackDisplay) {
+                val effectiveWholesale = if (product.wholesalePrice > 0.0) {
+                    product.wholesalePrice
+                } else {
+                    product.wholesaleSalePrice
+                }
+                if (effectiveWholesale > 0.0) {
+                    val unitProfit = product.retailPrice - effectiveWholesale
+                    val isNegative = unitProfit < 0.0
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cashier_card_wholesale_price_${product.id}"),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (product.packSize > 1) "سعر الباكت (${product.packSize})" else "سعر الباكت",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = BrandMutedText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = FormatUtils.formatCurrency(product.effectivePackPrice),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            text = "سعر الجملة",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = BrandBlue,
                             maxLines = 1
+                        )
+                        Text(
+                            text = FormatUtils.formatCurrency(effectiveWholesale),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = BrandBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cashier_card_profit_${product.id}"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "الربح",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isNegative) AlertError else BrandNavy,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = FormatUtils.formatCurrency(unitProfit),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = if (isNegative) AlertError else BrandBlue,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -361,6 +389,12 @@ fun CashierProductCard(
                                         text = "باكت",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = BrandOrange
+                                    )
+                                } else if (cartLine.isWholesalePrice) {
+                                    Text(
+                                        text = "جملة",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = BrandBlue
                                     )
                                 }
                             }

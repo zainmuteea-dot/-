@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -116,8 +119,6 @@ fun CashierAddProductScreen(
     var category by remember { mutableStateOf(ProductCategory.STATIONERY) }
     var retailText by remember { mutableStateOf("") }
     var stockText by remember { mutableStateOf("") }
-    var packSizeText by remember { mutableStateOf("") }
-    var packPriceText by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
     var pickedPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -128,12 +129,26 @@ fun CashierAddProductScreen(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var editingStockProduct by remember { mutableStateOf<ProductEntity?>(null) }
 
+    val coroutineScope = rememberCoroutineScope()
+
+    fun preparePickedImage(rawUri: Uri) {
+        coroutineScope.launch {
+            val prepared = ProductImageStorage.preparePickedImageToCache(context, rawUri)
+            prepared.onSuccess { img ->
+                pickedPhotoUri = img.previewUri
+                photoStatusMessage = null
+            }.onFailure { err ->
+                pickedPhotoUri = null
+                photoStatusMessage = err.message ?: "تعذر معالجة الصورة المختارة"
+            }
+        }
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            pickedPhotoUri = uri
-            photoStatusMessage = null
+            preparePickedImage(uri)
         }
     }
 
@@ -143,8 +158,7 @@ fun CashierAddProductScreen(
         val capturedUri = pendingCameraUri
         val capturedFile = pendingCameraFile
         if (success && capturedUri != null) {
-            pickedPhotoUri = capturedUri
-            photoStatusMessage = null
+            preparePickedImage(capturedUri)
         } else {
             runCatching { capturedFile?.delete() }
         }
@@ -158,10 +172,10 @@ fun CashierAddProductScreen(
             pendingCameraFile = tempFile
             pendingCameraUri = tempUri
             cameraCaptureLauncher.launch(tempUri)
-        }.onFailure {
+        }.onFailure { err ->
             pendingCameraFile = null
             pendingCameraUri = null
-            photoStatusMessage = "تعذر فتح الكاميرا على هذا الجهاز"
+            photoStatusMessage = "تعذر فتح الكاميرا: ${err.localizedMessage ?: err.javaClass.simpleName}"
         }
     }
 
@@ -190,9 +204,11 @@ fun CashierAddProductScreen(
 
     fun launchFilePicker() {
         runCatching {
-            filePickerLauncher.launch(arrayOf("image/*"))
-        }.onFailure {
-            photoStatusMessage = "تعذر فتح مدير الملفات لاختيار الصورة"
+            filePickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }.onFailure { err ->
+            photoStatusMessage = "تعذر فتح منتقي الصور: ${err.localizedMessage ?: err.javaClass.simpleName}"
         }
     }
 
@@ -430,53 +446,6 @@ fun CashierAddProductScreen(
                         )
                     }
 
-                    // Optional Pack fields
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "تفاصيل الباكت / الدرزن (اختياري)",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedTextField(
-                                    value = packSizeText,
-                                    onValueChange = { packSizeText = it.filter { ch -> ch.isDigit() } },
-                                    label = { Text("عدد الحبات") },
-                                    placeholder = { Text("مثال: 12") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("cashier_product_pack_size_input")
-                                )
-                                OutlinedTextField(
-                                    value = packPriceText,
-                                    onValueChange = { packPriceText = it },
-                                    label = { Text("سعر الباكت") },
-                                    placeholder = { Text("ر.ي") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("cashier_product_pack_price_input")
-                                )
-                            }
-                        }
-                    }
-
                     // Optional Barcode
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -521,8 +490,6 @@ fun CashierAddProductScreen(
                             val trimmedName = name.trim()
                             val parsedRetail = retailText.trim().toDoubleOrNull()
                             val parsedStock = stockText.trim().toIntOrNull()
-                            val parsedPackSize = packSizeText.trim().toIntOrNull()?.takeIf { it > 1 } ?: 1
-                            val parsedPackPrice = packPriceText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
 
                             when {
                                 trimmedName.isEmpty() -> validationError = "يرجى إدخال اسم المنتج"
@@ -538,16 +505,14 @@ fun CashierAddProductScreen(
                                         parsedStock,
                                         barcode.trim(),
                                         pickedPhotoUri,
-                                        parsedPackSize,
-                                        parsedPackPrice
+                                        1,
+                                        0.0
                                     ) { result ->
                                         isSaving = false
                                         if (result.isSuccess) {
                                             name = ""
                                             retailText = ""
                                             stockText = ""
-                                            packSizeText = ""
-                                            packPriceText = ""
                                             barcode = ""
                                             pickedPhotoUri = null
                                             photoStatusMessage = null

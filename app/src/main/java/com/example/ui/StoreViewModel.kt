@@ -61,13 +61,15 @@ import java.util.Calendar
 
 data class CartSelection(
     val quantity: Int,
-    val isPack: Boolean = false
+    val isPack: Boolean = false,
+    val priceType: String = SaleEntity.PRICE_TYPE_RETAIL
 )
 
 data class CartLineUi(
     val product: ProductEntity,
     val quantity: Int,
-    val isPack: Boolean = false
+    val isPack: Boolean = false,
+    val priceType: String = SaleEntity.PRICE_TYPE_RETAIL
 ) {
     val unitsPerStep: Int
         get() = if (isPack && product.packSize > 1) product.packSize else 1
@@ -75,8 +77,17 @@ data class CartLineUi(
     val totalBaseUnits: Int
         get() = quantity * unitsPerStep
 
+    val isWholesalePrice: Boolean
+        get() = !isPack &&
+            priceType.equals(SaleEntity.PRICE_TYPE_WHOLESALE, ignoreCase = true) &&
+            product.hasWholesaleSalePrice
+
     val unitSellingPrice: Double
-        get() = if (isPack && product.packSize > 1) product.effectivePackPrice else product.retailPrice
+        get() = when {
+            isPack && product.packSize > 1 -> product.effectivePackPrice
+            isWholesalePrice -> product.wholesaleSalePrice
+            else -> product.retailPrice
+        }
 
     val unitCostPrice: Double
         get() = product.wholesalePrice * unitsPerStep
@@ -479,10 +490,19 @@ class StoreViewModel(
             val effectivePack = sel.isPack && product.packSize > 1 && product.stockQuantity >= product.packSize
             val step = if (effectivePack) product.packSize else 1
             val maxQty = (product.stockQuantity / step).coerceAtLeast(1)
+            val effectivePriceType = if (!effectivePack &&
+                sel.priceType.equals(SaleEntity.PRICE_TYPE_WHOLESALE, ignoreCase = true) &&
+                product.hasWholesaleSalePrice
+            ) {
+                SaleEntity.PRICE_TYPE_WHOLESALE
+            } else {
+                SaleEntity.PRICE_TYPE_RETAIL
+            }
             CartLineUi(
                 product = product,
                 quantity = sel.quantity.coerceAtMost(maxQty),
-                isPack = effectivePack
+                isPack = effectivePack,
+                priceType = effectivePriceType
             )
         }
         val cartSubtotal = cartLines.sumOf { it.lineTotal }
@@ -814,7 +834,8 @@ class StoreViewModel(
         pickedPhotoUri: Uri?,
         removeExistingPhoto: Boolean,
         packSize: Int = existingProduct?.packSize ?: 1,
-        packPrice: Double = existingProduct?.packPrice ?: 0.0
+        packPrice: Double = existingProduct?.packPrice ?: 0.0,
+        wholesaleSalePrice: Double = existingProduct?.wholesaleSalePrice ?: 0.0
     ) {
         saveProduct(
             existingProduct = existingProduct,
@@ -828,6 +849,7 @@ class StoreViewModel(
             removeExistingPhoto = removeExistingPhoto,
             packSize = packSize,
             packPrice = packPrice,
+            wholesaleSalePrice = wholesaleSalePrice,
             unit = existingProduct?.unit ?: "حبة",
             description = existingProduct?.description ?: "",
             isAvailableForSale = existingProduct?.isAvailableForSale ?: true,
@@ -847,6 +869,7 @@ class StoreViewModel(
         removeExistingPhoto: Boolean,
         packSize: Int = existingProduct?.packSize ?: 1,
         packPrice: Double = existingProduct?.packPrice ?: 0.0,
+        wholesaleSalePrice: Double = existingProduct?.wholesaleSalePrice ?: 0.0,
         unit: String = existingProduct?.unit ?: "حبة",
         description: String = existingProduct?.description ?: "",
         isAvailableForSale: Boolean = existingProduct?.isAvailableForSale ?: true,
@@ -871,14 +894,7 @@ class StoreViewModel(
             onResult(Result.failure(err))
             return
         }
-        val hasPackSize = packSize > 1
-        val hasPackPrice = packPrice > 0.0
-        if (hasPackSize != hasPackPrice) {
-            val err = IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
-            _statusMessage.value = err.message
-            onResult(Result.failure(err))
-            return
-        }
+        val unifiedWholesale = maxOf(wholesalePrice, wholesaleSalePrice).coerceAtLeast(0.0)
         viewModelScope.launch {
             val previousPath = existingProduct?.imagePath
             val existingCloudUrl = if (removeExistingPhoto) null else existingProduct?.resolvedImageUrl
@@ -886,7 +902,7 @@ class StoreViewModel(
                 id = existingProduct?.id ?: 0L,
                 name = cleanName,
                 category = cleanCategory,
-                wholesalePrice = wholesalePrice.coerceAtLeast(0.0),
+                wholesalePrice = unifiedWholesale,
                 retailPrice = retailPrice.coerceAtLeast(0.0),
                 stockQuantity = stockQuantity.coerceAtLeast(0),
                 barcode = cleanBarcode,
@@ -899,7 +915,8 @@ class StoreViewModel(
                 unit = unit.trim().take(30).ifBlank { "حبة" },
                 description = description.trim().take(200),
                 isAvailableForSale = isAvailableForSale,
-                createdAt = existingProduct?.createdAt ?: System.currentTimeMillis()
+                createdAt = existingProduct?.createdAt ?: System.currentTimeMillis(),
+                wholesaleSalePrice = unifiedWholesale
             )
             val result = repository.saveProduct(
                 product = entity,
@@ -934,6 +951,7 @@ class StoreViewModel(
         pickedPhotoUri: Uri?,
         packSize: Int = 1,
         packPrice: Double = 0.0,
+        wholesaleSalePrice: Double = 0.0,
         onResult: (Result<Unit>) -> Unit = {}
     ) {
         addProductByCashier(
@@ -945,6 +963,7 @@ class StoreViewModel(
             pickedPhotoUri = pickedPhotoUri,
             packSize = packSize,
             packPrice = packPrice,
+            wholesaleSalePrice = wholesaleSalePrice,
             unit = "حبة",
             description = "",
             isAvailableForSale = true,
@@ -962,6 +981,8 @@ class StoreViewModel(
         pickedPhotoUri: Uri?,
         packSize: Int = 1,
         packPrice: Double = 0.0,
+        wholesaleSalePrice: Double = 0.0,
+        wholesalePrice: Double = wholesaleSalePrice,
         unit: String = "حبة",
         description: String = "",
         isAvailableForSale: Boolean = true,
@@ -980,20 +1001,13 @@ class StoreViewModel(
             onResult(Result.failure(err))
             return
         }
-        val hasPackSize = packSize > 1
-        val hasPackPrice = packPrice > 0.0
-        if (hasPackSize != hasPackPrice) {
-            val err = IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
-            _statusMessage.value = err.message
-            onResult(Result.failure(err))
-            return
-        }
+        val unifiedWholesale = maxOf(wholesalePrice, wholesaleSalePrice).coerceAtLeast(0.0)
         viewModelScope.launch {
             val entity = ProductEntity(
                 id = 0L,
                 name = cleanName,
                 category = cleanCategory,
-                wholesalePrice = 0.0,
+                wholesalePrice = unifiedWholesale,
                 retailPrice = retailPrice.coerceAtLeast(0.0),
                 stockQuantity = stockQuantity.coerceAtLeast(0),
                 barcode = cleanBarcode,
@@ -1006,7 +1020,8 @@ class StoreViewModel(
                 unit = unit.trim().take(30).ifBlank { "حبة" },
                 description = description.trim().take(200),
                 isAvailableForSale = isAvailableForSale,
-                createdAt = System.currentTimeMillis()
+                createdAt = System.currentTimeMillis(),
+                wholesaleSalePrice = unifiedWholesale
             )
             val result = repository.addProductByCashier(
                 product = entity,
@@ -1368,7 +1383,11 @@ class StoreViewModel(
             _statusMessage.value = "الكمية المتوفرة ${product.stockQuantity} فقط"
             return false
         }
-        currentMap[product.id] = CartSelection(quantity = nextQty, isPack = isPack)
+        currentMap[product.id] = CartSelection(
+            quantity = nextQty,
+            isPack = isPack,
+            priceType = if (isPack) SaleEntity.PRICE_TYPE_RETAIL else (current?.priceType ?: SaleEntity.PRICE_TYPE_RETAIL)
+        )
         _cartSelections.value = currentMap
         return true
     }
@@ -1391,11 +1410,37 @@ class StoreViewModel(
             if (current.quantity > maxPacks) {
                 _statusMessage.value = "الكمية المتوفرة ${product.stockQuantity} فقط — تم ضبط العدد إلى $adjustedQty باكت"
             }
-            currentMap[productId] = CartSelection(quantity = adjustedQty, isPack = true)
+            currentMap[productId] = CartSelection(
+                quantity = adjustedQty,
+                isPack = true,
+                priceType = SaleEntity.PRICE_TYPE_RETAIL
+            )
         } else {
             val clampedQty = current.quantity.coerceIn(1, product.stockQuantity.coerceAtLeast(1))
-            currentMap[productId] = CartSelection(quantity = clampedQty, isPack = false)
+            currentMap[productId] = CartSelection(
+                quantity = clampedQty,
+                isPack = false,
+                priceType = current.priceType
+            )
         }
+        _cartSelections.value = currentMap
+    }
+
+    fun setCartItemPriceType(productId: Long, priceType: String) {
+        val product = uiState.value.allProducts.firstOrNull { it.id == productId } ?: return
+        val currentMap = _cartSelections.value.toMutableMap()
+        val current = currentMap[productId] ?: return
+        val normalized = SaleEntity.normalizePriceType(priceType)
+        if (normalized == SaleEntity.PRICE_TYPE_WHOLESALE && !product.hasWholesaleSalePrice) {
+            _statusMessage.value = "لا يوجد سعر جملة محدد لهذا المنتج"
+            return
+        }
+        val clampedQty = current.quantity.coerceIn(1, product.stockQuantity.coerceAtLeast(1))
+        currentMap[productId] = CartSelection(
+            quantity = clampedQty,
+            isPack = false,
+            priceType = normalized
+        )
         _cartSelections.value = currentMap
     }
 
@@ -1449,7 +1494,8 @@ class StoreViewModel(
             InvoiceCartRequestItem(
                 productId = it.product.id,
                 quantity = it.quantity,
-                isPack = it.isPack
+                isPack = it.isPack,
+                priceType = if (it.isWholesalePrice) SaleEntity.PRICE_TYPE_WHOLESALE else SaleEntity.PRICE_TYPE_RETAIL
             )
         }
         val discount = uiState.value.cartDiscount
@@ -1483,7 +1529,8 @@ class StoreViewModel(
                         unitWholesalePrice = if (activeRole.canViewProfits) line.unitCostPrice else 0.0,
                         unitRetailPrice = line.unitSellingPrice,
                         lineTotal = line.lineTotal,
-                        lineProfit = if (activeRole.canViewProfits) line.lineProfit else 0.0
+                        lineProfit = if (activeRole.canViewProfits) line.lineProfit else 0.0,
+                        priceType = if (line.isWholesalePrice) SaleEntity.PRICE_TYPE_WHOLESALE else SaleEntity.PRICE_TYPE_RETAIL
                     )
                 }
                 val receiptInvoice = InvoiceEntity(

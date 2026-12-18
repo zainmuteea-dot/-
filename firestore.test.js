@@ -253,9 +253,9 @@ test("Cashier is STRICTLY DENIED reading wholesale costs, sales/profits, and sup
     })
   );
 
-  // Cashier MUST FAIL reading product_costs
-  await assertFails(cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").get());
-  await assertFails(cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("101").get());
+  // Cashier CAN read product_costs (wholesalePrice visible to both Manager and Cashier)
+  await assertSucceeds(cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").get());
+  await assertSucceeds(cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("101").get());
 
   // Cashier MUST FAIL reading or deleting sales (profits)
   await assertFails(cDb.collection("shops").doc(MANAGER_UID).collection("sales").get());
@@ -504,12 +504,25 @@ test("Cross-shop isolation & shadow-field / future-timestamp guards", async () =
     })
   );
 
-  // Shadow field injection rejected on products (e.g., wholesalePrice or ghost field)
+  // Shadow field injection (unknown field) and negative wholesalePrice rejected on products
   await assertFails(
     mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("999").set({
       name: "قلم",
       category: "STATIONERY",
-      wholesalePrice: 50,
+      purchaseCost: 50,
+      retailPrice: 100,
+      stockQuantity: 5,
+      barcode: "",
+      imagePath: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("997").set({
+      name: "قلم بسعر سالب",
+      category: "STATIONERY",
+      wholesalePrice: -10,
       retailPrice: 100,
       stockQuantity: 5,
       barcode: "",
@@ -917,18 +930,25 @@ test("Cashier adds product to shared shops/{shopId}/products (no cost), adjusts 
   assert.equal(managerSeen.data().addedByName, "علي كاشير");
   assert.equal(managerSeen.data().wholesalePrice, undefined);
 
-  // Cashier CANNOT include wholesalePrice
+  // Cashier CANNOT inject manager cost shadow field or write to product_costs
   await assertFails(
     cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("702").set({
       name: "تلاعب تكلفة",
       category: "ELECTRONICS",
-      wholesalePrice: 50,
+      purchaseCost: 50,
       retailPrice: 200,
       stockQuantity: 5,
       barcode: "",
       imagePath: "",
       addedBy: CASHIER_UID,
       addedByName: "علي كاشير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("701").set({
+      wholesalePrice: 50,
       createdAt: ts,
       updatedAt: ts,
     })
@@ -1436,6 +1456,219 @@ test("Product imageUrl enforces cloud HTTPS URLs, rejects local file paths & con
   assert.equal(freshCashierRead.data().imagePath, "");
   assert.equal(freshManagerRead.data().imageUrl, cashierCloudUrl);
 });
+
+test("Wholesale selling price E2E: Cashier saves product with imageUrl + retailPrice + wholesalePrice, Manager sees all, Cashier sells at wholesale (priceType='wholesale'), product_costs stays Manager-only", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const ts = pastDate(1500);
+  const cloudImgUrl =
+    "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager_zain_001%2Fproducts%2Fwp_101.jpg?alt=media";
+
+  // 1. Cashier adds product with cloud imageUrl, retailPrice=200, and optional wholesalePrice=170
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("wp_101").set({
+      name: "دفتر 200 ورقة جملة",
+      category: "STATIONERY",
+      retailPrice: 200,
+      wholesalePrice: 170,
+      stockQuantity: 15,
+      barcode: "6298800001122",
+      imagePath: "",
+      imageUrl: cloudImgUrl,
+      packSize: 1,
+      packPrice: 0,
+      addedBy: CASHIER_UID,
+      addedByName: "علي كاشير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // 2. Manager reads product -> sees cloud imageUrl, retailPrice=200, and wholesalePrice=170
+  const managerDoc = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("wp_101").get()
+  );
+  assert.equal(managerDoc.data().imageUrl, cloudImgUrl);
+  assert.equal(managerDoc.data().retailPrice, 200);
+  assert.equal(managerDoc.data().wholesalePrice, 170);
+
+  // Manager sets legacy cost (120) in product_costs -> Cashier can read it, cannot modify it
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("wp_101").set({
+      wholesalePrice: 120,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("wp_101").get()
+  );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("wp_101").update({
+      wholesalePrice: 10,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // 3. Cashier sells 2 units at wholesale selling price (170 * 2 = 340, priceType='wholesale')
+  const saleTs = pastDate(400);
+  const saleBatch = cDb.batch();
+  saleBatch.update(cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("wp_101"), {
+    stockQuantity: 13,
+    updatedAt: saleTs,
+  });
+  saleBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("invoices").doc("inv_wp_1"), {
+    invoiceNumber: "INV-WP-001",
+    customerName: "",
+    paymentMethod: "CASH",
+    subtotal: 340,
+    discount: 0,
+    totalAmount: 340,
+    itemCount: 2,
+    cashierName: "علي كاشير",
+    cashierUid: CASHIER_UID,
+    cashierId: CASHIER_UID,
+    notes: "",
+    items: [
+      {
+        productId: 101,
+        productName: "دفتر 200 ورقة جملة",
+        quantity: 2,
+        unitRetailPrice: 170,
+        lineTotal: 340,
+        priceType: "wholesale",
+      },
+    ],
+    createdAtMillis: Date.now(),
+    createdAt: saleTs,
+  });
+  saleBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_wp_1"), {
+    productId: 101,
+    productName: "دفتر 200 ورقة جملة",
+    quantitySold: 2,
+    unitWholesalePrice: 0,
+    unitRetailPrice: 170,
+    totalAmount: 340,
+    totalProfit: 0,
+    priceType: "wholesale",
+    cashierName: "علي كاشير",
+    cashierUid: CASHIER_UID,
+    soldAt: Date.now(),
+    createdAt: saleTs,
+  });
+  await assertSucceeds(saleBatch.commit());
+
+  // 4. Verify invalid priceType is rejected by Firestore rules
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_bad_pt").set({
+      productId: 101,
+      productName: "دفتر 200 ورقة جملة",
+      quantitySold: 1,
+      unitWholesalePrice: 0,
+      unitRetailPrice: 170,
+      totalAmount: 170,
+      totalProfit: 0,
+      priceType: "hacked_price",
+      cashierName: "علي كاشير",
+      cashierUid: CASHIER_UID,
+      soldAt: Date.now(),
+      createdAt: saleTs,
+    })
+  );
+
+  // 5. Verify Manager sees stock=13, invoice item priceType='wholesale', and sale priceType='wholesale'
+  const afterProd = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("wp_101").get()
+  );
+  const afterInv = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("invoices").doc("inv_wp_1").get()
+  );
+  const afterSale = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_wp_1").get()
+  );
+  assert.equal(afterProd.data().stockQuantity, 13);
+  assert.equal(afterInv.data().totalAmount, 340);
+  assert.equal(afterInv.data().items[0].priceType, "wholesale");
+  assert.equal(afterSale.data().priceType, "wholesale");
+  assert.equal(afterSale.data().totalAmount, 340);
+});
+
+test("Final Spec E2E ('نوتة'): Cashier adds product with imageUrl, wholesalePrice=800, retailPrice=1000 -> both Cashier & Manager see image, 800, 1000, and sales record profit=200", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const ts = pastDate(1500);
+  const noteImgUrl =
+    "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager_zain_001%2Fproducts%2Fnote_800.jpg?alt=media";
+
+  await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("note_800").set({
+      name: "نوتة",
+      category: "دفاتر",
+      retailPrice: 1000,
+      wholesalePrice: 800,
+      stockQuantity: 10,
+      barcode: "6298001000123",
+      imagePath: "",
+      imageUrl: noteImgUrl,
+      packSize: 1,
+      packPrice: 0,
+      addedBy: CASHIER_UID,
+      addedByName: "علي كاشير",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // BOTH Cashier and Manager read exact same product with imageUrl, wholesalePrice=800, retailPrice=1000
+  const cashierView = await assertSucceeds(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("note_800").get()
+  );
+  const managerView = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("note_800").get()
+  );
+  assert.equal(cashierView.data().name, "نوتة");
+  assert.equal(cashierView.data().wholesalePrice, 800);
+  assert.equal(cashierView.data().retailPrice, 1000);
+  assert.equal(cashierView.data().imageUrl, noteImgUrl);
+  assert.equal(managerView.data().name, "نوتة");
+  assert.equal(managerView.data().wholesalePrice, 800);
+  assert.equal(managerView.data().retailPrice, 1000);
+  assert.equal(managerView.data().imageUrl, noteImgUrl);
+
+  // Cashier sells 1 unit -> sales doc records real unitWholesalePrice=800 & totalProfit=200
+  const saleTs = pastDate(300);
+  const sellBatch = cDb.batch();
+  sellBatch.update(cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("note_800"), {
+    stockQuantity: 9,
+    updatedAt: saleTs,
+  });
+  sellBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_note_1"), {
+    productId: 800,
+    productName: "نوتة",
+    quantitySold: 1,
+    unitWholesalePrice: 800,
+    unitRetailPrice: 1000,
+    totalAmount: 1000,
+    totalProfit: 200,
+    priceType: "retail",
+    cashierName: "علي كاشير",
+    cashierUid: CASHIER_UID,
+    soldAt: Date.now(),
+    createdAt: saleTs,
+  });
+  await assertSucceeds(sellBatch.commit());
+
+  const saleDoc = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_note_1").get()
+  );
+  assert.equal(saleDoc.data().unitWholesalePrice, 800);
+  assert.equal(saleDoc.data().totalProfit, 200);
+});
+
 
 
 

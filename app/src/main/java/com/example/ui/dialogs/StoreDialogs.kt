@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -115,16 +118,6 @@ fun ProductFormDialog(
     var retailText by remember(existingProduct) {
         mutableStateOf(existingProduct?.retailPrice?.let { FormatUtils.formatNumber(it).replace(",", "") } ?: "")
     }
-    var packSizeText by remember(existingProduct) {
-        mutableStateOf(
-            existingProduct?.packSize?.takeIf { it > 1 }?.toString() ?: ""
-        )
-    }
-    var packPriceText by remember(existingProduct) {
-        mutableStateOf(
-            existingProduct?.packPrice?.takeIf { it > 0.0 }?.let { FormatUtils.formatNumber(it).replace(",", "") } ?: ""
-        )
-    }
     var stockText by remember(existingProduct) {
         mutableStateOf(existingProduct?.stockQuantity?.toString() ?: "")
     }
@@ -137,13 +130,27 @@ fun ProductFormDialog(
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
+    val coroutineScope = rememberCoroutineScope()
+
+    fun preparePickedImage(rawUri: Uri) {
+        coroutineScope.launch {
+            val prepared = ProductImageStorage.preparePickedImageToCache(context, rawUri)
+            prepared.onSuccess { img ->
+                pickedPhotoUri = img.previewUri
+                removeExistingPhoto = false
+                photoStatusMessage = null
+            }.onFailure { err ->
+                pickedPhotoUri = null
+                photoStatusMessage = err.message ?: "تعذر معالجة الصورة المختارة"
+            }
+        }
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            pickedPhotoUri = uri
-            removeExistingPhoto = false
-            photoStatusMessage = null
+            preparePickedImage(uri)
         }
     }
 
@@ -153,9 +160,7 @@ fun ProductFormDialog(
         val capturedUri = pendingCameraUri
         val capturedFile = pendingCameraFile
         if (success && capturedUri != null) {
-            pickedPhotoUri = capturedUri
-            removeExistingPhoto = false
-            photoStatusMessage = null
+            preparePickedImage(capturedUri)
         } else {
             runCatching { capturedFile?.delete() }
         }
@@ -169,10 +174,10 @@ fun ProductFormDialog(
             pendingCameraFile = tempFile
             pendingCameraUri = tempUri
             cameraCaptureLauncher.launch(tempUri)
-        }.onFailure {
+        }.onFailure { err ->
             pendingCameraFile = null
             pendingCameraUri = null
-            photoStatusMessage = "تعذر فتح الكاميرا على هذا الجهاز"
+            photoStatusMessage = "تعذر فتح الكاميرا: ${err.localizedMessage ?: err.javaClass.simpleName}"
         }
     }
 
@@ -201,9 +206,11 @@ fun ProductFormDialog(
 
     fun launchFilePicker() {
         runCatching {
-            filePickerLauncher.launch(arrayOf("image/*"))
-        }.onFailure {
-            photoStatusMessage = "تعذر فتح مدير الملفات لاختيار الصورة"
+            filePickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+        }.onFailure { err ->
+            photoStatusMessage = "تعذر فتح منتقي الصور: ${err.localizedMessage ?: err.javaClass.simpleName}"
         }
     }
 
@@ -502,44 +509,6 @@ fun ProductFormDialog(
                     }
                 }
 
-                // Pack Size & Pack Price Row (Optional for Pack Sales)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = packSizeText,
-                        onValueChange = {
-                            packSizeText = it.filter { ch -> ch.isDigit() }
-                            validationError = null
-                        },
-                        label = { Text("عدد حبات الباكت") },
-                        placeholder = { Text("مثال: 12") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_pack_size_input")
-                    )
-
-                    OutlinedTextField(
-                        value = packPriceText,
-                        onValueChange = {
-                            packPriceText = it.filter { ch -> ch.isDigit() || ch == '.' }
-                            validationError = null
-                        },
-                        label = { Text("سعر الباكت (ر.ي)") },
-                        placeholder = { Text("اختياري") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_pack_price_input")
-                    )
-                }
-
                 // Stock Quantity & Barcode
                 OutlinedTextField(
                     value = stockText,
@@ -609,20 +578,16 @@ fun ProductFormDialog(
                             val parsedWholesale = wholesaleText.toDoubleOrNull()
                             val parsedRetail = retailText.toDoubleOrNull()
                             val parsedStock = stockText.toIntOrNull()
-                            val parsedPackSize = if (packSizeText.isBlank()) 1 else packSizeText.toIntOrNull()
-                            val parsedPackPrice = if (packPriceText.isBlank()) 0.0 else packPriceText.toDoubleOrNull()
+                            val preservedPackSize = existingProduct?.packSize?.coerceAtLeast(1) ?: 1
+                            val preservedPackPrice = existingProduct?.packPrice?.coerceAtLeast(0.0) ?: 0.0
                             when {
                                 name.isBlank() -> validationError = "يرجى إدخال اسم الصنف"
                                 parsedWholesale == null || parsedWholesale <= 0.0 ->
                                     validationError = "يرجى إدخال سعر جملة صحيح أكبر من 0"
                                 parsedRetail == null || parsedRetail < 0.0 ->
-                                    validationError = "يرجى إدخال سعر تجزئة صحيح"
+                                    validationError = "يرجى إدخال سعر بيع صحيح"
                                 parsedStock == null || parsedStock < 0 ->
                                     validationError = "يرجى إدخال كمية مخزون صحيحة"
-                                parsedPackSize == null || parsedPackSize < 1 ->
-                                    validationError = "عدد حبات الباكت يجب أن يكون 1 أو أكثر"
-                                parsedPackPrice == null || parsedPackPrice < 0.0 ->
-                                    validationError = "يرجى إدخال سعر باكت صحيح"
                                 else -> onSave(
                                     name,
                                     category,
@@ -632,8 +597,8 @@ fun ProductFormDialog(
                                     barcode,
                                     pickedPhotoUri,
                                     removeExistingPhoto,
-                                    parsedPackSize,
-                                    parsedPackPrice
+                                    preservedPackSize,
+                                    preservedPackPrice
                                 )
                             }
                         },

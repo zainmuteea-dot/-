@@ -411,9 +411,13 @@ class ShopMembershipRepository(
             }.getOrDefault(mutableSetOf())
 
             for (doc in legacyProducts) {
-                val rawProduct = doc.toProductEntity() ?: continue
+                val legacyPurchaseCost = doc.getDouble("wholesalePrice") ?: 0.0
+                val rawProduct = doc.toProductEntity(wholesalePriceOverride = legacyPurchaseCost) ?: continue
                 val normalizedCategory = ProductCategory.fromStorageKey(rawProduct.category).storageKey
-                val product = rawProduct.copy(category = normalizedCategory)
+                val product = rawProduct.copy(
+                    category = normalizedCategory,
+                    wholesaleSalePrice = 0.0
+                )
                 val normName = product.name.trim().lowercase(Locale.ROOT)
                 val normBarcode = product.barcode.trim().lowercase(Locale.ROOT)
                 val safeDocId = if (VALID_DOC_ID_REGEX.matches(doc.id)) {

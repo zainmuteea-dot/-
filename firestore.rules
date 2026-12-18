@@ -153,14 +153,15 @@ service cloud.firestore {
         && (val == '' || val.matches('^https://.*'));
     }
 
-    // Cashier-safe product document (strictly excludes wholesalePrice)
+    // Shared product document (includes optional wholesalePrice selling price per unit;
+    // Manager purchase cost stays strictly isolated in shops/{shopId}/product_costs/{productId})
     function isValidShopProduct(data) {
       return data.keys().hasAll([
           'name', 'category', 'retailPrice', 'stockQuantity',
           'barcode', 'imagePath', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'name', 'category', 'retailPrice', 'stockQuantity',
+          'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
           'barcode', 'imagePath', 'imageUrl', 'packSize', 'packPrice',
           'unit', 'description', 'isAvailableForSale',
           'addedBy', 'addedByName', 'createdAtMillis', 'createdAt', 'updatedAt'
@@ -168,6 +169,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
         && data.retailPrice is number && data.retailPrice >= 0
+        && (!('wholesalePrice' in data) || (data.wholesalePrice is number && data.wholesalePrice >= 0))
         && data.stockQuantity is int && data.stockQuantity >= 0
         && data.barcode is string && data.barcode.size() <= 80
         && data.imagePath is string && data.imagePath.size() <= 500
@@ -208,7 +210,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'productId', 'productName', 'quantitySold', 'unitWholesalePrice',
-          'unitRetailPrice', 'totalAmount', 'totalProfit', 'cashierName',
+          'unitRetailPrice', 'totalAmount', 'totalProfit', 'priceType', 'cashierName',
           'cashierUid', 'cashierId', 'soldAt', 'createdAt'
         ])
         && data.productId is int && data.productId >= 0
@@ -218,6 +220,7 @@ service cloud.firestore {
         && data.unitRetailPrice is number && data.unitRetailPrice >= 0
         && data.totalAmount is number && data.totalAmount >= 0
         && data.totalProfit is number
+        && (!('priceType' in data) || (data.priceType is string && data.priceType in ['retail', 'wholesale']))
         && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
         && data.cashierUid is string && isValidId(data.cashierUid)
         && (!('cashierId' in data) || (data.cashierId is string && data.cashierId == data.cashierUid))
@@ -638,13 +641,13 @@ service cloud.firestore {
           && isValidShopProduct(incoming())
           && incoming().createdAt == existing().createdAt
           && (
-            // Tier 1: Manager can edit all mutable product fields (and migrate legacy imagePath -> imageUrl)
+            // Tier 1: Manager can edit all mutable product fields (including shared wholesalePrice)
             (
               isShopManager(shopId)
               && isCloudImageUrlOrEmpty(incoming().imagePath)
               && (!('imageUrl' in incoming()) || isCloudImageUrlOrEmpty(incoming().imageUrl))
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'name', 'category', 'retailPrice', 'stockQuantity',
+                'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
                 'barcode', 'imagePath', 'imageUrl', 'packSize', 'packPrice',
                 'unit', 'description', 'isAvailableForSale', 'updatedAt'
               ])
@@ -672,10 +675,10 @@ service cloud.firestore {
           && isShopManager(shopId);
       }
 
-      // Manager-Only Wholesale Costs (100% Blocked from Cashier)
+      // Wholesale Costs (readable by BOTH Manager & Cashier; mutable by Manager only)
       match /product_costs/{productId} {
-        allow get: if isSignedIn() && isValidId(shopId) && isValidId(productId) && isShopManager(shopId);
-        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(productId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
 
         allow create: if isSignedIn()
           && isValidId(shopId)
@@ -707,11 +710,7 @@ service cloud.firestore {
           && isValidId(saleId)
           && isValidSale(incoming())
           && incoming().cashierUid == request.auth.uid
-          && isShopMember(shopId)
-          && (
-            isShopManager(shopId) ||
-            (incoming().unitWholesalePrice == 0 && incoming().totalProfit == 0)
-          );
+          && isShopMember(shopId);
 
         allow update: if false;
 

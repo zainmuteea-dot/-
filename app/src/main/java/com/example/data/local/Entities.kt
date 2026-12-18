@@ -27,7 +27,8 @@ data class ProductEntity(
     val unit: String = "حبة",
     val description: String = "",
     val isAvailableForSale: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val wholesaleSalePrice: Double = 0.0
 ) {
     /**
      * Authoritative cloud HTTPS image URL for cross-device display via Coil.
@@ -60,6 +61,9 @@ data class ProductEntity(
 
     val isLowStock: Boolean
         get() = stockQuantity < 5
+
+    val hasWholesaleSalePrice: Boolean
+        get() = wholesaleSalePrice > 0.0
 
     val hasPackConfig: Boolean
         get() = packSize > 1
@@ -139,8 +143,24 @@ data class SaleEntity(
     val totalAmount: Double,
     val totalProfit: Double,
     val cashierName: String = "الكاشير",
-    val soldAt: Long = System.currentTimeMillis()
-)
+    val soldAt: Long = System.currentTimeMillis(),
+    val priceType: String = PRICE_TYPE_RETAIL
+) {
+    val isWholesalePrice: Boolean
+        get() = priceType.equals(PRICE_TYPE_WHOLESALE, ignoreCase = true)
+
+    companion object {
+        const val PRICE_TYPE_RETAIL = "retail"
+        const val PRICE_TYPE_WHOLESALE = "wholesale"
+
+        fun normalizePriceType(raw: String?): String =
+            if (raw.equals(PRICE_TYPE_WHOLESALE, ignoreCase = true)) {
+                PRICE_TYPE_WHOLESALE
+            } else {
+                PRICE_TYPE_RETAIL
+            }
+    }
+}
 
 @Entity(tableName = "invoices")
 data class InvoiceEntity(
@@ -180,8 +200,12 @@ data class InvoiceItemEntity(
     val unitWholesalePrice: Double,
     val unitRetailPrice: Double,
     val lineTotal: Double,
-    val lineProfit: Double
-)
+    val lineProfit: Double,
+    val priceType: String = SaleEntity.PRICE_TYPE_RETAIL
+) {
+    val isWholesalePrice: Boolean
+        get() = priceType.equals(SaleEntity.PRICE_TYPE_WHOLESALE, ignoreCase = true)
+}
 
 data class InvoiceWithItems(
     @Embedded val invoice: InvoiceEntity,

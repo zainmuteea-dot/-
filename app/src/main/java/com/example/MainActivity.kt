@@ -626,7 +626,7 @@ fun AlmasnaaStoreApp(
                     allProducts = uiState.allProducts,
                     shopCategories = uiState.shopCategories,
                     onAddShopCategory = viewModel::addShopCategory,
-                    onSaveProduct = { name, categoryName, wholesale, retail, stock, barcode, pickedUri, removeExisting, packSize, packPrice, unit, description, isAvailable, onResult ->
+                    onSaveProduct = { name, categoryName, wholesale, retail, wholesaleSalePrice, stock, barcode, pickedUri, removeExisting, packSize, packPrice, unit, description, isAvailable, onResult ->
                         viewModel.saveProduct(
                             existingProduct = editingProduct,
                             name = name,
@@ -639,6 +639,7 @@ fun AlmasnaaStoreApp(
                             removeExistingPhoto = removeExisting,
                             packSize = packSize,
                             packPrice = packPrice,
+                            wholesaleSalePrice = wholesaleSalePrice,
                             unit = unit,
                             description = description,
                             isAvailableForSale = isAvailable,
@@ -926,6 +927,7 @@ fun AlmasnaaStoreApp(
                                             onDecrementCartItem = viewModel::decrementCartItem,
                                             onRemoveFromCart = viewModel::removeFromCart,
                                             onToggleCartPackMode = viewModel::toggleCartItemPackMode,
+                                            onSetCartItemPriceType = viewModel::setCartItemPriceType,
                                             onScanBarcode = viewModel::addByBarcode,
                                             onDiscountChange = viewModel::updateCartDiscount,
                                             onClearCart = viewModel::clearCart,
@@ -1024,7 +1026,8 @@ fun AlmasnaaStoreApp(
                                             shopCategories = uiState.shopCategories,
                                             cashierAddedProducts = uiState.cashierAddedProducts,
                                             onAddShopCategory = viewModel::addShopCategory,
-                                            onSaveProduct = { name, categoryName, _, retail, stock, barcode, pickedUri, _, packSize, packPrice, unit, description, isAvailable, onResult ->
+                                            onSaveProduct = { name, categoryName, wholesale, retail, wholesaleSalePrice, stock, barcode, pickedUri, _, packSize, packPrice, unit, description, isAvailable, onResult ->
+                                                val unifiedWholesale = maxOf(wholesale, wholesaleSalePrice)
                                                 viewModel.addProductByCashier(
                                                     name = name,
                                                     categoryName = categoryName,
@@ -1034,6 +1037,8 @@ fun AlmasnaaStoreApp(
                                                     pickedPhotoUri = pickedUri,
                                                     packSize = packSize,
                                                     packPrice = packPrice,
+                                                    wholesaleSalePrice = unifiedWholesale,
+                                                    wholesalePrice = unifiedWholesale,
                                                     unit = unit,
                                                     description = description,
                                                     isAvailableForSale = isAvailable,

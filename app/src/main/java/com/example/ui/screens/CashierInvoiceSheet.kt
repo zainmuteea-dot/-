@@ -66,6 +66,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
+import com.example.data.local.SaleEntity
 import com.example.ui.CartLineUi
 import com.example.ui.StoreUiState
 import com.example.ui.theme.BrandBlue
@@ -87,6 +88,7 @@ fun CashierInvoiceBottomSheet(
     onDecrementCartItem: (Long) -> Unit,
     onRemoveFromCart: (Long) -> Unit,
     onTogglePackMode: (productId: Long, toPack: Boolean) -> Unit,
+    onSetPriceType: (productId: Long, priceType: String) -> Unit = { _, _ -> },
     onDiscountChange: (Double) -> Unit,
     onClearCartConfirmed: () -> Unit,
     onSubmitInvoice: (
@@ -270,7 +272,8 @@ fun CashierInvoiceBottomSheet(
                         onAdd = { onAddToCart(line.product) },
                         onDecrement = { onDecrementCartItem(line.product.id) },
                         onRemove = { onRemoveFromCart(line.product.id) },
-                        onTogglePack = { toPack -> onTogglePackMode(line.product.id, toPack) }
+                        onTogglePack = { toPack -> onTogglePackMode(line.product.id, toPack) },
+                        onSetPriceType = { priceType -> onSetPriceType(line.product.id, priceType) }
                     )
                 }
             }
@@ -543,12 +546,16 @@ private fun InvoiceCartLineCard(
     onAdd: () -> Unit,
     onDecrement: () -> Unit,
     onRemove: () -> Unit,
-    onTogglePack: (Boolean) -> Unit
+    onTogglePack: (Boolean) -> Unit,
+    onSetPriceType: (String) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+        border = BorderStroke(
+            width = if (line.isWholesalePrice) 1.5.dp else 1.dp,
+            color = if (line.isWholesalePrice) BrandBlue else MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("invoice_line_${line.product.id}")
@@ -572,15 +579,17 @@ private fun InvoiceCartLineCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val unitDetail = if (line.isPack) {
-                        "باكت (×${line.product.packSize} حبة) • يخصم ${line.totalBaseUnits} حبة من المخزون"
-                    } else {
-                        "مفرد • سعر الحبة ${FormatUtils.formatNumber(line.unitSellingPrice)} ر.ي"
+                    val unitDetail = when {
+                        line.isPack -> "باكت (×${line.product.packSize} حبة) • يخصم ${line.totalBaseUnits} حبة من المخزون"
+                        line.isWholesalePrice -> "سعر الجملة • ${FormatUtils.formatCurrency(line.unitSellingPrice)} للحبة"
+                        else -> "سعر التجزئة • ${FormatUtils.formatCurrency(line.unitSellingPrice)} للحبة"
                     }
                     Text(
                         text = unitDetail,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (line.isWholesalePrice) FontWeight.Bold else FontWeight.Normal
+                        ),
+                        color = if (line.isWholesalePrice) BrandBlue else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -595,6 +604,49 @@ private fun InvoiceCartLineCard(
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+
+            // Per-Item Retail vs Wholesale Price Selector (only shown when product has wholesaleSalePrice > 0)
+            if (line.product.hasWholesaleSalePrice) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "نوع السعر:",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = BrandNavy
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UnitModePill(
+                                label = "تجزئة (${FormatUtils.formatNumber(line.product.retailPrice)})",
+                                selected = !line.isPack && !line.isWholesalePrice,
+                                onClick = { onSetPriceType(SaleEntity.PRICE_TYPE_RETAIL) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("price_type_retail_${line.product.id}")
+                            )
+                            UnitModePill(
+                                label = "جملة (${FormatUtils.formatNumber(line.product.wholesaleSalePrice)})",
+                                selected = line.isWholesalePrice,
+                                onClick = { onSetPriceType(SaleEntity.PRICE_TYPE_WHOLESALE) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("price_type_wholesale_${line.product.id}")
+                            )
+                        }
+                    }
                 }
             }
 
@@ -862,12 +914,13 @@ fun CashierInvoiceHistoryDialog(
                                     }
 
                                     entry.items.forEach { item ->
+                                        val priceBadge = if (item.isWholesalePrice) " [جملة]" else ""
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "${item.productName} ×${item.quantity}",
+                                                text = "${item.productName}$priceBadge ×${item.quantity}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,

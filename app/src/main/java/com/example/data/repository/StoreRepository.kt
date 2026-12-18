@@ -33,7 +33,8 @@ data class SaleResult(
 data class InvoiceCartRequestItem(
     val productId: Long,
     val quantity: Int,
-    val isPack: Boolean = false
+    val isPack: Boolean = false,
+    val priceType: String = SaleEntity.PRICE_TYPE_RETAIL
 )
 
 data class InvoiceResult(
@@ -228,8 +229,23 @@ class StoreRepository(
                         throw IllegalStateException("تعذر خصم المخزون للصنف \"${product.name}\"")
                     }
 
-                    val lineTotal = product.retailPrice * requestItem.quantity
-                    val lineProfit = product.unitProfit * requestItem.quantity
+                    val isPackSale = requestItem.isPack && product.packSize > 1
+                    val useWholesale = !isPackSale &&
+                        requestItem.priceType.equals(SaleEntity.PRICE_TYPE_WHOLESALE, ignoreCase = true) &&
+                        product.hasWholesaleSalePrice
+                    val resolvedPriceType = if (useWholesale) {
+                        SaleEntity.PRICE_TYPE_WHOLESALE
+                    } else {
+                        SaleEntity.PRICE_TYPE_RETAIL
+                    }
+                    val unitSellingPrice = when {
+                        isPackSale -> product.effectivePackPrice
+                        useWholesale -> product.wholesaleSalePrice
+                        else -> product.retailPrice
+                    }
+                    val lineTotal = unitSellingPrice * requestItem.quantity
+                    val lineCost = product.wholesalePrice * requestItem.quantity * (if (isPackSale) product.packSize else 1)
+                    val lineProfit = lineTotal - lineCost
                     subtotal += lineTotal
                     grossProfit += lineProfit
                     totalUnits += requestItem.quantity
@@ -240,9 +256,10 @@ class StoreRepository(
                         productName = product.name,
                         quantity = requestItem.quantity,
                         unitWholesalePrice = product.wholesalePrice,
-                        unitRetailPrice = product.retailPrice,
+                        unitRetailPrice = unitSellingPrice,
                         lineTotal = lineTotal,
-                        lineProfit = lineProfit
+                        lineProfit = lineProfit,
+                        priceType = resolvedPriceType
                     )
                 }
 
@@ -287,7 +304,8 @@ class StoreRepository(
                             totalAmount = (line.lineTotal - lineDiscount).coerceAtLeast(0.0),
                             totalProfit = line.lineProfit - lineDiscount,
                             cashierName = cashierName,
-                            soldAt = now
+                            soldAt = now,
+                            priceType = line.priceType
                         )
                     )
                 }

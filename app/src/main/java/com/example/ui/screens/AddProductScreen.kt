@@ -56,6 +56,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -78,6 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,12 +108,15 @@ import coil.request.ImageRequest
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
 import com.example.data.model.ProductUnit
+import com.example.data.repository.ProductImageStorage
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.dialogs.BarcodeScannerDialog
+import com.example.ui.theme.AlertError
 import com.example.ui.theme.BrandBackground
 import com.example.ui.theme.BrandBlue
 import com.example.ui.theme.BrandBlueTint
 import com.example.ui.theme.BrandNavy
+import kotlinx.coroutines.launch
 import com.example.ui.theme.BrandOrange
 import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.BrandSurface
@@ -134,6 +139,7 @@ fun AddProductScreen(
         categoryName: String,
         wholesalePrice: Double,
         retailPrice: Double,
+        wholesaleSalePrice: Double,
         stockQuantity: Int,
         barcode: String,
         pickedPhotoUri: Uri?,
@@ -150,6 +156,7 @@ fun AddProductScreen(
     onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isEditMode = existingProduct != null
 
     BackHandler(onBack = onCancel)
@@ -192,26 +199,15 @@ fun AddProductScreen(
 
     var wholesalePriceText by remember(existingProduct?.id) {
         mutableStateOf(
-            if (canEditWholesaleCost && existingProduct != null && existingProduct.wholesalePrice > 0.0) {
-                FormatUtils.formatPlainDecimal(existingProduct.wholesalePrice)
-            } else {
-                ""
-            }
+            existingProduct?.let { prod ->
+                val effective = if (prod.wholesalePrice > 0.0) prod.wholesalePrice else prod.wholesaleSalePrice
+                effective.takeIf { it > 0.0 }?.let { FormatUtils.formatPlainDecimal(it) }
+            }.orEmpty()
         )
     }
     var retailPriceText by remember(existingProduct?.id) {
         mutableStateOf(
             existingProduct?.retailPrice?.takeIf { it > 0.0 }?.let { FormatUtils.formatPlainDecimal(it) }.orEmpty()
-        )
-    }
-    var packSizeText by remember(existingProduct?.id) {
-        mutableStateOf(
-            existingProduct?.packSize?.takeIf { it > 1 }?.toString().orEmpty()
-        )
-    }
-    var packPriceText by remember(existingProduct?.id) {
-        mutableStateOf(
-            existingProduct?.packPrice?.takeIf { it > 0.0 }?.let { FormatUtils.formatPlainDecimal(it) }.orEmpty()
         )
     }
     var stockText by remember(existingProduct?.id) {
@@ -230,10 +226,38 @@ fun AddProductScreen(
     var pickedPhotoUri by remember(existingProduct?.id) { mutableStateOf<Uri?>(null) }
     var removeExistingPhoto by remember(existingProduct?.id) { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var isPreparingImage by remember { mutableStateOf(false) }
+    var imageError by remember(existingProduct?.id) { mutableStateOf<String?>(null) }
+    var preparedImageMeta by remember(existingProduct?.id) { mutableStateOf<String?>(null) }
 
     var showScanner by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+
+    // Immediately copy picked/captured Uri from InputStream -> app cache -> decode & compress JPEG
+    fun processSelectedImage(rawUri: Uri) {
+        isPreparingImage = true
+        imageError = null
+        validationError = null
+        scope.launch {
+            val preparedResult = ProductImageStorage.preparePickedImageToCache(context, rawUri)
+            isPreparingImage = false
+            preparedResult.onSuccess { prepared ->
+                pickedPhotoUri = prepared.previewUri
+                removeExistingPhoto = false
+                imageError = null
+                val kb = (prepared.sizeBytes / 1024L).coerceAtLeast(1L)
+                preparedImageMeta = "${prepared.width}×${prepared.height} • $kb KB"
+            }.onFailure { err ->
+                pickedPhotoUri = null
+                preparedImageMeta = null
+                val reason = err.message ?: "تعذر معالجة الصورة المختارة: ${err.javaClass.simpleName}"
+                imageError = reason
+                validationError = reason
+                onShowMessage(reason)
+            }
+        }
+    }
 
     // Ensure auto-generated barcode never collides when allProducts arrives asynchronously
     LaunchedEffect(existingBarcodes) {
@@ -260,17 +284,16 @@ fun AddProductScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            pickedPhotoUri = uri
-            removeExistingPhoto = false
+            processSelectedImage(uri)
         }
     }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        if (success && pendingCameraUri != null) {
-            pickedPhotoUri = pendingCameraUri
-            removeExistingPhoto = false
+        val captured = pendingCameraUri
+        if (success && captured != null) {
+            processSelectedImage(captured)
         }
     }
 
@@ -459,13 +482,35 @@ fun AddProductScreen(
                                     )
                                 )
                             }
-                            if (previewModel != null) {
+                            if (isPreparingImage) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = BrandOrange,
+                                        strokeWidth = 3.dp,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Text(
+                                        text = "جاري تجهيز الصورة...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = BrandNavy
+                                    )
+                                }
+                            } else if (previewModel != null) {
                                 AsyncImage(
                                     model = ImageRequest.Builder(context)
                                         .data(previewModel)
                                         .crossfade(true)
-                                        .memoryCachePolicy(CachePolicy.ENABLED)
-                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .memoryCachePolicy(
+                                            if (pickedPhotoUri != null) CachePolicy.DISABLED else CachePolicy.ENABLED
+                                        )
+                                        .diskCachePolicy(
+                                            if (pickedPhotoUri != null) CachePolicy.DISABLED else CachePolicy.ENABLED
+                                        )
                                         .build(),
                                     contentDescription = "صورة المنتج",
                                     contentScale = ContentScale.Crop,
@@ -474,6 +519,22 @@ fun AddProductScreen(
                                         .padding(4.dp)
                                         .clip(RoundedCornerShape(15.dp))
                                 )
+                                if (preparedImageMeta != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = BrandNavy.copy(alpha = 0.82f),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .padding(bottom = 8.dp)
+                                    ) {
+                                        Text(
+                                            text = "JPEG • $preparedImageMeta",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                             } else {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -501,7 +562,7 @@ fun AddProductScreen(
                                         color = BrandNavy
                                     )
                                     Text(
-                                        text = "اختيارية • JPG, PNG",
+                                        text = "JPG • PNG • HEIC",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = TextMuted
                                     )
@@ -590,6 +651,8 @@ fun AddProductScreen(
                                 Surface(
                                     onClick = {
                                         pickedPhotoUri = null
+                                        preparedImageMeta = null
+                                        imageError = null
                                         removeExistingPhoto = true
                                     },
                                     shape = RoundedCornerShape(14.dp),
@@ -625,13 +688,44 @@ fun AddProductScreen(
                             }
                         }
                     }
+
+                    if (imageError != null) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = BrandOrangeTint,
+                            border = BorderStroke(1.dp, BrandOrange),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("product_image_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Warning,
+                                    contentDescription = "خطأ في الصورة",
+                                    tint = BrandOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = imageError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrandNavy
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            // Card 2: Product Name + Single Category Dropdown + Single Auto-Generated Barcode
+            // Card 2: Product Name + Category Dropdown (Required)
             item(key = "identity_card") {
                 SectionCard {
-                    // Product Name (Required)
+                    // 2. Product Name (Required)
                     FieldLabel(
                         icon = Icons.Outlined.LocalOffer,
                         label = "اسم المنتج",
@@ -644,7 +738,7 @@ fun AddProductScreen(
                             validationError = null
                         },
                         placeholder = {
-                            Text("مثال: قلم حبر أزرق", color = TextMuted)
+                            Text("مثال: نوتة", color = TextMuted)
                         },
                         leadingIcon = {
                             Icon(
@@ -664,7 +758,7 @@ fun AddProductScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Single Category Dropdown (Required) + Add New Category
+                    // 3. Category Dropdown (Required) + Add New Category
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -672,7 +766,7 @@ fun AddProductScreen(
                     ) {
                         FieldLabel(
                             icon = Icons.Outlined.Category,
-                            label = "القسم",
+                            label = "التصنيف",
                             required = true
                         )
                         Surface(
@@ -688,12 +782,12 @@ fun AddProductScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Add,
-                                    contentDescription = "إضافة قسم جديد",
+                                    contentDescription = "إضافة تصنيف جديد",
                                     tint = BrandBlue,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "قسم جديد",
+                                    text = "تصنيف جديد",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = BrandBlue
@@ -712,7 +806,7 @@ fun AddProductScreen(
                             onValueChange = {},
                             readOnly = true,
                             placeholder = {
-                                Text("اختر القسم من أقسام المتجر", color = TextMuted)
+                                Text("اختر التصنيف من أقسام المتجر", color = TextMuted)
                             },
                             trailingIcon = {
                                 ExposedDropdownMenuDefaults.TrailingIcon(expanded = categoryDropdownExpanded)
@@ -767,7 +861,7 @@ fun AddProductScreen(
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "+ إضافة قسم جديد",
+                                        text = "+ إضافة تصنيف جديد",
                                         fontWeight = FontWeight.Bold,
                                         color = BrandOrange
                                     )
@@ -787,10 +881,246 @@ fun AddProductScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Card 3: Wholesale -> Retail -> Auto-calculated Read-only Profit -> Stock Quantity
+            item(key = "pricing_card") {
+                val parsedWholesaleLive = wholesalePriceText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                val parsedRetailLive = retailPriceText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                val liveProfit = parsedRetailLive - parsedWholesaleLive
+                val hasNegativeProfit = (wholesalePriceText.isNotBlank() || retailPriceText.isNotBlank()) &&
+                    liveProfit < 0.0
+                val profitPercent = if (parsedWholesaleLive > 0.0) {
+                    (liveProfit / parsedWholesaleLive) * 100.0
+                } else {
+                    0.0
+                }
+
+                SectionCard {
+                    // 4. Wholesale price per unit (Editable by BOTH Manager & Cashier)
+                    FieldLabel(
+                        icon = Icons.Outlined.LocalOffer,
+                        label = "سعر الجملة للحبة",
+                        required = false
+                    )
+                    OutlinedTextField(
+                        value = wholesalePriceText,
+                        onValueChange = {
+                            wholesalePriceText = it
+                            validationError = null
+                        },
+                        placeholder = { Text("0", color = TextMuted) },
+                        suffix = {
+                            Text(
+                                text = FormatUtils.currencyLabel(),
+                                color = BrandBlue,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("product_wholesale_price_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // 5. Retail/Selling price per unit (Required > 0)
+                    FieldLabel(
+                        icon = Icons.Outlined.Sell,
+                        label = "سعر البيع للحبة",
+                        required = true
+                    )
+                    OutlinedTextField(
+                        value = retailPriceText,
+                        onValueChange = {
+                            retailPriceText = it
+                            validationError = null
+                        },
+                        placeholder = { Text("0", color = TextMuted) },
+                        suffix = {
+                            Text(
+                                text = FormatUtils.currencyLabel(),
+                                color = BrandOrange,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("product_retail_price_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // 6. Auto-calculated Profit per unit (READ-ONLY: retail - wholesale)
+                    FieldLabel(
+                        icon = Icons.Outlined.Sell,
+                        label = "الربح للحبة",
+                        required = false
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (hasNegativeProfit) {
+                            AlertError.copy(alpha = 0.10f)
+                        } else {
+                            BrandBlueTint.copy(alpha = 0.65f)
+                        },
+                        border = BorderStroke(
+                            width = if (hasNegativeProfit) 1.5.dp else 1.dp,
+                            color = if (hasNegativeProfit) AlertError else BrandBlue.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("product_profit_display")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column {
+                                    Text(
+                                        text = "يُحسب تلقائياً (سعر البيع − سعر الجملة)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hasNegativeProfit) AlertError else TextMuted
+                                    )
+                                    Text(
+                                        text = FormatUtils.formatCurrency(liveProfit),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = if (hasNegativeProfit) AlertError else BrandBlue
+                                    )
+                                }
+                                if (parsedWholesaleLive > 0.0) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (hasNegativeProfit) AlertError.copy(alpha = 0.15f) else BrandSurface
+                                    ) {
+                                        Text(
+                                            text = FormatUtils.formatPercent(profitPercent),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (hasNegativeProfit) AlertError else BrandNavy,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (hasNegativeProfit) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.testTag("negative_profit_warning")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Warning,
+                                        contentDescription = "تحذير ربح سالب",
+                                        tint = AlertError,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "تحذير: الربح سالب — سعر البيع أقل من سعر الجملة قبل الحفظ!",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AlertError
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Single Auto-Generated 13-Digit Barcode Block
+                    // 7. Available Stock Quantity with - / + Steppers
+                    FieldLabel(
+                        icon = Icons.Outlined.Inventory2,
+                        label = "الكمية",
+                        required = true
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = stockText,
+                            onValueChange = { next ->
+                                stockText = next.filter { it.isDigit() }.take(6)
+                                validationError = null
+                            },
+                            placeholder = { Text("0", color = TextMuted) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = fieldColors,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("product_stock_input")
+                        )
+
+                        Surface(
+                            onClick = {
+                                val current = stockText.toIntOrNull() ?: 0
+                                stockText = (current - 1).coerceAtLeast(0).toString()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = BrandBackground,
+                            border = BorderStroke(1.dp, SoftBorder),
+                            modifier = Modifier
+                                .size(52.dp)
+                                .testTag("stock_decrement_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Remove,
+                                    contentDescription = "إنقاص الكمية",
+                                    tint = BrandNavy
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = {
+                                val current = stockText.toIntOrNull() ?: 0
+                                stockText = (current + 1).toString()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = BrandOrangeTint,
+                            border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .size(52.dp)
+                                .testTag("stock_increment_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "زيادة الكمية",
+                                    tint = BrandOrange
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Card 4: 8. Auto-Generated 13-Digit Barcode Block
+            item(key = "barcode_card") {
+                SectionCard {
                     FieldLabel(
                         icon = Icons.Outlined.QrCode2,
                         label = "الباركود (13 رقماً تلقائياً)",
@@ -971,203 +1301,6 @@ fun AddProductScreen(
                                         )
                                     }
                                 }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Card 3: Pricing & Available Stock
-            item(key = "pricing_card") {
-                SectionCard {
-                    if (canEditWholesaleCost) {
-                        FieldLabel(
-                            icon = Icons.Outlined.Sell,
-                            label = "سعر الشراء (للمدير فقط)",
-                            required = false
-                        )
-                        OutlinedTextField(
-                            value = wholesalePriceText,
-                            onValueChange = {
-                                wholesalePriceText = it
-                                validationError = null
-                            },
-                            placeholder = { Text("0.000", color = TextMuted) },
-                            suffix = {
-                                Text(
-                                    text = FormatUtils.currencyLabel(),
-                                    color = BrandBlue,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("product_wholesale_price_input")
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-
-                    // Unit Retail Price (Required > 0)
-                    FieldLabel(
-                        icon = Icons.Outlined.Sell,
-                        label = "سعر البيع بالحبة",
-                        required = true
-                    )
-                    OutlinedTextField(
-                        value = retailPriceText,
-                        onValueChange = {
-                            retailPriceText = it
-                            validationError = null
-                        },
-                        placeholder = { Text("0.000", color = TextMuted) },
-                        suffix = {
-                            Text(
-                                text = FormatUtils.currencyLabel(),
-                                color = BrandOrange,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("product_retail_price_input")
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    // Optional Pack Price + Pack Size (paired validation)
-                    FieldLabel(
-                        icon = Icons.Outlined.Inventory2,
-                        label = "البيع بالباكت (اختياري)",
-                        required = false
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = packPriceText,
-                            onValueChange = {
-                                packPriceText = it
-                                validationError = null
-                            },
-                            label = { Text("سعر الباكت") },
-                            placeholder = { Text("0", color = TextMuted) },
-                            suffix = {
-                                Text(
-                                    text = FormatUtils.currencyLabel(),
-                                    color = BrandOrange,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("product_pack_price_input")
-                        )
-
-                        OutlinedTextField(
-                            value = packSizeText,
-                            onValueChange = { next ->
-                                packSizeText = next.filter { it.isDigit() }.take(5)
-                                validationError = null
-                            },
-                            label = { Text("عدد قطع الباكت") },
-                            placeholder = { Text("مثلاً 12", color = TextMuted) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("product_pack_size_input")
-                        )
-                    }
-                    Text(
-                        text = "اختياريان — عند إدخال سعر الباكت يجب إدخال عدد قطعه والعكس",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Available Stock with - / + Steppers
-                    FieldLabel(
-                        icon = Icons.Outlined.Inventory2,
-                        label = "الكمية المتوفرة",
-                        required = true
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = stockText,
-                            onValueChange = { next ->
-                                stockText = next.filter { it.isDigit() }.take(6)
-                                validationError = null
-                            },
-                            placeholder = { Text("0", color = TextMuted) },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = fieldColors,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("product_stock_input")
-                        )
-
-                        Surface(
-                            onClick = {
-                                val current = stockText.toIntOrNull() ?: 0
-                                stockText = (current - 1).coerceAtLeast(0).toString()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = BrandBackground,
-                            border = BorderStroke(1.dp, SoftBorder),
-                            modifier = Modifier
-                                .size(52.dp)
-                                .testTag("stock_decrement_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.Remove,
-                                    contentDescription = "إنقاص الكمية",
-                                    tint = BrandNavy
-                                )
-                            }
-                        }
-
-                        Surface(
-                            onClick = {
-                                val current = stockText.toIntOrNull() ?: 0
-                                stockText = (current + 1).toString()
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = BrandOrangeTint,
-                            border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .size(52.dp)
-                                .testTag("stock_increment_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = "زيادة الكمية",
-                                    tint = BrandOrange
-                                )
                             }
                         }
                     }
@@ -1397,9 +1530,25 @@ fun AddProductScreen(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "${product.categoryDisplayLabel} • ${FormatUtils.formatCurrency(product.retailPrice)}",
+                                                text = buildString {
+                                                    append(product.categoryDisplayLabel)
+                                                    if (product.wholesalePrice > 0.0) {
+                                                        append(" • جملة: ")
+                                                        append(FormatUtils.formatCurrency(product.wholesalePrice))
+                                                    }
+                                                    append(" • بيع: ")
+                                                    append(FormatUtils.formatCurrency(product.retailPrice))
+                                                    if (product.wholesalePrice > 0.0) {
+                                                        append(" • ربح: ")
+                                                        append(FormatUtils.formatCurrency(product.unitProfit))
+                                                    }
+                                                },
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = TextMuted
+                                                color = if (product.wholesalePrice > 0.0 && product.unitProfit < 0.0) {
+                                                    AlertError
+                                                } else {
+                                                    TextMuted
+                                                }
                                             )
                                         }
                                         Row(
@@ -1492,23 +1641,22 @@ fun AddProductScreen(
                         val trimmedCategory = selectedCategory.trim()
                         val trimmedBarcode = barcode.trim()
                         val retailVal = retailPriceText.trim().replace(',', '.').toDoubleOrNull()
-                        val wholesaleVal = if (canEditWholesaleCost) {
-                            wholesalePriceText.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
-                        } else {
-                            0.0
-                        }
+                        val wholesaleRaw = wholesalePriceText.trim()
+                        val wholesaleParsed = wholesaleRaw.replace(',', '.').toDoubleOrNull()
+                        val wholesaleVal = if (wholesaleRaw.isNotEmpty()) wholesaleParsed else 0.0
                         val stockVal = stockText.trim().toIntOrNull()
-                        val packSizeRaw = packSizeText.trim()
-                        val packPriceRaw = packPriceText.trim()
-                        val packSizeParsed = packSizeRaw.toIntOrNull()
-                        val packPriceParsed = packPriceRaw.replace(',', '.').toDoubleOrNull()
+                        val preservedPackSize = existingProduct?.packSize?.coerceAtLeast(1) ?: 1
+                        val preservedPackPrice = existingProduct?.packPrice?.coerceAtLeast(0.0) ?: 0.0
 
                         when {
+                            isPreparingImage -> {
+                                validationError = "يرجى الانتظار حتى يكتمل تجهيز الصورة المختارة"
+                            }
                             trimmedName.isEmpty() -> {
                                 validationError = "يرجى إدخال اسم المنتج (حقل إجباري)"
                             }
                             trimmedCategory.isEmpty() -> {
-                                validationError = "يرجى اختيار القسم أو إضافة قسم جديد (حقل إجباري)"
+                                validationError = "يرجى اختيار التصنيف أو إضافة تصنيف جديد (حقل إجباري)"
                             }
                             trimmedBarcode.isEmpty() -> {
                                 validationError = "يرجى توليد باركود للمنتج أو مسحه"
@@ -1517,41 +1665,31 @@ fun AddProductScreen(
                                 validationError =
                                     "الباركود ($trimmedBarcode) مستخدم بالفعل للمنتج \"${duplicateProduct.name}\"، يرجى توليد رقم جديد"
                             }
-                            retailVal == null || retailVal <= 0.0 -> {
-                                validationError = "سعر البيع بالحبة إجباري ويجب أن يكون أكبر من صفر"
+                            wholesaleRaw.isNotEmpty() && (wholesaleVal == null || wholesaleVal < 0.0) -> {
+                                validationError = "سعر الجملة للحبة يجب أن يكون رقماً صحيحاً (0 أو أكثر)"
                             }
-                            canEditWholesaleCost && wholesaleVal < 0.0 -> {
-                                validationError = "سعر الشراء يجب أن يكون 0 أو أكثر"
+                            retailVal == null || retailVal <= 0.0 -> {
+                                validationError = "سعر البيع للحبة إجباري ويجب أن يكون أكبر من صفر"
                             }
                             stockVal == null || stockVal < 0 -> {
                                 validationError = "الكمية المتوفرة إجبارية ويجب أن تكون 0 أو أكثر"
                             }
-                            packSizeRaw.isNotEmpty() && packPriceRaw.isEmpty() -> {
-                                validationError = "عند إدخال عدد قطع الباكت يجب إدخال سعر الباكت أيضاً"
-                            }
-                            packPriceRaw.isNotEmpty() && packSizeRaw.isEmpty() -> {
-                                validationError = "عند إدخال سعر الباكت يجب إدخال عدد قطع الباكت أيضاً"
-                            }
-                            packSizeRaw.isNotEmpty() && (packSizeParsed == null || packSizeParsed < 2) -> {
-                                validationError = "عدد قطع الباكت يجب أن يكون 2 أو أكثر"
-                            }
-                            packPriceRaw.isNotEmpty() && (packPriceParsed == null || packPriceParsed <= 0.0) -> {
-                                validationError = "سعر الباكت يجب أن يكون أكبر من صفر"
-                            }
                             else -> {
                                 validationError = null
                                 isSubmitting = true
+                                val finalWholesale = wholesaleVal ?: 0.0
                                 onSaveProduct(
                                     trimmedName,
                                     trimmedCategory,
-                                    wholesaleVal,
+                                    finalWholesale,
                                     retailVal,
+                                    finalWholesale,
                                     stockVal,
                                     trimmedBarcode,
                                     pickedPhotoUri,
                                     removeExistingPhoto,
-                                    if (packSizeRaw.isNotEmpty()) packSizeParsed ?: 1 else 1,
-                                    if (packPriceRaw.isNotEmpty()) packPriceParsed ?: 0.0 else 0.0,
+                                    preservedPackSize,
+                                    preservedPackPrice,
                                     selectedUnit,
                                     description.trim(),
                                     isAvailableForSale
@@ -1564,7 +1702,7 @@ fun AddProductScreen(
                             }
                         }
                     },
-                    enabled = !isSubmitting && duplicateProduct == null,
+                    enabled = !isSubmitting && !isPreparingImage && duplicateProduct == null,
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = BrandOrange,

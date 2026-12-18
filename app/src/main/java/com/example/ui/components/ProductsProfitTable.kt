@@ -75,7 +75,7 @@ fun ProductsProfitTable(
             ) {
                 TableHeaderCell(text = "الصنف", width = 148.dp, alignment = Alignment.CenterStart)
                 TableHeaderCell(text = "القسم", width = 104.dp)
-                TableHeaderCell(text = "الجملة", width = 88.dp)
+                TableHeaderCell(text = "الشراء", width = 88.dp)
                 TableHeaderCell(text = "التجزئة", width = 88.dp)
                 TableHeaderCell(text = "الربح", width = 88.dp)
                 TableHeaderCell(text = "نسبة الربح", width = 86.dp)

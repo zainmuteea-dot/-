@@ -141,14 +141,13 @@ class ShopRbacSecurityTest {
         assertEquals(100.0, managerProduct.wholesalePrice, 0.01)
         assertEquals(500.0, managerVm.uiState.value.totalExpectedProfit, 0.01)
 
-        // Cashier immediately sees the EXACT same shared product & quantity, with ZERO wholesale/profit exposure
+        // Cashier immediately sees the EXACT same shared product, quantity, and wholesalePrice (while sales ledger remains Manager-only)
         val cashierProduct = cashierVm.uiState.value.allProducts.single()
         assertEquals("قلم", cashierProduct.name)
         assertEquals(10, cashierProduct.stockQuantity)
         assertEquals(150.0, cashierProduct.retailPrice, 0.01)
-        assertEquals(0.0, cashierProduct.wholesalePrice, 0.01)
-        assertEquals(0.0, cashierVm.uiState.value.totalExpectedProfit, 0.01)
-        assertEquals(0.0, cashierVm.uiState.value.totalStockValue, 0.01)
+        assertEquals(100.0, cashierProduct.wholesalePrice, 0.01)
+        assertEquals(50.0, cashierProduct.unitProfit, 0.01)
         assertEquals(0.0, cashierVm.uiState.value.totalRealizedProfit, 0.01)
         assertTrue(cashierVm.uiState.value.allSales.isEmpty())
 
@@ -396,7 +395,8 @@ class ShopRbacSecurityTest {
         val seenByCashier = cashierVm1.uiState.value.allProducts.single()
         assertEquals(testProductName, seenByCashier.name)
         assertEquals(10, seenByCashier.stockQuantity)
-        assertEquals(0.0, seenByCashier.wholesalePrice, 0.01)
+        assertEquals(100.0, seenByCashier.wholesalePrice, 0.01)
+        assertEquals(50.0, seenByCashier.unitProfit, 0.01)
 
         // Step 3: Cashier sells 1 unit
         assertTrue(cashierVm1.addToCart(seenByCashier))
@@ -896,6 +896,200 @@ class ShopRbacSecurityTest {
         }
     }
 
+    @Test
+    fun `wholesale selling price and broken-image abort E2E - failed upload aborts save, cashier adds product with image + wholesalePrice, manager sees all, cashier sells at wholesale price`() = runTest {
+        val managerVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashierVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.CASHIER, cashierSession.userId),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        // 1. If image upload fails, product MUST NOT be saved and real error cause MUST be returned
+        sharedBackend.failNextUploadMessage = "فشل رفع صورة المنتج إلى السحابة (كود: -13021 / HTTP: 403): User does not have permission"
+        var failedSaveRes: Result<Unit>? = null
+        cashierVm.addProductByCashier(
+            name = "منتج بصورة معطوبة",
+            categoryName = "أدوات مكتبية",
+            retailPrice = 200.0,
+            wholesaleSalePrice = 170.0,
+            stockQuantity = 10,
+            barcode = "6297700001111",
+            pickedPhotoUri = null
+        ) { failedSaveRes = it }
+        assertTrue(failedSaveRes?.isFailure == true)
+        assertTrue(failedSaveRes?.exceptionOrNull()?.message?.contains("HTTP: 403") == true)
+        assertTrue(managerVm.uiState.value.allProducts.isEmpty())
+        assertTrue(cashierVm.uiState.value.allProducts.isEmpty())
+
+        // 2. Cashier saves product with cloud imageUrl, retailPrice = 200, and optional wholesaleSalePrice = 170
+        val cloudImgUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2Fwp200.jpg?alt=media"
+        var cashierAddRes: Result<Unit>? = null
+        sharedBackend.nextSyntheticCloudUrl = cloudImgUrl
+        cashierVm.addProductByCashier(
+            name = "دفتر 200 ورقة ممتاز",
+            categoryName = "أدوات مكتبية",
+            retailPrice = 200.0,
+            wholesaleSalePrice = 170.0,
+            stockQuantity = 10,
+            barcode = "6297700002222",
+            pickedPhotoUri = null,
+            navigateToSalesOnSuccess = true
+        ) { cashierAddRes = it }
+        assertTrue(cashierAddRes?.isSuccess == true)
+
+        // 3. Manager sees the product with cloud imageUrl, retailPrice=200, wholesalePrice=170
+        val managerView = managerVm.uiState.value.allProducts.single()
+        assertEquals("دفتر 200 ورقة ممتاز", managerView.name)
+        assertEquals(cloudImgUrl, managerView.resolvedImageUrl)
+        assertEquals(200.0, managerView.retailPrice, 0.01)
+        assertEquals(170.0, managerView.wholesaleSalePrice, 0.01)
+        assertTrue(managerView.hasWholesaleSalePrice)
+        assertEquals(170.0, managerView.wholesalePrice, 0.01)
+
+        // Manager updates wholesalePrice = 120 -> BOTH Manager & Cashier see wholesalePrice = 120
+        managerVm.saveProduct(
+            existingProduct = managerView,
+            name = managerView.name,
+            categoryName = managerView.category,
+            wholesalePrice = 120.0,
+            wholesaleSalePrice = 170.0,
+            retailPrice = 200.0,
+            stockQuantity = 10,
+            barcode = managerView.barcode,
+            pickedPhotoUri = null,
+            removeExistingPhoto = false
+        )
+        val cashierView = cashierVm.uiState.value.allProducts.single()
+        assertEquals(170.0, cashierView.wholesalePrice, 0.01)
+        assertEquals(170.0, cashierView.wholesaleSalePrice, 0.01)
+        assertEquals(200.0, cashierView.retailPrice, 0.01)
+        assertEquals(cloudImgUrl, cashierView.resolvedImageUrl)
+
+        // 4. Cashier adds 2 units to cart -> default price is retail (200 * 2 = 400)
+        assertTrue(cashierVm.addToCart(cashierView))
+        assertTrue(cashierVm.addToCart(cashierView))
+        assertEquals(SaleEntity.PRICE_TYPE_RETAIL, cashierVm.uiState.value.cartLines.single().priceType)
+        assertEquals(200.0, cashierVm.uiState.value.cartLines.single().unitSellingPrice, 0.01)
+        assertEquals(400.0, cashierVm.uiState.value.cartTotalAmount, 0.01)
+
+        // 5. Cashier switches item in cart to "جملة" -> unit price immediately updates to 170, total becomes 340
+        cashierVm.setCartItemPriceType(cashierView.id, SaleEntity.PRICE_TYPE_WHOLESALE)
+        assertEquals(SaleEntity.PRICE_TYPE_WHOLESALE, cashierVm.uiState.value.cartLines.single().priceType)
+        assertTrue(cashierVm.uiState.value.cartLines.single().isWholesalePrice)
+        assertEquals(170.0, cashierVm.uiState.value.cartLines.single().unitSellingPrice, 0.01)
+        assertEquals(340.0, cashierVm.uiState.value.cartTotalAmount, 0.01)
+
+        // 6. Complete sale -> stock drops 10 -> 8, receipt shows total 340 & priceType == "wholesale" ("جملة")
+        cashierVm.submitCartInvoice(
+            customerName = "",
+            recordAsDebt = false,
+            dueDateMillis = null,
+            notes = "بيع جملة اختبار"
+        )
+        assertEquals(8, cashierVm.uiState.value.allProducts.single().stockQuantity)
+        assertEquals(8, managerVm.uiState.value.allProducts.single().stockQuantity)
+
+        val receipt = cashierVm.activeReceipt.value
+        assertNotNull(receipt)
+        assertEquals(340.0, receipt!!.invoice.totalAmount, 0.01)
+        assertEquals(170.0, receipt.items.single().unitRetailPrice, 0.01)
+        assertEquals(SaleEntity.PRICE_TYPE_WHOLESALE, receipt.items.single().priceType)
+        assertTrue(receipt.items.single().isWholesalePrice)
+
+        val shareText = ReceiptExporter.buildReceiptShareText(receipt, managerSession.shopName)
+        assertFalse("Customer receipt must NOT contain wholesale label", shareText.contains("جملة"))
+        assertFalse("Customer receipt must NOT contain profit label", shareText.contains("ربح"))
+        assertTrue(shareText.contains("دفتر 200 ورقة ممتاز"))
+
+        // Manager's sale record tracks priceType == "wholesale" and accurate profit = 340 - (170 * 2) = 0
+        val recordedSale = managerVm.uiState.value.allSales.single()
+        assertEquals(SaleEntity.PRICE_TYPE_WHOLESALE, recordedSale.priceType)
+        assertEquals(340.0, recordedSale.totalAmount, 0.01)
+        assertEquals(0.0, recordedSale.totalProfit, 0.01)
+    }
+
+    @Test
+    fun `final spec E2E - cashier adds 'نوتة' with image, wholesale 800, retail 1000, live profit 200, visible to both roles, hidden on customer receipt`() = runTest {
+        val managerVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.MANAGER, managerSession.userId),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashierVm = StoreViewModel(
+            repository = sharedBackend.forRole(UserRole.CASHIER, cashierSession.userId),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        val notePhotoUrl = "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2Fnote_800.jpg?alt=media"
+        sharedBackend.nextSyntheticCloudUrl = notePhotoUrl
+
+        var addResult: Result<Unit>? = null
+        cashierVm.addProductByCashier(
+            name = "نوتة",
+            categoryName = "دفاتر",
+            retailPrice = 1000.0,
+            wholesalePrice = 800.0,
+            stockQuantity = 10,
+            barcode = "6298001000123",
+            pickedPhotoUri = null,
+            packSize = 1,
+            packPrice = 0.0,
+            navigateToSalesOnSuccess = true
+        ) { addResult = it }
+        assertTrue(addResult?.isSuccess == true)
+
+        // BOTH Cashier and Manager see image, wholesalePrice=800, retailPrice=1000, and unitProfit=200
+        val cashierNote = cashierVm.uiState.value.allProducts.single()
+        val managerNote = managerVm.uiState.value.allProducts.single()
+        assertEquals("نوتة", cashierNote.name)
+        assertEquals(notePhotoUrl, cashierNote.resolvedImageUrl)
+        assertEquals(800.0, cashierNote.wholesalePrice, 0.01)
+        assertEquals(1000.0, cashierNote.retailPrice, 0.01)
+        assertEquals(200.0, cashierNote.unitProfit, 0.01)
+        assertEquals("نوتة", managerNote.name)
+        assertEquals(notePhotoUrl, managerNote.resolvedImageUrl)
+        assertEquals(800.0, managerNote.wholesalePrice, 0.01)
+        assertEquals(1000.0, managerNote.retailPrice, 0.01)
+        assertEquals(200.0, managerNote.unitProfit, 0.01)
+
+        // Cashier sells 1 unit -> Customer receipt MUST hide wholesale (800 / جملة) and profit (200 / ربح)
+        assertTrue(cashierVm.addToCart(cashierNote))
+        cashierVm.submitCartInvoice(
+            customerName = "",
+            recordAsDebt = false,
+            dueDateMillis = null,
+            notes = ""
+        )
+        val receipt = cashierVm.activeReceipt.value
+        assertNotNull(receipt)
+        val receiptText = ReceiptExporter.buildReceiptShareText(receipt!!, managerSession.shopName)
+        assertTrue(receiptText.contains("نوتة"))
+        assertTrue(receiptText.contains("1,000"))
+        assertFalse("Receipt must NOT expose 'جملة'", receiptText.contains("جملة"))
+        assertFalse("Receipt must NOT expose 'ربح'", receiptText.contains("ربح"))
+        assertFalse("Receipt must NOT expose wholesale price 800", receiptText.contains("800"))
+
+        // Manager sales ledger accurately tracks profit = 200
+        val sale = managerVm.uiState.value.allSales.single()
+        assertEquals(800.0, sale.unitWholesalePrice, 0.01)
+        assertEquals(1000.0, sale.totalAmount, 0.01)
+        assertEquals(200.0, sale.totalProfit, 0.01)
+    }
+
     private class InMemoryDevicePinLock : DevicePinLockGateway {
         private val salts = mutableMapOf<String, String>()
         private val hashes = mutableMapOf<String, String>()
@@ -951,6 +1145,8 @@ class ShopRbacSecurityTest {
         private val _supplierPayments = MutableStateFlow<List<SupplierPaymentEntity>>(emptyList())
         private val _cashHandovers = MutableStateFlow<List<CashHandover>>(emptyList())
         private val _categories = MutableStateFlow<List<ShopCategory>>(emptyList())
+        var failNextUploadMessage: String? = null
+        var nextSyntheticCloudUrl: String? = null
 
         fun seedLegacyLocalPathProduct(name: String, localImagePath: String) {
             val id = idGen.incrementAndGet()
@@ -972,11 +1168,19 @@ class ShopRbacSecurityTest {
             override val hasPendingWrites: StateFlow<Boolean> = MutableStateFlow(false)
 
             override val products: Flow<List<ProductEntity>> = _products.map { list ->
-                if (role.canViewProfits) {
-                    val costsMap = _costs.value
-                    list.map { it.copy(wholesalePrice = costsMap[it.id] ?: 0.0) }
-                } else {
-                    list.map { it.copy(wholesalePrice = 0.0) }
+                val costsMap = _costs.value
+                list.map { prod ->
+                    val effectiveWholesale = if (prod.wholesalePrice > 0.0) {
+                        prod.wholesalePrice
+                    } else if (prod.wholesaleSalePrice > 0.0) {
+                        prod.wholesaleSalePrice
+                    } else {
+                        costsMap[prod.id] ?: 0.0
+                    }
+                    prod.copy(
+                        wholesalePrice = effectiveWholesale,
+                        wholesaleSalePrice = effectiveWholesale
+                    )
                 }
             }
 
@@ -1051,9 +1255,11 @@ class ShopRbacSecurityTest {
                     removeExistingPhoto -> null
                     else -> FirestoreMappers.sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath).ifBlank { null }
                 }
+                val unifiedWholesale = maxOf(product.wholesalePrice, product.wholesaleSalePrice).coerceAtLeast(0.0)
                 val publicProduct = product.copy(
                     id = id,
-                    wholesalePrice = 0.0,
+                    wholesalePrice = unifiedWholesale,
+                    wholesaleSalePrice = unifiedWholesale,
                     imagePath = null,
                     imageUrl = uploadedUrl,
                     addedBy = product.addedBy.ifBlank { userId }
@@ -1071,19 +1277,27 @@ class ShopRbacSecurityTest {
                 addedByName: String,
                 pickedPhotoUri: Uri?
             ): Result<Unit> {
+                failNextUploadMessage?.let { err ->
+                    failNextUploadMessage = null
+                    return Result.failure(IllegalStateException(err))
+                }
                 val cleanBarcode = product.barcode.trim()
                 if (cleanBarcode.isNotEmpty() && _products.value.any { it.barcode.equals(cleanBarcode, ignoreCase = true) }) {
                     return Result.failure(IllegalArgumentException("الباركود ($cleanBarcode) مستخدم بالفعل"))
                 }
                 val id = idGen.incrementAndGet()
-                val uploadedUrl = if (pickedPhotoUri != null) {
-                    "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F$id.jpg?alt=media"
-                } else {
-                    FirestoreMappers.sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath).ifBlank { null }
+                val synthetic = nextSyntheticCloudUrl.also { nextSyntheticCloudUrl = null }
+                val uploadedUrl = when {
+                    synthetic != null -> synthetic
+                    pickedPhotoUri != null ->
+                        "https://firebasestorage.googleapis.com/v0/b/souqshamel-db.firebasestorage.app/o/shops%2Fmanager-uid-1%2Fproducts%2F$id.jpg?alt=media"
+                    else -> FirestoreMappers.sanitizeCloudImageUrl(product.imageUrl ?: product.imagePath).ifBlank { null }
                 }
+                val unifiedWholesale = maxOf(product.wholesalePrice, product.wholesaleSalePrice).coerceAtLeast(0.0)
                 val publicProduct = product.copy(
                     id = id,
-                    wholesalePrice = 0.0,
+                    wholesalePrice = unifiedWholesale,
+                    wholesaleSalePrice = unifiedWholesale,
                     imagePath = null,
                     imageUrl = uploadedUrl,
                     addedBy = userId,
@@ -1140,7 +1354,16 @@ class ShopRbacSecurityTest {
                     val p = map[req.productId] ?: return Result.failure(IllegalArgumentException("missing"))
                     val units = if (req.isPack && p.packSize > 1) req.quantity * p.packSize else req.quantity
                     if (units > p.stockQuantity) return Result.failure(IllegalStateException("insufficient"))
-                    val linePrice = if (req.isPack && p.packSize > 1) p.effectivePackPrice else p.retailPrice
+                    val effectivePriceType = if (!req.isPack && req.priceType == SaleEntity.PRICE_TYPE_WHOLESALE && p.hasWholesaleSalePrice) {
+                        SaleEntity.PRICE_TYPE_WHOLESALE
+                    } else {
+                        SaleEntity.PRICE_TYPE_RETAIL
+                    }
+                    val linePrice = when {
+                        req.isPack && p.packSize > 1 -> p.effectivePackPrice
+                        effectivePriceType == SaleEntity.PRICE_TYPE_WHOLESALE -> p.wholesaleSalePrice
+                        else -> p.retailPrice
+                    }
                     val lineTotal = linePrice * req.quantity
                     map[p.id] = p.copy(stockQuantity = p.stockQuantity - units)
                     subtotal += lineTotal
@@ -1154,11 +1377,11 @@ class ShopRbacSecurityTest {
                         unitWholesalePrice = 0.0,
                         unitRetailPrice = linePrice,
                         lineTotal = lineTotal,
-                        lineProfit = 0.0
+                        lineProfit = 0.0,
+                        priceType = effectivePriceType
                     )
-                    // Cashier writes unitWholesalePrice = 0.0 (Manager enriches from product_costs)
-                    val unitCost = if (role.canViewProfits) (_costs.value[p.id] ?: 0.0) else 0.0
-                    val lineProfit = if (role.canViewProfits) lineTotal - (unitCost * units) else 0.0
+                    val unitCost = maxOf(p.wholesalePrice, _costs.value[p.id] ?: 0.0)
+                    val lineProfit = lineTotal - (unitCost * units)
                     newSales += SaleEntity(
                         id = idGen.incrementAndGet(),
                         productId = p.id,
@@ -1168,7 +1391,8 @@ class ShopRbacSecurityTest {
                         unitRetailPrice = lineTotal / units,
                         totalAmount = lineTotal,
                         totalProfit = lineProfit,
-                        cashierName = cashierName
+                        cashierName = cashierName,
+                        priceType = effectivePriceType
                     )
                 }
 

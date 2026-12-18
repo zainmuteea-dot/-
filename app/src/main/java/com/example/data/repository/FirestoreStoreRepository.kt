@@ -128,12 +128,8 @@ class FirestoreStoreRepository(
         costsByDocId: Map<String, Double>
     ): List<ProductEntity> {
         return documents.mapNotNull { doc ->
-            val cost = if (userRole == UserRole.MANAGER) {
-                costsByDocId[doc.id] ?: latestCostsByDocId[doc.id] ?: 0.0
-            } else {
-                0.0
-            }
-            doc.toProductEntity(wholesalePriceOverride = cost)?.also { entity ->
+            val legacyCost = costsByDocId[doc.id] ?: latestCostsByDocId[doc.id] ?: 0.0
+            doc.toProductEntity(wholesalePriceOverride = legacyCost)?.also { entity ->
                 productDocIds[entity.id] = doc.id
             }
         }.sortedBy { it.name.lowercase(Locale.getDefault()) }
@@ -143,35 +139,31 @@ class FirestoreStoreRepository(
     // Single Unified Real-time Product Stream (Scoped strictly to shops/{shopId}/products)
     // BOTH Manager and Cashier execute the EXACT same query path:
     //   db.collection("shops").document(shopId).collection("products")
-    // For Manager ONLY, product_costs is merged as a non-blocking enrichment stream
+    // Legacy product_costs is merged as a non-blocking enrichment stream
     // with onStart + catch so it can NEVER stall or hide products.
     // -------------------------------------------------------------------------
     private val nonBlockingCostsFlow: Flow<Map<String, Double>> =
-        if (userRole == UserRole.MANAGER) {
-            col("product_costs")
-                .snapshots(MetadataChanges.INCLUDE)
-                .map { snap ->
-                    val map = HashMap<String, Double>(snap.documents.size)
-                    snap.documents.forEach { doc ->
-                        val cost = doc.toProductCostValue()
-                        map[doc.id] = cost
-                        latestCostsByDocId[doc.id] = cost
-                        doc.id.toLongOrNull()?.let { latestCostsByNumericId[it] = cost }
-                    }
-                    map as Map<String, Double>
+        col("product_costs")
+            .snapshots(MetadataChanges.INCLUDE)
+            .map { snap ->
+                val map = HashMap<String, Double>(snap.documents.size)
+                snap.documents.forEach { doc ->
+                    val cost = doc.toProductCostValue()
+                    map[doc.id] = cost
+                    latestCostsByDocId[doc.id] = cost
+                    doc.id.toLongOrNull()?.let { latestCostsByNumericId[it] = cost }
                 }
-                .onStart { emit(latestCostsByDocId.toMap()) }
-                .catch { ex ->
-                    Log.w(
-                        "FirestoreStoreRepo",
-                        "Non-fatal product_costs listener fallback for shopId=$shopId",
-                        ex
-                    )
-                    emit(latestCostsByDocId.toMap())
-                }
-        } else {
-            flowOf(emptyMap())
-        }
+                map as Map<String, Double>
+            }
+            .onStart { emit(latestCostsByDocId.toMap()) }
+            .catch { ex ->
+                Log.w(
+                    "FirestoreStoreRepo",
+                    "Non-fatal product_costs listener fallback for shopId=$shopId",
+                    ex
+                )
+                emit(latestCostsByDocId.toMap())
+            }
 
     private fun observeShopProducts(): Flow<List<ProductEntity>> {
         val sharedProductsFlow = col("products")
@@ -368,15 +360,11 @@ class FirestoreStoreRepository(
         if (product.retailPrice <= 0.0) {
             return Result.failure(IllegalArgumentException("سعر البيع بالحبة يجب أن يكون أكبر من صفر"))
         }
+        if (product.wholesaleSalePrice < 0.0) {
+            return Result.failure(IllegalArgumentException("سعر الجملة للحبة يجب أن يكون 0 أو أكثر"))
+        }
         if (product.stockQuantity < 0) {
             return Result.failure(IllegalArgumentException("الكمية المتوفرة يجب أن تكون 0 أو أكثر"))
-        }
-        val hasPackSize = product.packSize > 1
-        val hasPackPrice = product.packPrice > 0.0
-        if (hasPackSize != hasPackPrice) {
-            return Result.failure(
-                IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
-            )
         }
         val isCreate = product.id == 0L
         val docId = if (isCreate) generateNumericId().toString() else resolveProductDocId(product.id)
@@ -482,15 +470,12 @@ class FirestoreStoreRepository(
         if (product.retailPrice <= 0.0) {
             return Result.failure(IllegalArgumentException("سعر البيع بالحبة يجب أن يكون أكبر من صفر"))
         }
+        val unifiedWholesale = maxOf(product.wholesalePrice, product.wholesaleSalePrice).coerceAtLeast(0.0)
+        if (unifiedWholesale < 0.0) {
+            return Result.failure(IllegalArgumentException("سعر الجملة للحبة يجب أن يكون 0 أو أكثر"))
+        }
         if (product.stockQuantity < 0) {
             return Result.failure(IllegalArgumentException("الكمية غير صالحة"))
-        }
-        val hasPackSize = product.packSize > 1
-        val hasPackPrice = product.packPrice > 0.0
-        if (hasPackSize != hasPackPrice) {
-            return Result.failure(
-                IllegalArgumentException("عند تفعيل الباكت يجب إدخال سعر الباكت وعدد قطع الباكت معاً")
-            )
         }
         val docId = generateNumericId().toString()
         val path = "shops/$shopId/products/$docId"
@@ -509,11 +494,12 @@ class FirestoreStoreRepository(
                 product.resolvedImageUrl
             }
 
-            val cashierSafeProduct = product.copy(
+            val cashierProduct = product.copy(
                 id = 0L,
                 name = cleanName,
                 category = cleanCategory,
-                wholesalePrice = 0.0,
+                wholesalePrice = unifiedWholesale,
+                wholesaleSalePrice = unifiedWholesale,
                 barcode = product.barcode.trim(),
                 imagePath = null,
                 imageUrl = resolvedCloudImageUrl,
@@ -525,9 +511,9 @@ class FirestoreStoreRepository(
             col("products").document(docId)
                 .set(
                     productCreateMap(
-                        product = cashierSafeProduct,
+                        product = cashierProduct,
                         addedBy = uid,
-                        addedByName = cashierSafeProduct.addedByName
+                        addedByName = cashierProduct.addedByName
                     )
                 )
                 .awaitOrQueueOffline(OperationType.CREATE, path)
@@ -765,13 +751,9 @@ class FirestoreStoreRepository(
                 }
                 val productDocId = resolveProductDocId(requestItem.productId)
                 val productRef = col("products").document(productDocId)
-                val wholesaleCost = if (userRole == UserRole.MANAGER) {
-                    latestCostsByDocId[productDocId] ?: runCatching {
-                        col("product_costs").document(productDocId).get().await().toProductCostValue()
-                    }.getOrDefault(0.0)
-                } else {
-                    0.0
-                }
+                val wholesaleCost = latestCostsByDocId[productDocId] ?: runCatching {
+                    col("product_costs").document(productDocId).get().await().toProductCostValue()
+                }.getOrDefault(0.0)
                 val product = productRef.get().await().toProductEntity(wholesalePriceOverride = wholesaleCost)
                     ?: throw IllegalStateException("أحد الأصناف لم يعد موجوداً في المخزون")
                 val isPackSale = requestItem.isPack && product.packSize > 1
@@ -792,10 +774,22 @@ class FirestoreStoreRepository(
                     )
                 )
 
-                val unitSellingPrice = if (isPackSale) product.effectivePackPrice else product.retailPrice
+                val useWholesalePrice = !isPackSale &&
+                    requestItem.priceType.equals(SaleEntity.PRICE_TYPE_WHOLESALE, ignoreCase = true) &&
+                    product.hasWholesaleSalePrice
+                val resolvedPriceType = if (useWholesalePrice) {
+                    SaleEntity.PRICE_TYPE_WHOLESALE
+                } else {
+                    SaleEntity.PRICE_TYPE_RETAIL
+                }
+                val unitSellingPrice = when {
+                    isPackSale -> product.effectivePackPrice
+                    useWholesalePrice -> product.wholesaleSalePrice
+                    else -> product.retailPrice
+                }
                 val lineTotal = unitSellingPrice * requestItem.quantity
-                val lineCost = if (userRole == UserRole.MANAGER) product.wholesalePrice * totalBaseUnits else 0.0
-                val lineProfit = if (userRole == UserRole.MANAGER) lineTotal - lineCost else 0.0
+                val lineCost = product.wholesalePrice * totalBaseUnits
+                val lineProfit = lineTotal - lineCost
                 val lineDisplayName = if (isPackSale) {
                     "${product.name} (باكت ×${product.packSize})"
                 } else {
@@ -812,13 +806,14 @@ class FirestoreStoreRepository(
                         productId = product.id,
                         productName = lineDisplayName,
                         quantity = requestItem.quantity,
-                        unitWholesalePrice = 0.0,
+                        unitWholesalePrice = 0.0, // Kept 0 in customer-facing invoice items
                         unitRetailPrice = unitSellingPrice,
                         lineTotal = lineTotal,
-                        lineProfit = lineProfit
+                        lineProfit = 0.0, // Kept 0 in customer-facing invoice items
+                        priceType = resolvedPriceType
                     ),
                     baseUnitsSold = totalBaseUnits,
-                    baseUnitWholesale = if (userRole == UserRole.MANAGER) product.wholesalePrice else 0.0
+                    baseUnitWholesale = product.wholesalePrice
                 )
             }
 
@@ -827,7 +822,7 @@ class FirestoreStoreRepository(
             }
 
             val netTotal = (subtotal - discount).coerceAtLeast(0.0)
-            val netProfit = if (userRole == UserRole.MANAGER) grossProfit - discount else 0.0
+            val netProfit = grossProfit - discount
             val invoiceNumber = generateInvoiceNumber(now)
             val invoiceId = generateNumericId()
             val linkedItems = resolvedEntries.map { it.invoiceItem.copy(invoiceId = invoiceId) }
@@ -873,9 +868,10 @@ class FirestoreStoreRepository(
                             unitWholesalePrice = entry.baseUnitWholesale,
                             unitRetailPrice = effectiveBaseUnitRetail,
                             totalAmount = netLineTotal,
-                            totalProfit = if (userRole == UserRole.MANAGER) line.lineProfit - lineDiscount else 0.0,
+                            totalProfit = (netLineTotal - (entry.baseUnitWholesale * entry.baseUnitsSold)),
                             cashierName = cashierName,
-                            soldAt = now
+                            soldAt = now,
+                            priceType = line.priceType
                         ),
                         cashierUid = uid
                     )
@@ -1411,7 +1407,7 @@ class FirestoreStoreRepository(
                 col("products").get(Source.DEFAULT).await()
             }
 
-            val costsMap = if (userRole == UserRole.MANAGER) {
+            val costsMap = run {
                 val costSnap = runCatching {
                     if (isOnlineProvider()) col("product_costs").get(Source.SERVER).await()
                     else col("product_costs").get(Source.DEFAULT).await()
@@ -1424,8 +1420,6 @@ class FirestoreStoreRepository(
                     d.id.toLongOrNull()?.let { latestCostsByNumericId[it] = c }
                 }
                 m
-            } else {
-                emptyMap()
             }
 
             val parsed = parseProductSnapshots(prodSnap.documents, costsMap)

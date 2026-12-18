@@ -94,6 +94,7 @@ fun SalesScreen(
     onDecrementCartItem: (Long) -> Unit,
     onRemoveFromCart: (Long) -> Unit,
     onToggleCartPackMode: (productId: Long, toPack: Boolean) -> Unit,
+    onSetCartItemPriceType: (productId: Long, priceType: String) -> Unit = { _, _ -> },
     onScanBarcode: (String) -> Boolean,
     onDiscountChange: (Double) -> Unit,
     onClearCart: () -> Unit,
@@ -457,6 +458,7 @@ fun SalesScreen(
             onDecrementCartItem = onDecrementCartItem,
             onRemoveFromCart = onRemoveFromCart,
             onTogglePackMode = onToggleCartPackMode,
+            onSetPriceType = onSetCartItemPriceType,
             onDiscountChange = onDiscountChange,
             onClearCartConfirmed = onClearCart,
             onSubmitInvoice = onSubmitInvoice

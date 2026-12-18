@@ -369,7 +369,7 @@ private fun ProductInventoryCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
 
-            // Financial Metrics Strip: Wholesale, Retail, Profit, Profit Margin %
+            // Financial Metrics Strip: Wholesale, Selling, Profit, Profit Margin %
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -380,7 +380,7 @@ private fun ProductInventoryCard(
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
-                    label = "التجزئة",
+                    label = "البيع",
                     value = FormatUtils.formatCurrency(product.retailPrice),
                     modifier = Modifier.weight(1f)
                 )
