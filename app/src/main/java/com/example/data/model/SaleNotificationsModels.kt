@@ -19,7 +19,8 @@ data class SaleNotificationItem(
     val totalAmount: Double,
     val totalProfit: Double,
     val cashierName: String,
-    val soldAt: Long
+    val soldAt: Long,
+    val remainingStock: Int? = null
 )
 
 object SaleNotificationsMapper {
@@ -67,7 +68,8 @@ object SaleNotificationsMapper {
                     totalAmount = sale.totalAmount,
                     totalProfit = computedProfit,
                     cashierName = SoldProductsCalculator.formatCashierDisplayName(sale.cashierName),
-                    soldAt = sale.soldAt
+                    soldAt = sale.soldAt,
+                    remainingStock = product?.stockQuantity
                 )
             }
             .filter { it.key !in clearedKeys }

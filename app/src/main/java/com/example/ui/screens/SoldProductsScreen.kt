@@ -811,7 +811,10 @@ private fun SoldProductCard(
                     category = item.category,
                     productName = item.productName,
                     size = 54.dp,
-                    imageVersion = item.imageVersion
+                    imageVersion = item.imageVersion,
+                    previewRetailPrice = item.retailPrice,
+                    previewStockQuantity = item.remainingStock,
+                    enableImagePreview = true
                 )
 
                 Column(
@@ -1074,7 +1077,10 @@ private fun RemainingProductCard(
                     category = item.category,
                     productName = item.productName,
                     size = 54.dp,
-                    imageVersion = item.imageVersion
+                    imageVersion = item.imageVersion,
+                    previewRetailPrice = item.retailPrice,
+                    previewStockQuantity = item.stockQuantity,
+                    enableImagePreview = true
                 )
 
                 Column(

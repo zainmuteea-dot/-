@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -85,7 +86,10 @@ fun ProductThumbnail(
     productName: String,
     size: Dp = 64.dp,
     modifier: Modifier = Modifier,
-    imageVersion: Long = 0L
+    imageVersion: Long = 0L,
+    previewRetailPrice: Double? = null,
+    previewStockQuantity: Int? = null,
+    enableImagePreview: Boolean = false
 ) {
     val startColor = when (category) {
         ProductCategory.STATIONERY -> MaterialTheme.colorScheme.primaryContainer
@@ -108,13 +112,29 @@ fun ProductThumbnail(
         trimmedSource?.takeIf { ProductEntity.isValidBase64Image(it) }
     )
     val validCloudUrl = trimmedSource?.takeIf { ProductEntity.isCloudImageUrl(it) }
+    val hasPreviewableImage = decodedBase64Bitmap != null || validCloudUrl != null
+    val previewController = LocalProductImagePreview.current
+    val previewClickModifier = if (enableImagePreview && hasPreviewableImage && previewController != null && trimmedSource != null) {
+        Modifier.clickable {
+            previewController.openIfValid(
+                imageSource = trimmedSource,
+                imageVersion = imageVersion,
+                productName = productName,
+                retailPrice = previewRetailPrice,
+                stockQuantity = previewStockQuantity
+            )
+        }
+    } else {
+        Modifier
+    }
 
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(16.dp))
             .background(Brush.linearGradient(listOf(startColor, endColor)))
-            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
+            .then(previewClickModifier),
         contentAlignment = Alignment.Center
     ) {
         when {
@@ -187,7 +207,10 @@ fun ProductThumbnail(
     productName: String = "",
     size: Dp = 64.dp,
     modifier: Modifier = Modifier,
-    imageVersion: Long = 0L
+    imageVersion: Long = 0L,
+    previewRetailPrice: Double? = null,
+    previewStockQuantity: Int? = null,
+    enableImagePreview: Boolean = false
 ) {
     ProductThumbnail(
         imageUrl = imageUrl,
@@ -195,7 +218,10 @@ fun ProductThumbnail(
         productName = productName,
         size = size,
         modifier = modifier,
-        imageVersion = imageVersion
+        imageVersion = imageVersion,
+        previewRetailPrice = previewRetailPrice,
+        previewStockQuantity = previewStockQuantity,
+        enableImagePreview = enableImagePreview
     )
 }
 

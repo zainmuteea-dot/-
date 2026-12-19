@@ -90,7 +90,10 @@ fun SoldProductDetailsSheet(
                     category = summary.category,
                     productName = summary.productName,
                     size = 54.dp,
-                    imageVersion = summary.imageVersion
+                    imageVersion = summary.imageVersion,
+                    previewRetailPrice = summary.retailPrice,
+                    previewStockQuantity = summary.remainingStock,
+                    enableImagePreview = true
                 )
                 Column(
                     modifier = Modifier.weight(1f),

@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -124,18 +125,36 @@ fun CashierProductCard(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             // 1. Short fixed-height cropped photo + overlaid stock & cart badges
+            val previewController = com.example.ui.components.LocalProductImagePreview.current
+            val base64Bitmap = com.example.ui.components.rememberDecodedBase64Bitmap(
+                product.resolvedImageBase64
+            )
+            val cloudImageUrl = product.resolvedImageUrl
+            val previewSource = product.resolvedDisplayImage?.trim()?.takeIf { it.isNotEmpty() }
+            val hasRealImage = base64Bitmap != null || cloudImageUrl != null
+            val imageClickModifier = if (hasRealImage && previewController != null && previewSource != null) {
+                Modifier.clickable {
+                    previewController.openIfValid(
+                        imageSource = previewSource,
+                        imageVersion = product.updatedAt,
+                        productName = product.name,
+                        retailPrice = product.retailPrice,
+                        stockQuantity = product.stockQuantity
+                    )
+                }
+            } else {
+                Modifier
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(CompactImageHeight)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(BrandBackground),
+                    .background(BrandBackground)
+                    .then(imageClickModifier)
+                    .testTag("cashier_card_image_${product.id}"),
                 contentAlignment = Alignment.Center
             ) {
-                val base64Bitmap = com.example.ui.components.rememberDecodedBase64Bitmap(
-                    product.resolvedImageBase64
-                )
-                val cloudImageUrl = product.resolvedImageUrl
                 val fallbackIcon = when (product.categoryEnum) {
                     ProductCategory.STATIONERY -> Icons.Filled.EditNote
                     ProductCategory.ELECTRONICS -> Icons.Filled.Devices

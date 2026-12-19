@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -101,6 +102,9 @@ import com.example.data.repository.ShopMembershipRepository
 import com.example.ui.StoreAiViewModel
 import com.example.ui.StoreUiState
 import com.example.ui.StoreViewModel
+import com.example.ui.components.LocalProductImagePreview
+import com.example.ui.components.ProductImagePreviewController
+import com.example.ui.components.ProductImagePreviewDialog
 import com.example.ui.components.StoreBottomBar
 import com.example.ui.components.StoreNavigationRail
 import com.example.ui.components.StoreRoleTopBar
@@ -701,6 +705,9 @@ fun AlmasnaaStoreApp(
         viewModel.selectTab(allowedTabs.first())
     }
 
+    val imagePreviewController = remember { ProductImagePreviewController() }
+
+    CompositionLocalProvider(LocalProductImagePreview provides imagePreviewController) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useNavigationRail = maxWidth >= 840.dp
 
@@ -1372,5 +1379,13 @@ fun AlmasnaaStoreApp(
             onDismiss = { deletingSupplierPayment = null },
             onConfirm = { viewModel.deleteSupplierPayment(payment); deletingSupplierPayment = null }
         )
+    }
+
+    imagePreviewController.activePreview?.let { previewData ->
+        ProductImagePreviewDialog(
+            data = previewData,
+            onDismiss = imagePreviewController::close
+        )
+    }
     }
 }

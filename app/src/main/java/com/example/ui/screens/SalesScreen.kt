@@ -690,7 +690,10 @@ fun SalesScreen(
                         category = productToSell.category,
                         productName = productToSell.name,
                         size = 84.dp,
-                        imageVersion = productToSell.updatedAt
+                        imageVersion = productToSell.updatedAt,
+                        previewRetailPrice = productToSell.retailPrice,
+                        previewStockQuantity = productToSell.stockQuantity,
+                        enableImagePreview = true
                     )
                     Text(
                         text = productToSell.name,

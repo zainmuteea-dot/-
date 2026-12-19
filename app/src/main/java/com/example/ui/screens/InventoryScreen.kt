@@ -416,7 +416,10 @@ private fun ProductInventoryCard(
                     category = product.categoryEnum,
                     productName = product.name,
                     size = 68.dp,
-                    imageVersion = product.updatedAt
+                    imageVersion = product.updatedAt,
+                    previewRetailPrice = product.retailPrice,
+                    previewStockQuantity = product.stockQuantity,
+                    enableImagePreview = true
                 )
 
                 Column(

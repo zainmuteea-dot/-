@@ -269,7 +269,10 @@ private fun SaleNotificationCard(
                     category = item.category,
                     productName = item.productName,
                     size = 48.dp,
-                    imageVersion = item.imageVersion
+                    imageVersion = item.imageVersion,
+                    previewRetailPrice = item.unitRetailPrice,
+                    previewStockQuantity = item.remainingStock,
+                    enableImagePreview = true
                 )
                 if (isJustReadUnread) {
                     Box(
@@ -412,7 +415,10 @@ private fun SaleNotificationDetailsDialog(
                         category = item.category,
                         productName = item.productName,
                         size = 64.dp,
-                        imageVersion = item.imageVersion
+                        imageVersion = item.imageVersion,
+                        previewRetailPrice = item.unitRetailPrice,
+                        previewStockQuantity = item.remainingStock,
+                        enableImagePreview = true
                     )
                     Column(
                         modifier = Modifier.weight(1f),
