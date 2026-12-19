@@ -252,7 +252,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'productId', 'productName', 'quantitySold', 'unitWholesalePrice',
           'unitRetailPrice', 'totalAmount', 'totalProfit', 'priceType', 'cashierName',
-          'cashierUid', 'cashierId', 'soldAt', 'createdAt'
+          'cashierUid', 'cashierId', 'paymentMethod', 'cashAmount', 'debtAmount',
+          'customerName', 'customerPhone', 'status', 'isCancelled', 'isReturned',
+          'soldAt', 'createdAt'
         ])
         && data.productId is int && data.productId >= 0
         && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 150
@@ -262,6 +264,14 @@ service cloud.firestore {
         && data.totalAmount is number && data.totalAmount >= 0
         && data.totalProfit is number
         && (!('priceType' in data) || (data.priceType is string && data.priceType in ['retail', 'wholesale']))
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['CASH', 'DEBT']))
+        && (!('cashAmount' in data) || (data.cashAmount is number && data.cashAmount >= 0))
+        && (!('debtAmount' in data) || (data.debtAmount is number && data.debtAmount >= 0))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 120))
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && (!('status' in data) || (data.status is string && data.status in ['completed', 'cancelled', 'canceled', 'returned']))
+        && (!('isCancelled' in data) || data.isCancelled is bool)
+        && (!('isReturned' in data) || data.isReturned is bool)
         && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
         && data.cashierUid is string && isValidId(data.cashierUid)
         && (!('cashierId' in data) || (data.cashierId is string && data.cashierId == data.cashierUid))
@@ -277,13 +287,17 @@ service cloud.firestore {
           'cashierUid', 'notes', 'items', 'createdAtMillis', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'invoiceNumber', 'customerName', 'paymentMethod', 'subtotal',
+          'invoiceNumber', 'customerName', 'customerPhone', 'paymentMethod',
+          'cashPaidAmount', 'debtAmount', 'subtotal',
           'discount', 'totalAmount', 'itemCount', 'cashierName',
           'cashierUid', 'cashierId', 'notes', 'items', 'createdAtMillis', 'createdAt'
         ])
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60
         && data.customerName is string && data.customerName.size() <= 120
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
         && data.paymentMethod is string && data.paymentMethod in ['CASH', 'DEBT']
+        && (!('cashPaidAmount' in data) || (data.cashPaidAmount is number && data.cashPaidAmount >= 0))
+        && (!('debtAmount' in data) || (data.debtAmount is number && data.debtAmount >= 0))
         && data.subtotal is number && data.subtotal >= 0
         && data.discount is number && data.discount >= 0
         && data.totalAmount is number && data.totalAmount >= 0
@@ -331,11 +345,14 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'customerName', 'amount', 'dueDateMillis', 'notes', 'isPaid',
-          'paidAmount', 'lastPaymentMethod', 'lastPaidAt', 'createdAtMillis',
-          'createdAt', 'updatedAt'
+          'customerName', 'customerPhone', 'amount', 'dueDateMillis', 'notes', 'isPaid',
+          'paidAmount', 'lastPaymentMethod', 'lastPaidAt',
+          'soldByCashierUid', 'soldByCashierName', 'itemsSummary',
+          'initialCashPaid', 'originalTotal',
+          'createdAtMillis', 'createdAt', 'updatedAt'
         ])
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
         && data.amount is number && data.amount > 0
         && data.dueDateMillis is int && data.dueDateMillis > 0
         && data.notes is string && data.notes.size() <= 500
@@ -343,6 +360,11 @@ service cloud.firestore {
         && data.paidAmount is number && data.paidAmount >= 0
         && data.lastPaymentMethod is string && data.lastPaymentMethod.size() <= 40
         && data.lastPaidAt is int && data.lastPaidAt >= 0
+        && (!('soldByCashierUid' in data) || (data.soldByCashierUid is string && data.soldByCashierUid.size() <= 128))
+        && (!('soldByCashierName' in data) || (data.soldByCashierName is string && data.soldByCashierName.size() <= 120))
+        && (!('itemsSummary' in data) || (data.itemsSummary is string && data.itemsSummary.size() <= 500))
+        && (!('initialCashPaid' in data) || (data.initialCashPaid is number && data.initialCashPaid >= 0))
+        && (!('originalTotal' in data) || (data.originalTotal is number && data.originalTotal >= 0))
         && data.createdAtMillis is int && data.createdAtMillis > 0
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -355,7 +377,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'debtId', 'customerName', 'amountPaid', 'paymentMethod',
-          'referenceNumber', 'notes', 'paidAt', 'createdAt'
+          'referenceNumber', 'notes', 'receivedByUid', 'receivedByName',
+          'paidAt', 'createdAt'
         ])
         && data.debtId is int && data.debtId > 0
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
@@ -363,7 +386,61 @@ service cloud.firestore {
         && data.paymentMethod is string && data.paymentMethod.size() >= 1 && data.paymentMethod.size() <= 40
         && data.referenceNumber is string && data.referenceNumber.size() <= 100
         && data.notes is string && data.notes.size() <= 500
+        && (!('receivedByUid' in data) || (data.receivedByUid is string && data.receivedByUid.size() <= 128))
+        && (!('receivedByName' in data) || (data.receivedByName is string && data.receivedByName.size() <= 120))
         && data.paidAt is int && data.paidAt > 0
+        && isValidTimestamp(data.createdAt);
+    }
+
+    function isValidClosedCashierStatement(data) {
+      return data.keys().hasAll([
+          'cashierUid', 'cashierName', 'periodKey', 'periodLabel',
+          'periodStartMillis', 'periodEndMillis', 'operationsCount',
+          'totalSalesAmount', 'totalProfitAmount', 'cashSalesAmount',
+          'debtSalesCount', 'debtSalesTotal', 'debtCustomerNames',
+          'collectedDebtPaymentsCount', 'collectedDebtPaymentsTotal',
+          'returnsCount', 'returnsAmount', 'netSalesAmount',
+          'expectedHandoverCash', 'actualReceivedCash', 'varianceAmount',
+          'varianceStatus', 'notes', 'closedByUid', 'closedByName',
+          'closedAtMillis', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'cashierUid', 'cashierName', 'periodKey', 'periodLabel',
+          'periodStartMillis', 'periodEndMillis', 'operationsCount',
+          'totalSalesAmount', 'totalProfitAmount', 'cashSalesAmount',
+          'debtSalesCount', 'debtSalesTotal', 'debtCustomerNames',
+          'collectedDebtPaymentsCount', 'collectedDebtPaymentsTotal',
+          'returnsCount', 'returnsAmount', 'netSalesAmount',
+          'expectedHandoverCash', 'actualReceivedCash', 'varianceAmount',
+          'varianceStatus', 'notes', 'closedByUid', 'closedByName',
+          'closedAtMillis', 'createdAt'
+        ])
+        && data.cashierUid is string && data.cashierUid.size() <= 128
+        && data.cashierName is string && data.cashierName.size() >= 1 && data.cashierName.size() <= 120
+        && data.periodKey is string && data.periodKey in ['TODAY', 'WEEK', 'MONTH', 'CUSTOM', 'SHIFT']
+        && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 60
+        && data.periodStartMillis is int && data.periodStartMillis >= 0
+        && data.periodEndMillis is int && data.periodEndMillis >= data.periodStartMillis
+        && data.operationsCount is int && data.operationsCount >= 0
+        && data.totalSalesAmount is number && data.totalSalesAmount >= 0
+        && data.totalProfitAmount is number
+        && data.cashSalesAmount is number && data.cashSalesAmount >= 0
+        && data.debtSalesCount is int && data.debtSalesCount >= 0
+        && data.debtSalesTotal is number && data.debtSalesTotal >= 0
+        && data.debtCustomerNames is list && data.debtCustomerNames.size() <= 200
+        && data.collectedDebtPaymentsCount is int && data.collectedDebtPaymentsCount >= 0
+        && data.collectedDebtPaymentsTotal is number && data.collectedDebtPaymentsTotal >= 0
+        && data.returnsCount is int && data.returnsCount >= 0
+        && data.returnsAmount is number && data.returnsAmount >= 0
+        && data.netSalesAmount is number && data.netSalesAmount >= 0
+        && data.expectedHandoverCash is number && data.expectedHandoverCash >= 0
+        && data.actualReceivedCash is number && data.actualReceivedCash >= 0
+        && data.varianceAmount is number
+        && data.varianceStatus is string && data.varianceStatus in ['MATCHED', 'SHORTAGE', 'SURPLUS']
+        && data.notes is string && data.notes.size() <= 500
+        && data.closedByUid is string && data.closedByUid == request.auth.uid
+        && data.closedByName is string && data.closedByName.size() >= 1 && data.closedByName.size() <= 120
+        && data.closedAtMillis is int && data.closedAtMillis > 0
         && isValidTimestamp(data.createdAt);
     }
 
@@ -872,6 +949,38 @@ service cloud.firestore {
         allow delete: if isShopOwner(shopId);
       }
 
+      // Immutable Closed Cashier Statements (locked after shift closing & handover)
+      match /closed_cashier_statements/{statementId} {
+        allow get: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(statementId)
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && existing().cashierUid == request.auth.uid)
+          );
+
+        allow list: if isSignedIn()
+          && isValidId(shopId)
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && resource.data.cashierUid == request.auth.uid)
+          );
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(statementId)
+          && isValidClosedCashierStatement(incoming())
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && incoming().cashierUid == request.auth.uid)
+          );
+
+        // Strictly immutable once closed!
+        allow update: if false;
+
+        allow delete: if isShopOwner(shopId);
+      }
+
       // Shared Customer Debts (Cashier reads, creates, records payments; NO deletes or amount tampering)
       match /debts/{debtId} {
         allow get: if isSignedIn() && isValidId(shopId) && isValidId(debtId) && isShopMember(shopId);
@@ -893,7 +1002,7 @@ service cloud.firestore {
             (
               isShopManager(shopId)
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'customerName', 'amount', 'dueDateMillis', 'notes', 'isPaid',
+                'customerName', 'customerPhone', 'amount', 'dueDateMillis', 'notes', 'isPaid',
                 'paidAmount', 'lastPaymentMethod', 'lastPaidAt', 'updatedAt'
               ])
             ) || (

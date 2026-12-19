@@ -663,6 +663,7 @@ fun AlmasnaaStoreApp(
 
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showManagerHandoversScreen by remember { mutableStateOf(false) }
+    var showCashierStatementScreen by remember { mutableStateOf(false) }
     var showSoldProductsScreen by remember { mutableStateOf(false) }
     var showProductForm by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -686,20 +687,24 @@ fun AlmasnaaStoreApp(
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
 
-    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen) {
+    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen) {
+        showCashierStatementScreen = false
+    }
+
+    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen) {
         showSoldProductsScreen = false
     }
 
-    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen) {
+    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen) {
         showManagerHandoversScreen = false
     }
 
-    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen) {
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen) {
         showSuppliersScreen = false
     }
 
     BackHandler(
-        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen &&
+        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -856,13 +861,29 @@ fun AlmasnaaStoreApp(
                 )
             }
 
+            showCashierStatementScreen -> {
+                CashierStatementScreen(
+                    uiState = uiState,
+                    cashierName = shopSession.displayName.ifBlank { shopSession.email },
+                    isManager = activeRole == UserRole.MANAGER,
+                    shopName = shopSession.shopName,
+                    currentUserId = shopSession.userId,
+                    showBackButton = true,
+                    snackbarHostState = snackbarHostState,
+                    onBackClick = { showCashierStatementScreen = false },
+                    onOpenReceipt = viewModel::openReceipt,
+                    onCloseStatement = viewModel::closeCashierStatement
+                )
+            }
+
             showManagerHandoversScreen && activeRole.canManageTeam -> {
                 ManagerCashHandoversScreen(
                     uiState = uiState,
                     snackbarHostState = snackbarHostState,
                     onBackClick = { showManagerHandoversScreen = false },
                     onConfirmHandover = viewModel::confirmCashHandover,
-                    onRejectHandover = viewModel::rejectCashHandover
+                    onRejectHandover = viewModel::rejectCashHandover,
+                    onOpenCashierStatementClick = { showCashierStatementScreen = true }
                 )
             }
 
@@ -1074,7 +1095,28 @@ fun AlmasnaaStoreApp(
                                             onOpenSoldProductsClick = {
                                                 showSoldProductsScreen = true
                                             },
-                                            onDirectSellProduct = viewModel::directSellOneUnit
+                                            onDirectSellProduct = { product, cb ->
+                                                viewModel.directSellOneUnit(product = product, onResult = cb)
+                                            },
+                                            onDirectSellProductWithPayment = { product, customerName, customerPhone, cashPaidNow, cb ->
+                                                viewModel.directSellOneUnit(
+                                                    product = product,
+                                                    debtCustomerName = customerName,
+                                                    debtCustomerPhone = customerPhone,
+                                                    cashPaidNow = cashPaidNow,
+                                                    onResult = cb
+                                                )
+                                            },
+                                            onSubmitInvoiceWithPayment = { customerName, recordAsDebt, dueDateMillis, notes, customerPhone, cashPaidNow ->
+                                                viewModel.submitCartInvoice(
+                                                    customerName = customerName,
+                                                    recordAsDebt = recordAsDebt,
+                                                    dueDateMillis = dueDateMillis,
+                                                    notes = notes,
+                                                    customerPhone = customerPhone,
+                                                    cashPaidNow = cashPaidNow
+                                                )
+                                            }
                                         )
                                     }
 
@@ -1131,6 +1173,9 @@ fun AlmasnaaStoreApp(
                                                 if (activeRole.canManageSuppliers) {
                                                     showSuppliersScreen = true
                                                 }
+                                            },
+                                            onOpenCashierStatementClick = {
+                                                showCashierStatementScreen = true
                                             },
                                             canViewProfits = activeRole.canViewProfits,
                                             canManageSuppliers = activeRole.canManageSuppliers,
@@ -1195,7 +1240,12 @@ fun AlmasnaaStoreApp(
                                         CashierStatementScreen(
                                             uiState = uiState,
                                             cashierName = shopSession.displayName.ifBlank { shopSession.email },
-                                            onOpenReceipt = viewModel::openReceipt
+                                            isManager = activeRole == UserRole.MANAGER,
+                                            shopName = shopSession.shopName,
+                                            currentUserId = shopSession.userId,
+                                            showBackButton = false,
+                                            onOpenReceipt = viewModel::openReceipt,
+                                            onCloseStatement = viewModel::closeCashierStatement
                                         )
                                     }
 

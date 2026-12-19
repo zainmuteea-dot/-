@@ -10,6 +10,7 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.CashHandover
+import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ShopCategory
 import com.example.data.model.StockAdjustment
@@ -51,8 +52,12 @@ interface StoreDataSource {
     val stockAdjustments: Flow<List<StockAdjustment>>
         get() = flowOf(emptyList())
     val allSales: Flow<List<SaleEntity>>
+    val allSalesIncludingReturns: Flow<List<SaleEntity>>
+        get() = allSales
     val invoicesWithItems: Flow<List<InvoiceWithItems>>
     val cashHandovers: Flow<List<CashHandover>>
+        get() = flowOf(emptyList())
+    val closedCashierStatements: Flow<List<ClosedCashierStatement>>
         get() = flowOf(emptyList())
     val debts: Flow<List<DebtEntity>>
     val debtPayments: Flow<List<DebtPaymentEntity>>
@@ -93,7 +98,9 @@ interface StoreDataSource {
         quantitySold: Int,
         debtCustomerName: String? = null,
         debtDueDateMillis: Long? = null,
-        cashierName: String = "الكاشير"
+        cashierName: String = "الكاشير",
+        debtCustomerPhone: String = "",
+        cashPaidNow: Double = 0.0
     ): Result<SaleResult>
 
     suspend fun recordInvoice(
@@ -103,7 +110,9 @@ interface StoreDataSource {
         recordAsDebt: Boolean = false,
         debtDueDateMillis: Long? = null,
         notes: String = "",
-        cashierName: String = "الكاشير"
+        cashierName: String = "الكاشير",
+        customerPhone: String = "",
+        cashPaidNow: Double = 0.0
     ): Result<InvoiceResult>
 
     suspend fun deleteInvoice(invoiceId: Long): Result<Unit>
@@ -125,13 +134,17 @@ interface StoreDataSource {
         reason: String
     ): Result<Unit> = Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
 
+    suspend fun closeCashierStatement(statement: ClosedCashierStatement): Result<ClosedCashierStatement> =
+        Result.failure(UnsupportedOperationException("إغلاق الوردية غير مدعوم في هذا الوضع"))
+
     suspend fun saveDebt(debt: DebtEntity): Result<Unit>
     suspend fun recordDebtPayment(
         debtId: Long,
         amountPaid: Double,
         method: DebtPaymentMethod,
         referenceNumber: String = "",
-        notes: String = ""
+        notes: String = "",
+        receivedByName: String = ""
     ): Result<DebtPaymentResult>
     suspend fun deleteDebtPayment(paymentId: Long): Result<Unit>
     suspend fun setDebtPaid(debtId: Long, isPaid: Boolean): Result<Unit>

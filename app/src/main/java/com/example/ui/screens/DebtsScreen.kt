@@ -81,6 +81,7 @@ fun DebtsScreen(
     onDeleteDebtClick: (DebtEntity) -> Unit,
     onDeletePaymentClick: (DebtPaymentEntity) -> Unit,
     onOpenSuppliersClick: () -> Unit,
+    onOpenCashierStatementClick: () -> Unit = {},
     canViewProfits: Boolean = true,
     canManageSuppliers: Boolean = true,
     canDeleteRecords: Boolean = true,
@@ -113,11 +114,16 @@ fun DebtsScreen(
             val debt = entry.debt
             val matchesQuery = normalizedQuery.isBlank() ||
                 debt.customerName.contains(normalizedQuery, ignoreCase = true) ||
+                debt.customerPhone.contains(normalizedQuery, ignoreCase = true) ||
+                debt.itemsSummary.contains(normalizedQuery, ignoreCase = true) ||
                 debt.notes.contains(normalizedQuery, ignoreCase = true) ||
                 entry.payments.any { p -> p.referenceNumber.contains(normalizedQuery, ignoreCase = true) }
             val matchesOverdue = !onlyOverdue || (!debt.isPaid && debt.dueDateMillis < startOfToday)
             matchesQuery && matchesOverdue
-        }
+        }.sortedWith(
+            compareBy<com.example.data.local.DebtWithPayments> { it.debt.isPaid }
+                .thenBy { it.debt.createdAt }
+        )
     }
 
     val filteredPayments = remember(uiState.debtPayments, normalizedQuery, selectedMethodFilter) {
@@ -181,7 +187,7 @@ fun DebtsScreen(
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "إدارة ديون العملاء وتسجيل السدادات عبر المحافظ والحوالات",
+                                    text = "مرتبة من الأقدم للأحدث مع تفاصيل المشتريات والكاشير البائع",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.88f)
                                 )
@@ -295,6 +301,65 @@ fun DebtsScreen(
                         }
                     }
                 }
+
+                // Manager shortcut to Cashier Statement & Shift Closing
+                item {
+                    Surface(
+                        onClick = onOpenCashierStatementClick,
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("debts_open_cashier_statement_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.size(44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "كشف حساب الكاشير وإغلاق الوردية",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "فصل الكاش والدين • مراجعة العجز والزيادة • طباعة ومشاركة",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = "فتح كشف حساب الكاشير",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
 
             // Search Bar
@@ -302,7 +367,7 @@ fun DebtsScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("ابحث باسم العميل أو رقم الحوالة...") },
+                    placeholder = { Text("ابحث باسم الزبون أو الجوال أو الصنف...") },
                     leadingIcon = {
                         Icon(Icons.Filled.Search, contentDescription = null)
                     },

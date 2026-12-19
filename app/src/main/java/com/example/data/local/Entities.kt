@@ -172,10 +172,19 @@ data class DebtEntity(
     val createdAt: Long = System.currentTimeMillis(),
     val paidAmount: Double = 0.0,
     val lastPaymentMethod: String = "",
-    val lastPaidAt: Long? = null
+    val lastPaidAt: Long? = null,
+    val customerPhone: String = "",
+    val soldByCashierUid: String = "",
+    val soldByCashierName: String = "",
+    val itemsSummary: String = "",
+    val initialCashPaid: Double = 0.0,
+    val originalTotal: Double = 0.0
 ) {
     val remainingAmount: Double
         get() = if (isPaid) 0.0 else (amount - paidAmount).coerceAtLeast(0.0)
+
+    val effectiveOriginalTotal: Double
+        get() = if (originalTotal > 0.0) originalTotal else (amount + initialCashPaid)
 }
 
 @Entity(
@@ -198,7 +207,9 @@ data class DebtPaymentEntity(
     val paymentMethod: String,
     val referenceNumber: String = "",
     val notes: String = "",
-    val paidAt: Long = System.currentTimeMillis()
+    val paidAt: Long = System.currentTimeMillis(),
+    val receivedByUid: String = "",
+    val receivedByName: String = ""
 )
 
 data class DebtWithPayments(
@@ -222,14 +233,49 @@ data class SaleEntity(
     val totalProfit: Double,
     val cashierName: String = "الكاشير",
     val soldAt: Long = System.currentTimeMillis(),
-    val priceType: String = PRICE_TYPE_RETAIL
+    val priceType: String = PRICE_TYPE_RETAIL,
+    val cashierUid: String = "",
+    val paymentMethod: String = PAYMENT_CASH,
+    val cashAmount: Double = 0.0,
+    val debtAmount: Double = 0.0,
+    val customerName: String = "",
+    val customerPhone: String = "",
+    val status: String = STATUS_COMPLETED
 ) {
     val isWholesalePrice: Boolean
         get() = priceType.equals(PRICE_TYPE_WHOLESALE, ignoreCase = true)
 
+    val isDebtSale: Boolean
+        get() = paymentMethod.equals(PAYMENT_DEBT, ignoreCase = true) || debtAmount > 0.001
+
+    val isReturnedOrCancelled: Boolean
+        get() {
+            val s = status.trim().lowercase()
+            return s == STATUS_CANCELLED || s == "canceled" || s == STATUS_RETURNED
+        }
+
+    val effectiveDebtAmount: Double
+        get() = when {
+            debtAmount > 0.0 -> debtAmount.coerceAtMost(totalAmount)
+            paymentMethod.equals(PAYMENT_DEBT, ignoreCase = true) -> (totalAmount - cashAmount).coerceAtLeast(0.0)
+            else -> 0.0
+        }
+
+    val effectiveCashAmount: Double
+        get() = when {
+            cashAmount > 0.0 -> cashAmount.coerceAtMost(totalAmount)
+            effectiveDebtAmount > 0.0 -> (totalAmount - effectiveDebtAmount).coerceAtLeast(0.0)
+            else -> totalAmount.coerceAtLeast(0.0)
+        }
+
     companion object {
         const val PRICE_TYPE_RETAIL = "retail"
         const val PRICE_TYPE_WHOLESALE = "wholesale"
+        const val PAYMENT_CASH = "CASH"
+        const val PAYMENT_DEBT = "DEBT"
+        const val STATUS_COMPLETED = "completed"
+        const val STATUS_CANCELLED = "cancelled"
+        const val STATUS_RETURNED = "returned"
 
         fun normalizePriceType(raw: String?): String =
             if (raw.equals(PRICE_TYPE_WHOLESALE, ignoreCase = true)) {
@@ -237,6 +283,9 @@ data class SaleEntity(
             } else {
                 PRICE_TYPE_RETAIL
             }
+
+        fun normalizePaymentMethod(raw: String?): String =
+            if (raw.equals(PAYMENT_DEBT, ignoreCase = true)) PAYMENT_DEBT else PAYMENT_CASH
     }
 }
 
@@ -254,8 +303,28 @@ data class InvoiceEntity(
     val cashierName: String = "الكاشير",
     val cashierUid: String = "",
     val notes: String = "",
-    val createdAt: Long = System.currentTimeMillis()
-)
+    val createdAt: Long = System.currentTimeMillis(),
+    val customerPhone: String = "",
+    val cashPaidAmount: Double = 0.0,
+    val debtAmount: Double = 0.0
+) {
+    val isDebtInvoice: Boolean
+        get() = paymentMethod.equals(SaleEntity.PAYMENT_DEBT, ignoreCase = true) || debtAmount > 0.001
+
+    val effectiveDebtAmount: Double
+        get() = when {
+            debtAmount > 0.0 -> debtAmount.coerceAtMost(totalAmount)
+            paymentMethod.equals(SaleEntity.PAYMENT_DEBT, ignoreCase = true) -> (totalAmount - cashPaidAmount).coerceAtLeast(0.0)
+            else -> 0.0
+        }
+
+    val effectiveCashAmount: Double
+        get() = when {
+            cashPaidAmount > 0.0 -> cashPaidAmount.coerceAtMost(totalAmount)
+            effectiveDebtAmount > 0.0 -> (totalAmount - effectiveDebtAmount).coerceAtLeast(0.0)
+            else -> totalAmount.coerceAtLeast(0.0)
+        }
+}
 
 @Entity(
     tableName = "invoice_items",

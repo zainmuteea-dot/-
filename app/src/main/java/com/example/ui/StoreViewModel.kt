@@ -22,7 +22,11 @@ import com.example.data.local.SupplierWithDebts
 import com.example.data.model.AppTab
 import com.example.data.model.CashHandover
 import com.example.data.model.CashHandoverStatus
+import com.example.data.model.CashierIdentity
+import com.example.data.model.CashierStatementCalculator
+import com.example.data.model.CashierStatementSnapshot
 import com.example.data.model.CategoryFilter
+import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.CloudSyncStatus
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.DevicePinLockGateway
@@ -129,6 +133,7 @@ data class StoreUiState(
     val recentSales: List<SaleEntity> = emptyList(),
     val allSales: List<SaleEntity> = emptyList(),
     val shopSales: List<SaleEntity> = emptyList(),
+    val allSalesIncludingReturns: List<SaleEntity> = emptyList(),
     val totalSalesCount: Int = 0,
     val totalRealizedProfit: Double = 0.0,
     val financialReport: FinancialReportSnapshot = FinancialReportSnapshot(),
@@ -154,10 +159,13 @@ data class StoreUiState(
     val unsettledSupplierDebtsCount: Int = 0,
     val cashHandovers: List<CashHandover> = emptyList(),
     val pendingCashHandoversCount: Int = 0,
+    val closedCashierStatements: List<ClosedCashierStatement> = emptyList(),
+    val availableCashiers: List<CashierIdentity> = emptyList(),
     val cashierAddedProducts: List<ProductEntity> = emptyList(),
     val cashierTotalSalesAmount: Double = 0.0,
     val cashierCashSalesAmount: Double = 0.0,
     val cashierDebtSalesAmount: Double = 0.0,
+    val cashierCollectedDebtCashTotal: Double = 0.0,
     val cashierConfirmedHandoversTotal: Double = 0.0,
     val cashierPendingHandoversTotal: Double = 0.0,
     val cashierRemainingCash: Double = 0.0,
@@ -301,6 +309,12 @@ class StoreViewModel(
     private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
         repository.allSales.resilientState("sales", emptyList())
 
+    private val sharedAllSalesWithReturnsFlow: StateFlow<List<SaleEntity>> =
+        repository.allSalesIncludingReturns.resilientState("sales", emptyList())
+
+    private val sharedClosedStatementsFlow: StateFlow<List<ClosedCashierStatement>> =
+        repository.closedCashierStatements.resilientState("closed_cashier_statements", emptyList())
+
     private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
         repository.invoicesWithItems.resilientState("invoices", emptyList())
 
@@ -374,6 +388,13 @@ class StoreViewModel(
         val supplierDebtsWithPayments: List<SupplierDebtWithPayments>,
         val supplierPayments: List<SupplierPaymentEntity>,
         val totalPaidToSuppliers: Double
+    )
+
+    private data class SalesBundle(
+        val activeSales: List<SaleEntity>,
+        val allSalesWithReturns: List<SaleEntity>,
+        val closedStatements: List<ClosedCashierStatement>,
+        val members: List<ShopMember>
     )
 
     private data class AccountsSummary(
@@ -470,13 +491,25 @@ class StoreViewModel(
         AccountsSummary(d, s, handovers, categories, stockAdjustments)
     }
 
+    private val salesBundleFlow = combine(
+        sharedSalesFlow,
+        sharedAllSalesWithReturnsFlow,
+        sharedClosedStatementsFlow,
+        shopMembers
+    ) { activeSales, allWithReturns, closedStatements, members ->
+        SalesBundle(activeSales, allWithReturns, closedStatements, members)
+    }
+
     val uiState: StateFlow<StoreUiState> = combine(
         sharedProductsFlow,
         accountsSummaryFlow,
-        sharedSalesFlow,
+        salesBundleFlow,
         invoiceAndCartFlow,
         filterInputsFlow
-    ) { products, accountsSummary, allSales, invoiceSummary, filters ->
+    ) { products, accountsSummary, salesBundle, invoiceSummary, filters ->
+        val allSales = salesBundle.activeSales
+        val allSalesWithReturns = salesBundle.allSalesWithReturns
+        val closedStatements = salesBundle.closedStatements
         val debtSummary = accountsSummary.debtSummary
         val supplierSummary = accountsSummary.supplierSummary
         val allHandovers = accountsSummary.cashHandovers
@@ -575,12 +608,14 @@ class StoreViewModel(
             invoiceSummary.invoices
         }
         val cashierTotalSales = myCashierInvoices.sumOf { it.invoice.totalAmount }
-        val cashierCashSales = myCashierInvoices
-            .filter { it.invoice.paymentMethod != "DEBT" }
-            .sumOf { it.invoice.totalAmount }
-        val cashierDebtSales = myCashierInvoices
-            .filter { it.invoice.paymentMethod == "DEBT" }
-            .sumOf { it.invoice.totalAmount }
+        val cashierCashSales = myCashierInvoices.sumOf { it.invoice.effectiveCashAmount }
+        val cashierDebtSales = myCashierInvoices.sumOf { it.invoice.effectiveDebtAmount }
+        val sellerLabelNow = currentSellerLabel()
+        val cashierCollectedDebtCash = CashierStatementCalculator.allCashDebtRepaymentsCollectedByCashier(
+            debtPayments = debtSummary.debtPayments,
+            cashierUid = shopSession.userId,
+            cashierName = sellerLabelNow
+        )
 
         val myHandovers = if (activeRole == UserRole.CASHIER) {
             allHandovers.filter { it.cashierUid == shopSession.userId }
@@ -593,9 +628,17 @@ class StoreViewModel(
         val pendingHandoversTotal = myHandovers
             .filter { it.status == CashHandoverStatus.PENDING }
             .sumOf { it.amount }
-        val cashierRemainingCash = (cashierCashSales - confirmedHandoversTotal).coerceAtLeast(0.0)
+        val cashierRemainingCash = (cashierCashSales + cashierCollectedDebtCash - confirmedHandoversTotal)
+            .coerceAtLeast(0.0)
         val pendingHandoversCount = allHandovers.count { it.status == CashHandoverStatus.PENDING }
         val cashierAddedProducts = products.filter { it.addedBy == shopSession.userId }
+        val availableCashiers = CashierStatementCalculator.buildAvailableCashiers(
+            members = salesBundle.members,
+            sales = allSalesWithReturns,
+            debtPayments = debtSummary.debtPayments,
+            closedStatements = closedStatements,
+            currentSession = shopSession
+        )
 
         StoreUiState(
             allProducts = products,
@@ -618,6 +661,7 @@ class StoreViewModel(
             recentSales = if (activeRole.canViewProfits) allSales.take(30) else emptyList(),
             allSales = if (activeRole.canViewProfits) allSales else emptyList(),
             shopSales = allSales,
+            allSalesIncludingReturns = allSalesWithReturns,
             totalSalesCount = if (activeRole.canViewProfits) allSales.size else 0,
             totalRealizedProfit = if (activeRole.canViewProfits) allSales.sumOf { it.totalProfit } else 0.0,
             financialReport = financialReport,
@@ -645,10 +689,13 @@ class StoreViewModel(
             unsettledSupplierDebtsCount = supplierSummary.supplierDebtsWithPayments.count { !it.debt.isSettled },
             cashHandovers = myHandovers,
             pendingCashHandoversCount = pendingHandoversCount,
+            closedCashierStatements = closedStatements,
+            availableCashiers = availableCashiers,
             cashierAddedProducts = cashierAddedProducts,
             cashierTotalSalesAmount = cashierTotalSales,
             cashierCashSalesAmount = cashierCashSales,
             cashierDebtSalesAmount = cashierDebtSales,
+            cashierCollectedDebtCashTotal = cashierCollectedDebtCash,
             cashierConfirmedHandoversTotal = confirmedHandoversTotal,
             cashierPendingHandoversTotal = pendingHandoversTotal,
             cashierRemainingCash = cashierRemainingCash,
@@ -1349,7 +1396,9 @@ class StoreViewModel(
         product: ProductEntity,
         quantitySold: Int,
         debtCustomerName: String? = null,
-        debtDueDateMillis: Long? = null
+        debtDueDateMillis: Long? = null,
+        debtCustomerPhone: String = "",
+        cashPaidNow: Double = 0.0
     ) {
         viewModelScope.launch {
             val result = repository.sellProduct(
@@ -1357,7 +1406,9 @@ class StoreViewModel(
                 quantitySold = quantitySold,
                 debtCustomerName = debtCustomerName,
                 debtDueDateMillis = debtDueDateMillis,
-                cashierName = currentSellerLabel()
+                cashierName = currentSellerLabel(),
+                debtCustomerPhone = debtCustomerPhone,
+                cashPaidNow = cashPaidNow
             )
             result.onSuccess { _lastSaleResult.value = it }
                 .onFailure { _statusMessage.value = it.message ?: "حدث خطأ أثناء إتمام البيع" }
@@ -1366,6 +1417,10 @@ class StoreViewModel(
 
     fun directSellOneUnit(
         product: ProductEntity,
+        debtCustomerName: String? = null,
+        debtCustomerPhone: String = "",
+        cashPaidNow: Double = 0.0,
+        debtDueDateMillis: Long? = null,
         onResult: (Result<Unit>) -> Unit
     ) {
         if (product.stockQuantity <= 0) {
@@ -1374,17 +1429,26 @@ class StoreViewModel(
             onResult(Result.failure(err))
             return
         }
+        val trimmedCustomer = debtCustomerName?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedCustomer != null && cashPaidNow >= product.retailPrice - 0.001) {
+            val err = IllegalArgumentException("المبلغ المدفوع كاش يغطي كامل السعر؛ اختر كاش بدلاً من الدين")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
         viewModelScope.launch {
             val result = repository.sellProduct(
                 productId = product.id,
                 quantitySold = 1,
-                debtCustomerName = null,
-                debtDueDateMillis = null,
-                cashierName = currentSellerLabel()
+                debtCustomerName = trimmedCustomer,
+                debtDueDateMillis = debtDueDateMillis,
+                cashierName = currentSellerLabel(),
+                debtCustomerPhone = debtCustomerPhone.trim(),
+                cashPaidNow = if (trimmedCustomer != null) cashPaidNow.coerceAtLeast(0.0) else 0.0
             )
             result.onSuccess { saleResult ->
                 _lastSaleResult.value = saleResult
-                _statusMessage.value = "تم البيع"
+                _statusMessage.value = if (saleResult.addedAsDebt) "تم البيع وتسجيل الدين" else "تم البيع"
                 onResult(Result.success(Unit))
             }.onFailure { err ->
                 _statusMessage.value = err.message ?: "حدث خطأ أثناء إتمام البيع"
@@ -1393,7 +1457,46 @@ class StoreViewModel(
         }
     }
 
-    fun saveDebt(existingDebt: DebtEntity?, customerName: String, amount: Double, dueDateMillis: Long, notes: String) {
+    fun closeCashierStatement(
+        snapshot: CashierStatementSnapshot,
+        actualReceivedCash: Double,
+        notes: String,
+        onResult: (Result<ClosedCashierStatement>) -> Unit = {}
+    ) {
+        if (activeRole == UserRole.CASHIER &&
+            snapshot.cashierUid.isNotBlank() &&
+            snapshot.cashierUid != shopSession.userId
+        ) {
+            val err = SecurityException("يمكنك إغلاق ورديتك الخاصة فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val statement = CashierStatementCalculator.toClosedStatement(
+                snapshot = snapshot,
+                actualReceivedCash = actualReceivedCash.coerceAtLeast(0.0),
+                notes = notes,
+                closedByUid = shopSession.userId,
+                closedByName = currentSellerLabel()
+            )
+            val result = repository.closeCashierStatement(statement)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم إغلاق الوردية وحفظ الكشف نهائياً بنجاح" },
+                onFailure = { it.message ?: "تعذر إغلاق الوردية" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun saveDebt(
+        existingDebt: DebtEntity?,
+        customerName: String,
+        amount: Double,
+        dueDateMillis: Long,
+        notes: String,
+        customerPhone: String = existingDebt?.customerPhone.orEmpty()
+    ) {
         if (existingDebt != null && !activeRole.canManageInventory) {
             _statusMessage.value = "تعديل أصل الدين متاح للمدير فقط"
             return
@@ -1409,7 +1512,13 @@ class StoreViewModel(
                 createdAt = existingDebt?.createdAt ?: System.currentTimeMillis(),
                 paidAmount = existingDebt?.paidAmount ?: 0.0,
                 lastPaymentMethod = existingDebt?.lastPaymentMethod.orEmpty(),
-                lastPaidAt = existingDebt?.lastPaidAt
+                lastPaidAt = existingDebt?.lastPaidAt,
+                customerPhone = customerPhone.trim(),
+                soldByCashierUid = existingDebt?.soldByCashierUid?.ifBlank { shopSession.userId } ?: shopSession.userId,
+                soldByCashierName = existingDebt?.soldByCashierName?.ifBlank { currentSellerLabel() } ?: currentSellerLabel(),
+                itemsSummary = existingDebt?.itemsSummary.orEmpty(),
+                initialCashPaid = existingDebt?.initialCashPaid ?: 0.0,
+                originalTotal = existingDebt?.originalTotal ?: amount
             )
             val result = repository.saveDebt(entity)
             _statusMessage.value = result.fold(
@@ -1421,7 +1530,14 @@ class StoreViewModel(
 
     fun recordDebtPayment(debt: DebtEntity, amountPaid: Double, method: DebtPaymentMethod, referenceNumber: String, notes: String) {
         viewModelScope.launch {
-            val result = repository.recordDebtPayment(debt.id, amountPaid, method, referenceNumber, notes)
+            val result = repository.recordDebtPayment(
+                debtId = debt.id,
+                amountPaid = amountPaid,
+                method = method,
+                referenceNumber = referenceNumber,
+                notes = notes,
+                receivedByName = currentSellerLabel()
+            )
             result.onSuccess { p ->
                 _statusMessage.value = if (p.isFullyPaid) {
                     "${p.method.paidLabel} • تم تسديد دين ${p.customerName} بالكامل"
@@ -1698,7 +1814,14 @@ class StoreViewModel(
     fun updateCartDiscount(discount: Double) { _cartDiscount.value = discount.coerceAtLeast(0.0) }
     fun clearCart() { _cartSelections.value = emptyMap(); _cartDiscount.value = 0.0 }
 
-    fun submitCartInvoice(customerName: String, recordAsDebt: Boolean, dueDateMillis: Long?, notes: String) {
+    fun submitCartInvoice(
+        customerName: String,
+        recordAsDebt: Boolean,
+        dueDateMillis: Long?,
+        notes: String,
+        customerPhone: String = "",
+        cashPaidNow: Double = 0.0
+    ) {
         val cartLines = uiState.value.cartLines
         if (cartLines.isEmpty()) {
             _statusMessage.value = "السلة فارغة، أضف صنفاً واحداً على الأقل"
@@ -1714,8 +1837,15 @@ class StoreViewModel(
         }
         val discount = uiState.value.cartDiscount
         val subtotal = uiState.value.cartSubtotal
+        val netTotal = (subtotal - discount.coerceIn(0.0, subtotal)).coerceAtLeast(0.0)
+        val safeCashPaid = if (recordAsDebt) cashPaidNow.coerceAtLeast(0.0) else netTotal
+        if (recordAsDebt && safeCashPaid >= netTotal - 0.001) {
+            _statusMessage.value = "المبلغ المدفوع كاش يغطي كامل الفاتورة؛ اختر الدفع كاش بدلاً من الدين"
+            return
+        }
         val sellerLabel = currentSellerLabel()
         val trimmedCustomer = customerName.trim()
+        val trimmedPhone = customerPhone.trim()
         val trimmedNotes = notes.trim()
         viewModelScope.launch {
             val result = repository.recordInvoice(
@@ -1725,7 +1855,9 @@ class StoreViewModel(
                 recordAsDebt = recordAsDebt,
                 debtDueDateMillis = dueDateMillis,
                 notes = trimmedNotes,
-                cashierName = sellerLabel
+                cashierName = sellerLabel,
+                customerPhone = trimmedPhone,
+                cashPaidNow = if (recordAsDebt) safeCashPaid else 0.0
             )
             result.onSuccess { invoiceResult ->
                 val createdAt = System.currentTimeMillis()
@@ -1747,11 +1879,12 @@ class StoreViewModel(
                         priceType = if (line.isWholesalePrice) SaleEntity.PRICE_TYPE_WHOLESALE else SaleEntity.PRICE_TYPE_RETAIL
                     )
                 }
+                val receiptDebtAmount = if (recordAsDebt) (invoiceResult.totalAmount - safeCashPaid).coerceAtLeast(0.0) else 0.0
                 val receiptInvoice = InvoiceEntity(
                     id = invoiceResult.invoiceId,
                     invoiceNumber = invoiceResult.invoiceNumber,
                     customerName = trimmedCustomer,
-                    paymentMethod = if (recordAsDebt) "DEBT" else "CASH",
+                    paymentMethod = if (recordAsDebt) SaleEntity.PAYMENT_DEBT else SaleEntity.PAYMENT_CASH,
                     subtotal = subtotal,
                     discount = discount.coerceIn(0.0, subtotal),
                     totalAmount = invoiceResult.totalAmount,
@@ -1760,7 +1893,10 @@ class StoreViewModel(
                     cashierName = sellerLabel,
                     cashierUid = shopSession.userId,
                     notes = trimmedNotes,
-                    createdAt = createdAt
+                    createdAt = createdAt,
+                    customerPhone = if (recordAsDebt) trimmedPhone else "",
+                    cashPaidAmount = if (recordAsDebt) safeCashPaid else invoiceResult.totalAmount,
+                    debtAmount = receiptDebtAmount
                 )
                 _cartSelections.value = emptyMap()
                 _cartDiscount.value = 0.0

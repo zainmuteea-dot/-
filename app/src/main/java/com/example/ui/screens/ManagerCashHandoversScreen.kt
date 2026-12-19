@@ -24,9 +24,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,7 +83,8 @@ fun ManagerCashHandoversScreen(
     snackbarHostState: SnackbarHostState,
     onBackClick: () -> Unit,
     onConfirmHandover: (String) -> Unit,
-    onRejectHandover: (handoverId: String, reason: String) -> Unit
+    onRejectHandover: (handoverId: String, reason: String) -> Unit,
+    onOpenCashierStatementClick: () -> Unit = {}
 ) {
     BackHandler { onBackClick() }
 
@@ -142,6 +145,59 @@ fun ManagerCashHandoversScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Prominent shortcut to full Cashier Statement & Shift Closing
+            item {
+                Surface(
+                    onClick = onOpenCashierStatementClick,
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.45f)),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp)
+                        .testTag("handovers_open_cashier_statement_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ReceiptLong,
+                                contentDescription = null,
+                                tint = BrandBlue,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "كشف حساب الكاشير وإغلاق الوردية",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "مراجعة كل كاشير • فصل الكاش والدين • مشاركة PDF وصورة",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "فتح كشف حساب الكاشير",
+                            tint = BrandBlue
+                        )
+                    }
+                }
+            }
+
             // Summary Row
             item {
                 Row(

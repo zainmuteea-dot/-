@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
         SupplierDebtEntity::class,
         SupplierPaymentEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 abstract class StoreDatabase : RoomDatabase() {
@@ -212,6 +212,32 @@ abstract class StoreDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `customerPhone` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `soldByCashierUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `soldByCashierName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `itemsSummary` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `initialCashPaid` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `debts` ADD COLUMN `originalTotal` REAL NOT NULL DEFAULT 0.0")
+
+                db.execSQL("ALTER TABLE `debt_payments` ADD COLUMN `receivedByUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `debt_payments` ADD COLUMN `receivedByName` TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `cashierUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `paymentMethod` TEXT NOT NULL DEFAULT 'CASH'")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `cashAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `debtAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `customerName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `customerPhone` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `sales` ADD COLUMN `status` TEXT NOT NULL DEFAULT 'completed'")
+
+                db.execSQL("ALTER TABLE `invoices` ADD COLUMN `customerPhone` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `invoices` ADD COLUMN `cashPaidAmount` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `invoices` ADD COLUMN `debtAmount` REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
         fun getInstance(context: Context): StoreDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -227,7 +253,8 @@ abstract class StoreDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .build()
                     .also { INSTANCE = it }

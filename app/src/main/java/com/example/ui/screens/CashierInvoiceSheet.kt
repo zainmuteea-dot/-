@@ -96,11 +96,21 @@ fun CashierInvoiceBottomSheet(
         recordAsDebt: Boolean,
         dueDateMillis: Long?,
         notes: String
-    ) -> Unit
+    ) -> Unit,
+    onSubmitInvoiceWithPayment: (
+        customerName: String,
+        recordAsDebt: Boolean,
+        dueDateMillis: Long?,
+        notes: String,
+        customerPhone: String,
+        cashPaidNow: Double
+    ) -> Unit = { c, d, due, notes, _, _ -> onSubmitInvoice(c, d, due, notes) }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var isDebtPayment by remember { mutableStateOf(false) }
     var customerName by remember { mutableStateOf("") }
+    var customerPhone by remember { mutableStateOf("") }
+    var debtCashPaidText by remember { mutableStateOf("") }
     var amountReceivedText by remember { mutableStateOf("") }
     var discountText by remember(uiState.cartDiscount) {
         mutableStateOf(
@@ -120,6 +130,8 @@ fun CashierInvoiceBottomSheet(
 
     val receivedAmount = amountReceivedText.toDoubleOrNull()
     val changeAmount = if (receivedAmount != null) receivedAmount - uiState.cartTotalAmount else null
+    val partialCashPaid = debtCashPaidText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val remainingDebtAmount = (uiState.cartTotalAmount - partialCashPaid).coerceAtLeast(0.0)
 
     if (showDatePicker) {
         val datePickerState = rememberDatePickerState(initialSelectedDateMillis = dueDateMillis)
@@ -309,7 +321,7 @@ fun CashierInvoiceBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     PaymentModeChipButton(
-                        title = "نقد",
+                        title = "كاش",
                         icon = Icons.Filled.Payments,
                         selected = !isDebtPayment,
                         onClick = {
@@ -321,7 +333,7 @@ fun CashierInvoiceBottomSheet(
                             .testTag("payment_mode_cash")
                     )
                     PaymentModeChipButton(
-                        title = "دين (آجل)",
+                        title = "دين",
                         icon = Icons.Filled.CreditScore,
                         selected = isDebtPayment,
                         onClick = {
@@ -386,20 +398,74 @@ fun CashierInvoiceBottomSheet(
                     }
                 }
             } else {
-                // Debt Mode: Customer Name & Due Date
+                // Debt Mode: Customer Name (required), Phone (optional), Partial Cash Paid (optional) & Due Date
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = {
                         customerName = it
                         validationError = null
                     },
-                    label = { Text("اسم العميل *") },
+                    label = { Text("اسم الزبون *") },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("invoice_customer_name_input")
                 )
+
+                OutlinedTextField(
+                    value = customerPhone,
+                    onValueChange = { customerPhone = it },
+                    label = { Text("رقم الجوال (اختياري)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("invoice_customer_phone_input")
+                )
+
+                OutlinedTextField(
+                    value = debtCashPaidText,
+                    onValueChange = { raw ->
+                        debtCashPaidText = raw.filter { ch -> ch.isDigit() || ch == '.' }
+                        validationError = null
+                    },
+                    label = { Text("دفع جزء كاش الآن (اختياري)") },
+                    placeholder = { Text("0") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("invoice_debt_partial_cash_input")
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandOrangeTint,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (partialCashPaid > 0.0) "المتبقي دين" else "إجمالي الدين المسجل",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = BrandNavy
+                        )
+                        Text(
+                            text = FormatUtils.formatCurrency(remainingDebtAmount),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = BrandOrange,
+                            modifier = Modifier.testTag("invoice_debt_remaining_value")
+                        )
+                    }
+                }
 
                 OutlinedButton(
                     onClick = { showDatePicker = true },
@@ -499,20 +565,26 @@ fun CashierInvoiceBottomSheet(
                 Button(
                     onClick = {
                         if (isDebtPayment && customerName.isBlank()) {
-                            validationError = "يرجى إدخال اسم العميل لتسجيل الدين"
+                            validationError = "يرجى إدخال اسم الزبون لتسجيل الدين"
+                        } else if (isDebtPayment && partialCashPaid >= uiState.cartTotalAmount - 0.001) {
+                            validationError = "المبلغ المدفوع كاش يغطي كامل الفاتورة؛ اختر كاش بدلاً من الدين"
                         } else if (!isDebtPayment && receivedAmount != null && receivedAmount < uiState.cartTotalAmount - 0.001) {
                             validationError = "المبلغ المستلم أقل من الإجمالي المطلوب"
                         } else {
-                            val cashNotes = if (!isDebtPayment && receivedAmount != null && changeAmount != null && changeAmount >= 0.0) {
-                                "المستلم: ${FormatUtils.formatCurrency(receivedAmount)} | الباقي: ${FormatUtils.formatCurrency(changeAmount)}"
-                            } else {
-                                ""
+                            val cashNotes = when {
+                                !isDebtPayment && receivedAmount != null && changeAmount != null && changeAmount >= 0.0 ->
+                                    "المستلم: ${FormatUtils.formatCurrency(receivedAmount)} | الباقي: ${FormatUtils.formatCurrency(changeAmount)}"
+                                isDebtPayment && partialCashPaid > 0.0 ->
+                                    "دفع جزئي كاش: ${FormatUtils.formatCurrency(partialCashPaid)} | دين: ${FormatUtils.formatCurrency(remainingDebtAmount)}"
+                                else -> ""
                             }
-                            onSubmitInvoice(
+                            onSubmitInvoiceWithPayment(
                                 customerName.trim(),
                                 isDebtPayment,
                                 if (isDebtPayment) dueDateMillis else null,
-                                cashNotes
+                                cashNotes,
+                                if (isDebtPayment) customerPhone.trim() else "",
+                                if (isDebtPayment) partialCashPaid else 0.0
                             )
                             onDismiss()
                         }

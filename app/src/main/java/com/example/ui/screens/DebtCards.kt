@@ -141,6 +141,13 @@ internal fun DebtCard(
                         ),
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (debt.customerPhone.isNotBlank()) {
+                        Text(
+                            text = "جوال: ${debt.customerPhone}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -152,7 +159,7 @@ internal fun DebtCard(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "تاريخ السداد: ${FormatUtils.formatDate(debt.dueDateMillis)}" +
+                            text = "استحقاق: ${FormatUtils.formatDate(debt.dueDateMillis)}" +
                                 when {
                                     debt.isPaid -> " (مسدد بالكامل)"
                                     isOverdue -> " (متأخر)"
@@ -183,6 +190,47 @@ internal fun DebtCard(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = if (debt.isPaid) MaterialTheme.colorScheme.primary else WarningAmberOnContainer
                         )
+                    }
+                }
+            }
+
+            // Debt Purchase Details (date, items, seller cashier, partial cash paid)
+            if (debt.itemsSummary.isNotBlank() || debt.soldByCashierName.isNotBlank() || debt.initialCashPaid > 0.01) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "تاريخ الشراء: ${FormatUtils.formatDateTime(debt.createdAt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (debt.itemsSummary.isNotBlank()) {
+                            Text(
+                                text = "الأصناف: ${debt.itemsSummary}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (debt.soldByCashierName.isNotBlank()) {
+                            Text(
+                                text = "الكاشير البائع: ${debt.soldByCashierName}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        if (debt.initialCashPaid > 0.01) {
+                            Text(
+                                text = "الإجمالي: ${FormatUtils.formatCurrency(debt.effectiveOriginalTotal)} • دُفع كاش وقت البيع: ${FormatUtils.formatCurrency(debt.initialCashPaid)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -256,14 +304,15 @@ internal fun DebtCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    payments.take(3).forEach { payment ->
+                    payments.take(4).forEach { payment ->
                         val method = DebtPaymentMethod.fromStorageKey(payment.paymentMethod)
+                        val receiverSuffix = if (payment.receivedByName.isNotBlank()) " • ${payment.receivedByName}" else ""
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "${method.paidLabel} • ${FormatUtils.formatCurrency(payment.amountPaid)}",
+                                text = "${method.paidLabel} • ${FormatUtils.formatCurrency(payment.amountPaid)}$receiverSuffix (${FormatUtils.formatDate(payment.paidAt)})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -405,7 +454,8 @@ internal fun DebtPaymentCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = FormatUtils.formatDate(payment.paidAt),
+                        text = FormatUtils.formatDateTime(payment.paidAt) +
+                            if (payment.receivedByName.isNotBlank()) " • المستلم: ${payment.receivedByName}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

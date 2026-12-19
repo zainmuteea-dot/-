@@ -1520,7 +1520,9 @@ class ShopRbacSecurityTest {
                 quantitySold: Int,
                 debtCustomerName: String?,
                 debtDueDateMillis: Long?,
-                cashierName: String
+                cashierName: String,
+                debtCustomerPhone: String,
+                cashPaidNow: Double
             ): Result<SaleResult> {
                 if (quantitySold <= 0) {
                     return Result.failure(IllegalArgumentException("quantity must be positive"))
@@ -1534,6 +1536,9 @@ class ShopRbacSecurityTest {
                 val unitCost = maxOf(p.wholesalePrice, _costs.value[p.id] ?: 0.0)
                 val totalAmount = p.retailPrice * quantitySold
                 val saleProfit = totalAmount - (unitCost * quantitySold)
+                val addDebt = !debtCustomerName.isNullOrBlank()
+                val effectiveCash = if (addDebt) cashPaidNow.coerceIn(0.0, totalAmount) else totalAmount
+                val effectiveDebt = if (addDebt) (totalAmount - effectiveCash).coerceAtLeast(0.0) else 0.0
                 map[p.id] = p.copy(stockQuantity = remaining)
                 _products.value = map.values.toList()
                 val sale = SaleEntity(
@@ -1546,10 +1551,15 @@ class ShopRbacSecurityTest {
                     totalAmount = totalAmount,
                     totalProfit = saleProfit,
                     cashierName = cashierName,
-                    soldAt = System.currentTimeMillis()
+                    cashierUid = userId,
+                    soldAt = System.currentTimeMillis(),
+                    paymentMethod = if (addDebt) SaleEntity.PAYMENT_DEBT else SaleEntity.PAYMENT_CASH,
+                    cashAmount = effectiveCash,
+                    debtAmount = effectiveDebt,
+                    customerName = debtCustomerName.orEmpty().trim(),
+                    customerPhone = debtCustomerPhone.trim()
                 )
                 _sales.value = listOf(sale) + _sales.value
-                val addDebt = !debtCustomerName.isNullOrBlank()
                 return Result.success(
                     SaleResult(
                         productName = p.name,
@@ -1569,7 +1579,9 @@ class ShopRbacSecurityTest {
                 recordAsDebt: Boolean,
                 debtDueDateMillis: Long?,
                 notes: String,
-                cashierName: String
+                cashierName: String,
+                customerPhone: String,
+                cashPaidNow: Double
             ): Result<InvoiceResult> {
                 val map = _products.value.associateBy { it.id }.toMutableMap()
                 val invoiceId = idGen.incrementAndGet()
@@ -1620,11 +1632,19 @@ class ShopRbacSecurityTest {
                         totalAmount = lineTotal,
                         totalProfit = lineProfit,
                         cashierName = cashierName,
-                        priceType = effectivePriceType
+                        cashierUid = userId,
+                        priceType = effectivePriceType,
+                        paymentMethod = if (recordAsDebt) SaleEntity.PAYMENT_DEBT else SaleEntity.PAYMENT_CASH,
+                        cashAmount = if (recordAsDebt) 0.0 else lineTotal,
+                        debtAmount = if (recordAsDebt) lineTotal else 0.0,
+                        customerName = if (recordAsDebt) customerName.trim() else "",
+                        customerPhone = if (recordAsDebt) customerPhone.trim() else ""
                     )
                 }
 
                 val totalAmount = (subtotal - discount).coerceAtLeast(0.0)
+                val effectiveCash = if (recordAsDebt) cashPaidNow.coerceIn(0.0, totalAmount) else totalAmount
+                val effectiveDebt = if (recordAsDebt) (totalAmount - effectiveCash).coerceAtLeast(0.0) else 0.0
                 _products.value = map.values.toList()
                 _sales.value = newSales + _sales.value
                 _invoices.value = listOf(
@@ -1641,7 +1661,10 @@ class ShopRbacSecurityTest {
                             itemCount = count,
                             cashierName = cashierName,
                             cashierUid = userId,
-                            notes = notes
+                            notes = notes,
+                            customerPhone = customerPhone.trim(),
+                            cashPaidAmount = effectiveCash,
+                            debtAmount = effectiveDebt
                         ),
                         items = newItems
                     )
@@ -1667,7 +1690,8 @@ class ShopRbacSecurityTest {
                 amountPaid: Double,
                 method: DebtPaymentMethod,
                 referenceNumber: String,
-                notes: String
+                notes: String,
+                receivedByName: String
             ): Result<DebtPaymentResult> = Result.failure(UnsupportedOperationException())
             override suspend fun deleteDebtPayment(paymentId: Long): Result<Unit> = Result.success(Unit)
             override suspend fun setDebtPaid(debtId: Long, isPaid: Boolean): Result<Unit> = Result.success(Unit)

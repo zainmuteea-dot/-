@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CreditScore
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
@@ -77,7 +78,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -128,7 +131,22 @@ fun SalesScreen(
     onDeleteInvoice: (Long) -> Unit,
     canDeleteRecords: Boolean = true,
     onOpenSoldProductsClick: () -> Unit = {},
-    onDirectSellProduct: (ProductEntity, (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) }
+    onDirectSellProduct: (ProductEntity, (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) },
+    onDirectSellProductWithPayment: (
+        product: ProductEntity,
+        debtCustomerName: String?,
+        debtCustomerPhone: String,
+        cashPaidNow: Double,
+        onResult: (Result<Unit>) -> Unit
+    ) -> Unit = { p, _, _, _, cb -> onDirectSellProduct(p, cb) },
+    onSubmitInvoiceWithPayment: (
+        customerName: String,
+        recordAsDebt: Boolean,
+        dueDateMillis: Long?,
+        notes: String,
+        customerPhone: String,
+        cashPaidNow: Double
+    ) -> Unit = { c, d, due, notes, _, _ -> onSubmitInvoice(c, d, due, notes) }
 ) {
     val view = LocalView.current
     // Always start collapsed when SalesScreen opens; do NOT persist previous state.
@@ -138,6 +156,11 @@ fun SalesScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryName by remember { mutableStateOf<String?>(null) }
     var pendingDirectSellProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var directSellIsDebt by remember { mutableStateOf(false) }
+    var directSellCustomerName by remember { mutableStateOf("") }
+    var directSellCustomerPhone by remember { mutableStateOf("") }
+    var directSellCashPaidText by remember { mutableStateOf("") }
+    var directSellValidationError by remember { mutableStateOf<String?>(null) }
     var isDirectSelling by remember { mutableStateOf(false) }
     var directSellFeedback by remember { mutableStateOf<SaveFeedbackData?>(null) }
     var lowStockOnly by remember { mutableStateOf(false) }
@@ -565,6 +588,11 @@ fun SalesScreen(
                                 },
                                 onDirectSellClick = {
                                     if (product.stockQuantity > 0) {
+                                        directSellIsDebt = false
+                                        directSellCustomerName = ""
+                                        directSellCustomerPhone = ""
+                                        directSellCashPaidText = ""
+                                        directSellValidationError = null
                                         pendingDirectSellProduct = product
                                     }
                                 }
@@ -666,6 +694,8 @@ fun SalesScreen(
     }
 
     pendingDirectSellProduct?.let { productToSell ->
+        val partialCash = directSellCashPaidText.toDoubleOrNull() ?: 0.0
+        val remainingDebt = (productToSell.retailPrice - partialCash).coerceAtLeast(0.0)
         AlertDialog(
             onDismissRequest = {
                 if (!isDirectSelling) {
@@ -683,13 +713,13 @@ fun SalesScreen(
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ProductThumbnail(
                         imageUrl = productToSell.resolvedDisplayImage,
                         category = productToSell.category,
                         productName = productToSell.name,
-                        size = 84.dp,
+                        size = 76.dp,
                         imageVersion = productToSell.updatedAt,
                         previewRetailPrice = productToSell.retailPrice,
                         previewStockQuantity = productToSell.stockQuantity,
@@ -708,27 +738,189 @@ fun SalesScreen(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
                         color = BrandOrange
                     )
-                    Text(
-                        text = "سيتم بيع حبة واحدة مباشرة وخصمها من المخزون.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = BrandMutedText,
-                        textAlign = TextAlign.Center
-                    )
+
+                    // Cash / Debt selector (default Cash)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            onClick = {
+                                directSellIsDebt = false
+                                directSellValidationError = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (!directSellIsDebt) BrandBlue else BrandSurface,
+                            border = if (!directSellIsDebt) null else BorderStroke(1.dp, BrandOutline),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .height(48.dp)
+                                .testTag("direct_sell_mode_cash")
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Payments,
+                                    contentDescription = null,
+                                    tint = if (!directSellIsDebt) Color.White else BrandBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "كاش",
+                                    color = if (!directSellIsDebt) Color.White else BrandNavy,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Surface(
+                            onClick = {
+                                directSellIsDebt = true
+                                directSellValidationError = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (directSellIsDebt) BrandOrange else BrandSurface,
+                            border = if (directSellIsDebt) null else BorderStroke(1.dp, BrandOutline),
+                            modifier = Modifier
+                                .weight(1f)
+                                .minimumInteractiveComponentSize()
+                                .height(48.dp)
+                                .testTag("direct_sell_mode_debt")
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CreditScore,
+                                    contentDescription = null,
+                                    tint = if (directSellIsDebt) Color.White else BrandOrange,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "دين",
+                                    color = if (directSellIsDebt) Color.White else BrandNavy,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    if (directSellIsDebt) {
+                        OutlinedTextField(
+                            value = directSellCustomerName,
+                            onValueChange = {
+                                directSellCustomerName = it
+                                directSellValidationError = null
+                            },
+                            label = { Text("اسم الزبون *") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("direct_sell_customer_name_input")
+                        )
+                        OutlinedTextField(
+                            value = directSellCustomerPhone,
+                            onValueChange = { directSellCustomerPhone = it },
+                            label = { Text("رقم الجوال (اختياري)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("direct_sell_customer_phone_input")
+                        )
+                        OutlinedTextField(
+                            value = directSellCashPaidText,
+                            onValueChange = { raw ->
+                                directSellCashPaidText = raw.filter { ch -> ch.isDigit() || ch == '.' }
+                                directSellValidationError = null
+                            },
+                            label = { Text("المدفوع كاش الآن (اختياري)") },
+                            placeholder = { Text("0") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("direct_sell_partial_cash_input")
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = BrandOrangeTint,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "المتبقي دين",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = BrandNavy
+                                )
+                                Text(
+                                    text = FormatUtils.formatCurrency(remainingDebt),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = BrandOrange
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "سيتم بيع حبة واحدة كاش وخصمها من المخزون.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = BrandMutedText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    if (directSellValidationError != null) {
+                        Text(
+                            text = directSellValidationError!!,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = AlertError,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         if (!isDirectSelling) {
+                            val trimmedCustomer = directSellCustomerName.trim()
+                            val safePartialCash = (directSellCashPaidText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                            if (directSellIsDebt && trimmedCustomer.isEmpty()) {
+                                directSellValidationError = "يرجى كتابة اسم الزبون للبيع بالدين"
+                                return@Button
+                            }
+                            if (directSellIsDebt && safePartialCash >= productToSell.retailPrice - 0.001) {
+                                directSellValidationError = "المدفوع كاش يغطي كامل السعر؛ اختر كاش بدلاً من الدين"
+                                return@Button
+                            }
                             isDirectSelling = true
-                            onDirectSellProduct(productToSell) { result ->
+                            onDirectSellProductWithPayment(
+                                productToSell,
+                                if (directSellIsDebt) trimmedCustomer else null,
+                                if (directSellIsDebt) directSellCustomerPhone.trim() else "",
+                                if (directSellIsDebt) safePartialCash else 0.0
+                            ) { result ->
                                 isDirectSelling = false
                                 pendingDirectSellProduct = null
                                 if (result.isSuccess) {
                                     triggerLightHaptic()
                                     directSellFeedback = SaveFeedbackData(
                                         isSuccess = true,
-                                        title = "تم البيع",
+                                        title = if (directSellIsDebt) "تم البيع وتسجيل الدين" else "تم البيع",
                                         subtitle = productToSell.name
                                     )
                                 } else {
@@ -743,7 +935,7 @@ fun SalesScreen(
                     },
                     enabled = !isDirectSelling,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = BrandBlue,
+                        containerColor = if (directSellIsDebt) BrandOrange else BrandBlue,
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(12.dp),
@@ -799,7 +991,8 @@ fun SalesScreen(
             onSetPriceType = onSetCartItemPriceType,
             onDiscountChange = onDiscountChange,
             onClearCartConfirmed = onClearCart,
-            onSubmitInvoice = onSubmitInvoice
+            onSubmitInvoice = onSubmitInvoice,
+            onSubmitInvoiceWithPayment = onSubmitInvoiceWithPayment
         )
     }
 

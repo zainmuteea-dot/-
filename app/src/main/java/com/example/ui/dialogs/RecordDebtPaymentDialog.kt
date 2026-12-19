@@ -66,8 +66,9 @@ fun RecordDebtPaymentDialog(
         mutableStateOf(FormatUtils.formatNumber(remaining).replace(",", ""))
     }
     var selectedMethod by remember(debt.id) {
-        mutableStateOf(DebtPaymentMethod.JEEB)
+        mutableStateOf(DebtPaymentMethod.CASH)
     }
+    var showLegacyMethods by remember(debt.id) { mutableStateOf(false) }
     var referenceNumber by remember(debt.id) { mutableStateOf("") }
     var notes by remember(debt.id) { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
@@ -210,19 +211,39 @@ fun RecordDebtPaymentDialog(
                     }
                 }
 
-                // Payment methods selector
-                Text(
-                    text = "اختر وسيلة الدفع *",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                // Payment methods selector (default: كاش)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "طريقة السداد *",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    TextButton(onClick = { showLegacyMethods = !showLegacyMethods }) {
+                        Text(
+                            text = if (showLegacyMethods) "إخفاء الطرق القديمة" else "طرق قديمة",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+
+                val methodsToShow = remember(showLegacyMethods) {
+                    if (showLegacyMethods) {
+                        listOf(DebtPaymentMethod.CASH) + DebtPaymentMethod.entries.filter { it != DebtPaymentMethod.CASH }
+                    } else {
+                        listOf(DebtPaymentMethod.CASH)
+                    }
+                }
 
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    DebtPaymentMethod.entries.forEach { method ->
+                    methodsToShow.forEach { method ->
                         val selected = selectedMethod == method
                         FilterChip(
                             selected = selected,

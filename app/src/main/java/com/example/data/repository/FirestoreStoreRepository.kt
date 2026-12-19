@@ -3,6 +3,7 @@ package com.example.data.repository
 import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.firebase.FirestoreMappers.cashHandoverCreateMap
 import com.example.data.firebase.FirestoreMappers.cashHandoverReviewUpdateMap
+import com.example.data.firebase.FirestoreMappers.closedCashierStatementCreateMap
 import com.example.data.firebase.FirestoreMappers.debtCreateMap
 import com.example.data.firebase.FirestoreMappers.debtPaymentCreateMap
 import com.example.data.firebase.FirestoreMappers.debtPaymentProgressUpdateMap
@@ -16,6 +17,7 @@ import com.example.data.firebase.FirestoreMappers.saleCreateMap
 import com.example.data.firebase.FirestoreMappers.shopCategoryCreateMap
 import com.example.data.firebase.FirestoreMappers.stockAdjustmentCreateMap
 import com.example.data.firebase.FirestoreMappers.toCashHandover
+import com.example.data.firebase.FirestoreMappers.toClosedCashierStatement
 import com.example.data.firebase.FirestoreMappers.toDebtEntity
 import com.example.data.firebase.FirestoreMappers.toDebtPaymentEntity
 import com.example.data.firebase.FirestoreMappers.toInvoiceWithItems
@@ -39,6 +41,8 @@ import android.net.Uri
 import android.util.Log
 import com.example.data.model.CashHandover
 import com.example.data.model.CashHandoverStatus
+import com.example.data.model.CashierStatementCalculator
+import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ProductCategory
 import com.example.data.model.ShopCategory
@@ -223,9 +227,9 @@ class FirestoreStoreRepository(
             flowOf(emptyList())
         }
 
-    // Unified shop-wide sales ledger — readable by BOTH Manager and Cashier so every member
-    // sees the exact same shop-wide "ربح اليوم" & "مبيعات اليوم". Delete stays Manager-only.
-    override val allSales: Flow<List<SaleEntity>> =
+    // Unified shop-wide sales ledger including cancelled/returned entries so cashier statements
+    // can accurately display returns/cancelled deductions and net sales.
+    override val allSalesIncludingReturns: Flow<List<SaleEntity>> =
         combine(
             col("sales").snapshots(MetadataChanges.INCLUDE),
             nonBlockingCostsFlow,
@@ -234,11 +238,6 @@ class FirestoreStoreRepository(
             if (snap.metadata.hasPendingWrites()) markPending(true)
             val productWholesaleById = latestProducts.associate { it.id to it.wholesalePrice }
             snap.documents.mapNotNull { doc ->
-                val status = (doc.get("status") as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
-                val isCancelled = (doc.get("isCancelled") as? Boolean) == true ||
-                    (doc.get("isReturned") as? Boolean) == true ||
-                    status == "cancelled" || status == "canceled" || status == "returned"
-                if (isCancelled) return@mapNotNull null
                 val sale = doc.toSaleEntity() ?: return@mapNotNull null
                 // Enrich legacy 0-cost sales using product_costs or unified product wholesalePrice.
                 if (sale.unitWholesalePrice <= 0.0 && sale.totalProfit == 0.0) {
@@ -262,6 +261,10 @@ class FirestoreStoreRepository(
             }.sortedByDescending { it.soldAt }
         }
 
+    // Active (non-cancelled, non-returned) sales used by profit summaries, sold products, and notifications.
+    override val allSales: Flow<List<SaleEntity>> =
+        allSalesIncludingReturns.map { list -> list.filter { !it.isReturnedOrCancelled } }
+
     // Invoices: Manager reads all shop invoices; Cashier reads ONLY their own invoices (aligned with firestore.rules)
     override val invoicesWithItems: Flow<List<InvoiceWithItems>> =
         (if (userRole == UserRole.MANAGER) {
@@ -284,6 +287,18 @@ class FirestoreStoreRepository(
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toCashHandover() }
                 .sortedByDescending { it.createdAtMillis }
+        }
+
+    // Immutable Closed Cashier Statements: Manager reads all; Cashier reads ONLY own statements
+    override val closedCashierStatements: Flow<List<ClosedCashierStatement>> =
+        (if (userRole == UserRole.MANAGER) {
+            col("closed_cashier_statements").snapshots(MetadataChanges.INCLUDE)
+        } else {
+            col("closed_cashier_statements").whereEqualTo("cashierUid", userId).snapshots(MetadataChanges.INCLUDE)
+        }).map { snap ->
+            if (snap.metadata.hasPendingWrites()) markPending(true)
+            snap.documents.mapNotNull { it.toClosedCashierStatement() }
+                .sortedByDescending { it.closedAtMillis }
         }
 
     override val debts: Flow<List<DebtEntity>> = col("debts")
@@ -855,7 +870,9 @@ class FirestoreStoreRepository(
         quantitySold: Int,
         debtCustomerName: String?,
         debtDueDateMillis: Long?,
-        cashierName: String
+        cashierName: String,
+        debtCustomerPhone: String,
+        cashPaidNow: Double
     ): Result<SaleResult> {
         if (quantitySold <= 0) {
             return Result.failure(IllegalArgumentException("الكمية المباعة يجب أن تكون 1 على الأقل"))
@@ -865,6 +882,9 @@ class FirestoreStoreRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        val trimmedCustomer = debtCustomerName?.trim().orEmpty()
+        val trimmedPhone = debtCustomerPhone.trim().take(40)
+        val addDebt = trimmedCustomer.isNotEmpty()
         val docId = resolveProductDocId(productId)
         val path = "shops/$shopId/products/$docId"
         return try {
@@ -882,6 +902,23 @@ class FirestoreStoreRepository(
             val remaining = current.stockQuantity - quantitySold
             val totalAmount = current.retailPrice * quantitySold
             val saleProfit = current.unitProfit * quantitySold
+
+            val resolvedCashAmount: Double
+            val resolvedDebtAmount: Double
+            val paymentMethod: String
+            if (addDebt) {
+                val safeCashPaid = cashPaidNow.coerceAtLeast(0.0)
+                if (safeCashPaid >= totalAmount - 0.001) {
+                    throw IllegalArgumentException("المبلغ المدفوع كاش يغطي كامل السعر؛ اختر الدفع كاش بدلاً من الدين")
+                }
+                resolvedCashAmount = safeCashPaid
+                resolvedDebtAmount = (totalAmount - safeCashPaid).coerceAtLeast(0.0)
+                paymentMethod = SaleEntity.PAYMENT_DEBT
+            } else {
+                resolvedCashAmount = totalAmount
+                resolvedDebtAmount = 0.0
+                paymentMethod = SaleEntity.PAYMENT_CASH
+            }
 
             val batch = db.batch()
             val saleDocId = generateNumericId().toString()
@@ -905,26 +942,43 @@ class FirestoreStoreRepository(
                         totalAmount = totalAmount,
                         totalProfit = saleProfit,
                         cashierName = cashierName,
-                        soldAt = now
+                        soldAt = now,
+                        cashierUid = uid,
+                        paymentMethod = paymentMethod,
+                        cashAmount = resolvedCashAmount,
+                        debtAmount = resolvedDebtAmount,
+                        customerName = if (addDebt) trimmedCustomer else "",
+                        customerPhone = if (addDebt) trimmedPhone else "",
+                        status = SaleEntity.STATUS_COMPLETED
                     ),
                     cashierUid = uid
                 )
             )
 
-            val trimmedCustomer = debtCustomerName?.trim().orEmpty()
-            val addDebt = trimmedCustomer.isNotEmpty()
             if (addDebt) {
                 val debtDocId = generateNumericId().toString()
+                val itemsSummary = "${current.name} (×$quantitySold)"
+                val notesText = if (resolvedCashAmount > 0.0) {
+                    "مبيعات دين جزئي: $itemsSummary • مدفوع كاش $resolvedCashAmount"
+                } else {
+                    "مبيعات دين: $itemsSummary"
+                }
                 batch.set(
                     col("debts").document(debtDocId),
                     debtCreateMap(
                         DebtEntity(
                             customerName = trimmedCustomer,
-                            amount = totalAmount,
+                            customerPhone = trimmedPhone,
+                            amount = resolvedDebtAmount,
                             dueDateMillis = debtDueDateMillis ?: (now + 7L * 24L * 60L * 60L * 1000L),
-                            notes = "مبيعات آجل: ${current.name} (×$quantitySold)",
+                            notes = notesText,
                             isPaid = false,
-                            createdAt = now
+                            createdAt = now,
+                            soldByCashierUid = uid,
+                            soldByCashierName = cashierName,
+                            itemsSummary = itemsSummary,
+                            initialCashPaid = resolvedCashAmount,
+                            originalTotal = totalAmount
                         )
                     )
                 )
@@ -956,7 +1010,9 @@ class FirestoreStoreRepository(
         recordAsDebt: Boolean,
         debtDueDateMillis: Long?,
         notes: String,
-        cashierName: String
+        cashierName: String,
+        customerPhone: String,
+        cashPaidNow: Double
     ): Result<InvoiceResult> {
         if (items.isEmpty()) {
             return Result.failure(IllegalArgumentException("السلة فارغة، أضف صنفاً واحداً على الأقل"))
@@ -1069,6 +1125,21 @@ class FirestoreStoreRepository(
 
             val netTotal = (subtotal - discount).coerceAtLeast(0.0)
             val netProfit = grossProfit - discount
+            val trimmedPhone = customerPhone.trim().take(40)
+            val invoiceCashPaid: Double
+            val invoiceDebtAmount: Double
+            if (recordAsDebt) {
+                val safeCashPaid = cashPaidNow.coerceAtLeast(0.0)
+                if (safeCashPaid >= netTotal - 0.001) {
+                    throw IllegalArgumentException("المبلغ المدفوع كاش يغطي كامل الفاتورة؛ اختر الدفع كاش بدلاً من الدين")
+                }
+                invoiceCashPaid = safeCashPaid
+                invoiceDebtAmount = (netTotal - safeCashPaid).coerceAtLeast(0.0)
+            } else {
+                invoiceCashPaid = netTotal
+                invoiceDebtAmount = 0.0
+            }
+
             val invoiceNumber = generateInvoiceNumber(now)
             val invoiceId = generateNumericId()
             val linkedItems = resolvedEntries.map { it.invoiceItem.copy(invoiceId = invoiceId) }
@@ -1077,7 +1148,7 @@ class FirestoreStoreRepository(
                 id = invoiceId,
                 invoiceNumber = invoiceNumber,
                 customerName = trimmedCustomer,
-                paymentMethod = if (recordAsDebt) "DEBT" else "CASH",
+                paymentMethod = if (recordAsDebt) SaleEntity.PAYMENT_DEBT else SaleEntity.PAYMENT_CASH,
                 subtotal = subtotal,
                 discount = discount,
                 totalAmount = netTotal,
@@ -1085,7 +1156,10 @@ class FirestoreStoreRepository(
                 itemCount = totalUnits,
                 cashierName = cashierName,
                 notes = notes.trim(),
-                createdAt = now
+                createdAt = now,
+                customerPhone = if (recordAsDebt) trimmedPhone else "",
+                cashPaidAmount = invoiceCashPaid,
+                debtAmount = invoiceDebtAmount
             )
 
             batch.set(
@@ -1094,10 +1168,13 @@ class FirestoreStoreRepository(
             )
 
             val discountRatio = if (subtotal > 0.0) discount / subtotal else 0.0
+            val cashRatio = if (recordAsDebt && netTotal > 0.0) (invoiceCashPaid / netTotal).coerceIn(0.0, 1.0) else 1.0
             for (entry in resolvedEntries) {
                 val line = entry.invoiceItem
                 val lineDiscount = line.lineTotal * discountRatio
                 val netLineTotal = (line.lineTotal - lineDiscount).coerceAtLeast(0.0)
+                val lineCashAmount = if (recordAsDebt) (netLineTotal * cashRatio).coerceIn(0.0, netLineTotal) else netLineTotal
+                val lineDebtAmount = if (recordAsDebt) (netLineTotal - lineCashAmount).coerceAtLeast(0.0) else 0.0
                 val effectiveBaseUnitRetail = if (entry.baseUnitsSold > 0) {
                     netLineTotal / entry.baseUnitsSold
                 } else {
@@ -1116,7 +1193,14 @@ class FirestoreStoreRepository(
                             totalProfit = (netLineTotal - (entry.baseUnitWholesale * entry.baseUnitsSold)),
                             cashierName = cashierName,
                             soldAt = now,
-                            priceType = line.priceType
+                            priceType = line.priceType,
+                            cashierUid = uid,
+                            paymentMethod = if (recordAsDebt) SaleEntity.PAYMENT_DEBT else SaleEntity.PAYMENT_CASH,
+                            cashAmount = lineCashAmount,
+                            debtAmount = lineDebtAmount,
+                            customerName = if (recordAsDebt) trimmedCustomer else "",
+                            customerPhone = if (recordAsDebt) trimmedPhone else "",
+                            status = SaleEntity.STATUS_COMPLETED
                         ),
                         cashierUid = uid
                     )
@@ -1125,16 +1209,24 @@ class FirestoreStoreRepository(
 
             if (recordAsDebt) {
                 val debtId = generateNumericId()
+                val itemsSummary = linkedItems.joinToString("، ") { "${it.productName} (×${it.quantity})" }.take(500)
+                val notesSuffix = if (invoiceCashPaid > 0.0) " • مدفوع كاش $invoiceCashPaid" else ""
                 batch.set(
                     col("debts").document(debtId.toString()),
                     debtCreateMap(
                         DebtEntity(
                             customerName = trimmedCustomer,
-                            amount = netTotal,
+                            customerPhone = trimmedPhone,
+                            amount = invoiceDebtAmount,
                             dueDateMillis = debtDueDateMillis ?: (now + 7L * 24L * 60L * 60L * 1000L),
-                            notes = "فاتورة آجل #$invoiceNumber ($totalUnits قطعة)",
+                            notes = "فاتورة دين #$invoiceNumber ($totalUnits قطعة)$notesSuffix",
                             isPaid = false,
-                            createdAt = now
+                            createdAt = now,
+                            soldByCashierUid = uid,
+                            soldByCashierName = cashierName,
+                            itemsSummary = itemsSummary,
+                            initialCashPaid = invoiceCashPaid,
+                            originalTotal = netTotal
                         )
                     )
                 )
@@ -1205,9 +1297,15 @@ class FirestoreStoreRepository(
             // Re-verify remaining cash balance before creating handover
             val myInvoices = col("invoices").whereEqualTo("cashierUid", uid).get().await()
                 .documents.mapNotNull { it.toInvoiceWithItems() }
-            val myCashSales = myInvoices
-                .filter { it.invoice.paymentMethod != "DEBT" }
-                .sumOf { it.invoice.totalAmount }
+            val myCashSales = myInvoices.sumOf { it.invoice.effectiveCashAmount }
+
+            val allDebtPaymentsSnap = col("debt_payments").get().await()
+                .documents.mapNotNull { it.toDebtPaymentEntity() }
+            val myCollectedDebtCash = CashierStatementCalculator.allCashDebtRepaymentsCollectedByCashier(
+                debtPayments = allDebtPaymentsSnap,
+                cashierUid = uid,
+                cashierName = cashierName
+            )
 
             val myHandovers = col("cash_handovers").whereEqualTo("cashierUid", uid).get().await()
                 .documents.mapNotNull { it.toCashHandover() }
@@ -1218,7 +1316,7 @@ class FirestoreStoreRepository(
                 .filter { it.status == CashHandoverStatus.PENDING }
                 .sumOf { it.amount }
 
-            val remainingCash = (myCashSales - confirmedTotal).coerceAtLeast(0.0)
+            val remainingCash = (myCashSales + myCollectedDebtCash - confirmedTotal).coerceAtLeast(0.0)
             val availableToSubmit = (remainingCash - pendingTotal).coerceAtLeast(0.0)
             if (amount > remainingCash + 0.001) {
                 return Result.failure(
@@ -1330,6 +1428,43 @@ class FirestoreStoreRepository(
     }
 
     // -------------------------------------------------------------------------
+    // Immutable Closed Cashier Statements (Shift Close & Handover Lock)
+    // -------------------------------------------------------------------------
+    override suspend fun closeCashierStatement(
+        statement: ClosedCashierStatement
+    ): Result<ClosedCashierStatement> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val effectiveCashierUid = if (userRole == UserRole.CASHIER) {
+            uid
+        } else {
+            statement.cashierUid.trim().ifBlank { uid }
+        }
+        val docId = generateNumericId().toString()
+        val path = "shops/$shopId/closed_cashier_statements/$docId"
+        val lockedStatement = statement.copy(
+            id = docId,
+            cashierUid = effectiveCashierUid,
+            closedByUid = uid,
+            closedAtMillis = System.currentTimeMillis()
+        )
+        return try {
+            col("closed_cashier_statements").document(docId)
+                .set(closedCashierStatementCreateMap(lockedStatement))
+                .awaitOrQueueOffline(OperationType.CREATE, path)
+            Result.success(lockedStatement)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Customer Debts & Payments
     // -------------------------------------------------------------------------
     override suspend fun saveDebt(debt: DebtEntity): Result<Unit> {
@@ -1375,12 +1510,13 @@ class FirestoreStoreRepository(
         amountPaid: Double,
         method: DebtPaymentMethod,
         referenceNumber: String,
-        notes: String
+        notes: String,
+        receivedByName: String
     ): Result<DebtPaymentResult> {
         if (amountPaid <= 0.0) {
             return Result.failure(IllegalArgumentException("مبلغ السداد يجب أن يكون أكبر من 0"))
         }
-        try {
+        val uid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
@@ -1403,6 +1539,9 @@ class FirestoreStoreRepository(
             val newPaidAmount = (current.paidAmount + effectivePayment).coerceAtMost(current.amount)
             val fullyPaid = newPaidAmount >= current.amount - 0.01
             val finalPaidAmount = if (fullyPaid) current.amount else newPaidAmount
+            val safeReceiverName = receivedByName.trim().ifBlank {
+                if (userRole == UserRole.MANAGER) "المدير" else "الكاشير"
+            }
 
             val batch = db.batch()
             val paymentId = generateNumericId()
@@ -1416,7 +1555,9 @@ class FirestoreStoreRepository(
                         paymentMethod = method.storageKey,
                         referenceNumber = referenceNumber.trim(),
                         notes = notes.trim(),
-                        paidAt = now
+                        paidAt = now,
+                        receivedByUid = uid,
+                        receivedByName = safeReceiverName
                     )
                 )
             )
@@ -1515,6 +1656,7 @@ class FirestoreStoreRepository(
             val batch = db.batch()
 
             if (isPaid) {
+                val activeUid = requireUserId()
                 val remaining = current.remainingAmount
                 val now = System.currentTimeMillis()
                 if (remaining > 0.0) {
@@ -1528,7 +1670,9 @@ class FirestoreStoreRepository(
                                 amountPaid = remaining,
                                 paymentMethod = DebtPaymentMethod.CASH.storageKey,
                                 notes = "تسديد مباشر",
-                                paidAt = now
+                                paidAt = now,
+                                receivedByUid = activeUid,
+                                receivedByName = if (userRole == UserRole.MANAGER) "المدير" else "الكاشير"
                             )
                         )
                     )

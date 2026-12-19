@@ -12,6 +12,9 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.CashHandover
 import com.example.data.model.CashHandoverStatus
+import com.example.data.model.CashVarianceStatus
+import com.example.data.model.CashierStatementPeriod
+import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
@@ -309,6 +312,28 @@ object FirestoreMappers {
     fun DocumentSnapshot.toSaleEntity(): SaleEntity? {
         val productName = strVal("productName")
         if (productName.isBlank()) return null
+        val total = doubleVal("totalAmount")
+        val rawStatus = strVal("status").trim().lowercase()
+        val isCancelled = boolVal("isCancelled", false) || rawStatus == "cancelled" || rawStatus == "canceled"
+        val isReturned = boolVal("isReturned", false) || rawStatus == "returned"
+        val resolvedStatus = when {
+            isReturned -> SaleEntity.STATUS_RETURNED
+            isCancelled -> SaleEntity.STATUS_CANCELLED
+            else -> SaleEntity.STATUS_COMPLETED
+        }
+        val paymentMethod = SaleEntity.normalizePaymentMethod(strVal("paymentMethod", SaleEntity.PAYMENT_CASH))
+        val debtAmt = doubleVal("debtAmount", 0.0).coerceAtLeast(0.0)
+        val cashAmt = doubleVal("cashAmount", 0.0).coerceAtLeast(0.0)
+        val effectiveDebt = if (paymentMethod == SaleEntity.PAYMENT_DEBT || debtAmt > 0.0) {
+            if (debtAmt > 0.0) debtAmt.coerceAtMost(total) else (total - cashAmt).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        val effectiveCash = if (cashAmt > 0.0) {
+            cashAmt.coerceAtMost(total)
+        } else {
+            (total - effectiveDebt).coerceAtLeast(0.0)
+        }
         return SaleEntity(
             id = docIdToLong(id),
             productId = longVal("productId"),
@@ -316,27 +341,53 @@ object FirestoreMappers {
             quantitySold = intVal("quantitySold", 1),
             unitWholesalePrice = doubleVal("unitWholesalePrice"),
             unitRetailPrice = doubleVal("unitRetailPrice"),
-            totalAmount = doubleVal("totalAmount"),
+            totalAmount = total,
             totalProfit = doubleVal("totalProfit"),
             cashierName = strVal("cashierName", "الكاشير"),
-            soldAt = longVal("soldAt", timestampMillis("createdAt"))
+            soldAt = longVal("soldAt", timestampMillis("createdAt")),
+            priceType = SaleEntity.normalizePriceType(strVal("priceType", SaleEntity.PRICE_TYPE_RETAIL)),
+            cashierUid = strVal("cashierUid").ifBlank { strVal("cashierId") },
+            paymentMethod = paymentMethod,
+            cashAmount = effectiveCash,
+            debtAmount = effectiveDebt,
+            customerName = strVal("customerName"),
+            customerPhone = strVal("customerPhone"),
+            status = resolvedStatus
         )
     }
 
-    fun saleCreateMap(sale: SaleEntity, cashierUid: String): Map<String, Any> = mapOf(
-        "productId" to sale.productId.coerceAtLeast(0L),
-        "productName" to sale.productName.trim().take(150),
-        "quantitySold" to sale.quantitySold.coerceAtLeast(1),
-        "unitWholesalePrice" to sale.unitWholesalePrice.coerceAtLeast(0.0),
-        "unitRetailPrice" to sale.unitRetailPrice.coerceAtLeast(0.0),
-        "totalAmount" to sale.totalAmount.coerceAtLeast(0.0),
-        "totalProfit" to sale.totalProfit,
-        "cashierName" to sale.cashierName.trim().take(120).ifBlank { "الكاشير" },
-        "cashierUid" to cashierUid,
-        "cashierId" to cashierUid,
-        "soldAt" to sale.soldAt.coerceAtLeast(1L),
-        "createdAt" to FieldValue.serverTimestamp()
-    )
+    fun saleCreateMap(sale: SaleEntity, cashierUid: String): Map<String, Any> {
+        val normalizedMethod = SaleEntity.normalizePaymentMethod(sale.paymentMethod)
+        val safeTotal = sale.totalAmount.coerceAtLeast(0.0)
+        val safeDebt = if (normalizedMethod == SaleEntity.PAYMENT_DEBT || sale.debtAmount > 0.0) {
+            sale.effectiveDebtAmount.coerceIn(0.0, safeTotal)
+        } else {
+            0.0
+        }
+        val safeCash = (safeTotal - safeDebt).coerceAtLeast(0.0)
+        val normalizedStatus = if (sale.isReturnedOrCancelled) sale.status.lowercase() else SaleEntity.STATUS_COMPLETED
+        return mapOf(
+            "productId" to sale.productId.coerceAtLeast(0L),
+            "productName" to sale.productName.trim().take(150),
+            "quantitySold" to sale.quantitySold.coerceAtLeast(1),
+            "unitWholesalePrice" to sale.unitWholesalePrice.coerceAtLeast(0.0),
+            "unitRetailPrice" to sale.unitRetailPrice.coerceAtLeast(0.0),
+            "totalAmount" to safeTotal,
+            "totalProfit" to sale.totalProfit,
+            "priceType" to SaleEntity.normalizePriceType(sale.priceType),
+            "cashierName" to sale.cashierName.trim().take(120).ifBlank { "الكاشير" },
+            "cashierUid" to cashierUid,
+            "cashierId" to cashierUid,
+            "paymentMethod" to normalizedMethod,
+            "cashAmount" to safeCash,
+            "debtAmount" to safeDebt,
+            "customerName" to sale.customerName.trim().take(120),
+            "customerPhone" to sale.customerPhone.trim().take(40),
+            "status" to normalizedStatus,
+            "soldAt" to sale.soldAt.coerceAtLeast(1L),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+    }
 
     // -------------------------------------------------------------------------
     // Invoice + Embedded Items (Profit-Free Receipt Isolated Per Cashier)
@@ -345,20 +396,33 @@ object FirestoreMappers {
         val invoiceNumber = strVal("invoiceNumber")
         if (invoiceNumber.isBlank()) return null
         val invoiceId = docIdToLong(id)
+        val total = doubleVal("totalAmount")
+        val method = SaleEntity.normalizePaymentMethod(strVal("paymentMethod", "CASH"))
+        val rawDebt = doubleVal("debtAmount", 0.0).coerceAtLeast(0.0)
+        val rawCash = doubleVal("cashPaidAmount", 0.0).coerceAtLeast(0.0)
+        val effectiveDebt = if (method == SaleEntity.PAYMENT_DEBT || rawDebt > 0.0) {
+            if (rawDebt > 0.0) rawDebt.coerceAtMost(total) else (total - rawCash).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+        val effectiveCash = if (rawCash > 0.0) rawCash.coerceAtMost(total) else (total - effectiveDebt).coerceAtLeast(0.0)
         val invoice = InvoiceEntity(
             id = invoiceId,
             invoiceNumber = invoiceNumber,
             customerName = strVal("customerName"),
-            paymentMethod = strVal("paymentMethod", "CASH"),
+            paymentMethod = method,
             subtotal = doubleVal("subtotal"),
             discount = doubleVal("discount"),
-            totalAmount = doubleVal("totalAmount"),
+            totalAmount = total,
             totalProfit = 0.0,
             itemCount = intVal("itemCount", 1),
             cashierName = strVal("cashierName", "الكاشير"),
             cashierUid = strVal("cashierUid").ifBlank { strVal("cashierId") },
             notes = strVal("notes"),
-            createdAt = longVal("createdAtMillis", timestampMillis("createdAt"))
+            createdAt = longVal("createdAtMillis", timestampMillis("createdAt")),
+            customerPhone = strVal("customerPhone"),
+            cashPaidAmount = effectiveCash,
+            debtAmount = effectiveDebt
         )
 
         val rawItems = get("items") as? List<*> ?: emptyList<Any>()
@@ -397,13 +461,24 @@ object FirestoreMappers {
                 "lineTotal" to line.lineTotal.coerceAtLeast(0.0)
             )
         }
+        val method = SaleEntity.normalizePaymentMethod(invoice.paymentMethod)
+        val safeTotal = invoice.totalAmount.coerceAtLeast(0.0)
+        val safeDebt = if (method == SaleEntity.PAYMENT_DEBT) {
+            invoice.effectiveDebtAmount.coerceIn(0.0, safeTotal)
+        } else {
+            0.0
+        }
+        val safeCash = (safeTotal - safeDebt).coerceAtLeast(0.0)
         return mapOf(
             "invoiceNumber" to invoice.invoiceNumber.trim().take(60),
             "customerName" to invoice.customerName.trim().take(120),
-            "paymentMethod" to if (invoice.paymentMethod == "DEBT") "DEBT" else "CASH",
+            "customerPhone" to invoice.customerPhone.trim().take(40),
+            "paymentMethod" to method,
+            "cashPaidAmount" to safeCash,
+            "debtAmount" to safeDebt,
             "subtotal" to invoice.subtotal.coerceAtLeast(0.0),
             "discount" to invoice.discount.coerceAtLeast(0.0),
-            "totalAmount" to invoice.totalAmount.coerceAtLeast(0.0),
+            "totalAmount" to safeTotal,
             "itemCount" to invoice.itemCount.coerceAtLeast(1),
             "cashierName" to invoice.cashierName.trim().take(120).ifBlank { "الكاشير" },
             "cashierUid" to cashierUid,
@@ -493,12 +568,19 @@ object FirestoreMappers {
             createdAt = longVal("createdAtMillis", timestampMillis("createdAt")),
             paidAmount = doubleVal("paidAmount"),
             lastPaymentMethod = strVal("lastPaymentMethod"),
-            lastPaidAt = lastPaid.takeIf { it > 0L }
+            lastPaidAt = lastPaid.takeIf { it > 0L },
+            customerPhone = strVal("customerPhone"),
+            soldByCashierUid = strVal("soldByCashierUid"),
+            soldByCashierName = strVal("soldByCashierName"),
+            itemsSummary = strVal("itemsSummary"),
+            initialCashPaid = doubleVal("initialCashPaid", 0.0).coerceAtLeast(0.0),
+            originalTotal = doubleVal("originalTotal", 0.0).coerceAtLeast(0.0)
         )
     }
 
     fun debtCreateMap(debt: DebtEntity): Map<String, Any> = mapOf(
         "customerName" to debt.customerName.trim().take(120),
+        "customerPhone" to debt.customerPhone.trim().take(40),
         "amount" to debt.amount.coerceAtLeast(0.01),
         "dueDateMillis" to debt.dueDateMillis.coerceAtLeast(1L),
         "notes" to debt.notes.trim().take(500),
@@ -506,6 +588,11 @@ object FirestoreMappers {
         "paidAmount" to debt.paidAmount.coerceAtLeast(0.0),
         "lastPaymentMethod" to debt.lastPaymentMethod.trim().take(40),
         "lastPaidAt" to (debt.lastPaidAt ?: 0L).coerceAtLeast(0L),
+        "soldByCashierUid" to debt.soldByCashierUid.trim().take(128),
+        "soldByCashierName" to debt.soldByCashierName.trim().take(120),
+        "itemsSummary" to debt.itemsSummary.trim().take(500),
+        "initialCashPaid" to debt.initialCashPaid.coerceAtLeast(0.0),
+        "originalTotal" to debt.effectiveOriginalTotal.coerceAtLeast(0.0),
         "createdAtMillis" to debt.createdAt.coerceAtLeast(1L),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
@@ -513,6 +600,7 @@ object FirestoreMappers {
 
     fun debtUpdateMap(debt: DebtEntity): Map<String, Any> = mapOf(
         "customerName" to debt.customerName.trim().take(120),
+        "customerPhone" to debt.customerPhone.trim().take(40),
         "amount" to debt.amount.coerceAtLeast(0.01),
         "dueDateMillis" to debt.dueDateMillis.coerceAtLeast(1L),
         "notes" to debt.notes.trim().take(500),
@@ -551,7 +639,9 @@ object FirestoreMappers {
             paymentMethod = strVal("paymentMethod", "CASH"),
             referenceNumber = strVal("referenceNumber"),
             notes = strVal("notes"),
-            paidAt = longVal("paidAt", timestampMillis("createdAt"))
+            paidAt = longVal("paidAt", timestampMillis("createdAt")),
+            receivedByUid = strVal("receivedByUid"),
+            receivedByName = strVal("receivedByName")
         )
     }
 
@@ -562,9 +652,91 @@ object FirestoreMappers {
         "paymentMethod" to payment.paymentMethod.trim().take(40).ifBlank { "CASH" },
         "referenceNumber" to payment.referenceNumber.trim().take(100),
         "notes" to payment.notes.trim().take(500),
+        "receivedByUid" to payment.receivedByUid.trim().take(128),
+        "receivedByName" to payment.receivedByName.trim().take(120),
         "paidAt" to payment.paidAt.coerceAtLeast(1L),
         "createdAt" to FieldValue.serverTimestamp()
     )
+
+    // -------------------------------------------------------------------------
+    // Closed Cashier Statements (Immutable Shift Closings)
+    // -------------------------------------------------------------------------
+    fun DocumentSnapshot.toClosedCashierStatement(): ClosedCashierStatement? {
+        if (!exists()) return null
+        val cashierName = strVal("cashierName")
+        if (cashierName.isBlank()) return null
+        val rawNames = get("debtCustomerNames") as? List<*> ?: emptyList<Any>()
+        val customerNames = rawNames.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+        return ClosedCashierStatement(
+            id = id,
+            cashierUid = strVal("cashierUid"),
+            cashierName = cashierName,
+            periodKey = strVal("periodKey", CashierStatementPeriod.SHIFT.name),
+            periodLabel = strVal("periodLabel", CashierStatementPeriod.SHIFT.arabicLabel),
+            periodStartMillis = longVal("periodStartMillis"),
+            periodEndMillis = longVal("periodEndMillis"),
+            operationsCount = intVal("operationsCount"),
+            totalSalesAmount = doubleVal("totalSalesAmount"),
+            totalProfitAmount = doubleVal("totalProfitAmount"),
+            cashSalesAmount = doubleVal("cashSalesAmount"),
+            debtSalesCount = intVal("debtSalesCount"),
+            debtSalesTotal = doubleVal("debtSalesTotal"),
+            debtCustomerNames = customerNames,
+            collectedDebtPaymentsCount = intVal("collectedDebtPaymentsCount"),
+            collectedDebtPaymentsTotal = doubleVal("collectedDebtPaymentsTotal"),
+            returnsCount = intVal("returnsCount"),
+            returnsAmount = doubleVal("returnsAmount"),
+            netSalesAmount = doubleVal("netSalesAmount"),
+            expectedHandoverCash = doubleVal("expectedHandoverCash"),
+            actualReceivedCash = doubleVal("actualReceivedCash"),
+            varianceAmount = doubleVal("varianceAmount"),
+            varianceStatus = strVal("varianceStatus", CashVarianceStatus.MATCHED.name),
+            notes = strVal("notes"),
+            closedByUid = strVal("closedByUid"),
+            closedByName = strVal("closedByName"),
+            closedAtMillis = longVal("closedAtMillis", timestampMillis("createdAt"))
+        )
+    }
+
+    fun closedCashierStatementCreateMap(statement: ClosedCashierStatement): Map<String, Any> {
+        val safePeriodKey = CashierStatementPeriod.entries
+            .firstOrNull { it.name.equals(statement.periodKey, ignoreCase = true) }?.name
+            ?: CashierStatementPeriod.SHIFT.name
+        val safeVariance = CashVarianceStatus.entries
+            .firstOrNull { it.name.equals(statement.varianceStatus, ignoreCase = true) }?.name
+            ?: CashVarianceStatus.MATCHED.name
+        val safeStart = statement.periodStartMillis.coerceAtLeast(0L)
+        val safeEnd = statement.periodEndMillis.coerceAtLeast(safeStart)
+        return mapOf(
+            "cashierUid" to statement.cashierUid.trim().take(128),
+            "cashierName" to statement.cashierName.trim().take(120).ifBlank { "الكاشير" },
+            "periodKey" to safePeriodKey,
+            "periodLabel" to statement.periodLabel.trim().take(60).ifBlank { "وردية" },
+            "periodStartMillis" to safeStart,
+            "periodEndMillis" to safeEnd,
+            "operationsCount" to statement.operationsCount.coerceAtLeast(0),
+            "totalSalesAmount" to statement.totalSalesAmount.coerceAtLeast(0.0),
+            "totalProfitAmount" to statement.totalProfitAmount,
+            "cashSalesAmount" to statement.cashSalesAmount.coerceAtLeast(0.0),
+            "debtSalesCount" to statement.debtSalesCount.coerceAtLeast(0),
+            "debtSalesTotal" to statement.debtSalesTotal.coerceAtLeast(0.0),
+            "debtCustomerNames" to statement.debtCustomerNames.map { it.trim().take(120) }.filter { it.isNotEmpty() }.take(200),
+            "collectedDebtPaymentsCount" to statement.collectedDebtPaymentsCount.coerceAtLeast(0),
+            "collectedDebtPaymentsTotal" to statement.collectedDebtPaymentsTotal.coerceAtLeast(0.0),
+            "returnsCount" to statement.returnsCount.coerceAtLeast(0),
+            "returnsAmount" to statement.returnsAmount.coerceAtLeast(0.0),
+            "netSalesAmount" to statement.netSalesAmount.coerceAtLeast(0.0),
+            "expectedHandoverCash" to statement.expectedHandoverCash.coerceAtLeast(0.0),
+            "actualReceivedCash" to statement.actualReceivedCash.coerceAtLeast(0.0),
+            "varianceAmount" to statement.varianceAmount,
+            "varianceStatus" to safeVariance,
+            "notes" to statement.notes.trim().take(500),
+            "closedByUid" to statement.closedByUid.trim().take(128),
+            "closedByName" to statement.closedByName.trim().take(120).ifBlank { "المدير" },
+            "closedAtMillis" to statement.closedAtMillis.coerceAtLeast(1L),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+    }
 
     // -------------------------------------------------------------------------
     // Supplier, Supplier Debt & Supplier Payments (Manager-Only)
