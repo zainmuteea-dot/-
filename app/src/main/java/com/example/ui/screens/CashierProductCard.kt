@@ -61,6 +61,7 @@ import com.example.ui.theme.BrandOrange
 import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.BrandOutline
 import com.example.ui.theme.BrandSurface
+import com.example.ui.theme.WarningAmber
 import com.example.ui.util.FormatUtils
 
 enum class CashierFilterCategory(val label: String) {
@@ -274,51 +275,49 @@ fun CashierProductCard(
                 } else {
                     product.wholesaleSalePrice
                 }
-                if (effectiveWholesale > 0.0) {
-                    val unitProfit = product.retailPrice - effectiveWholesale
-                    val isNegative = unitProfit < 0.0
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cashier_card_wholesale_price_${product.id}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "سعر الجملة",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = BrandBlue,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = FormatUtils.formatCurrency(effectiveWholesale),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = BrandBlue,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("cashier_card_profit_${product.id}"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "الربح",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isNegative) AlertError else BrandNavy,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = FormatUtils.formatCurrency(unitProfit),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = if (isNegative) AlertError else BrandBlue,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                val unitProfit = product.retailPrice - effectiveWholesale
+                val isNegativeProfit = unitProfit < 0.0
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cashier_card_wholesale_price_${product.id}"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "الجملة:",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = BrandMutedText,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = FormatUtils.formatCurrency(effectiveWholesale),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = BrandBlue,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cashier_card_profit_${product.id}"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "الربح:",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isNegativeProfit) AlertError else BrandMutedText,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = FormatUtils.formatCurrency(unitProfit),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (isNegativeProfit) AlertError else BrandNavy,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -333,8 +332,8 @@ fun CashierProductCard(
                         enabled = false,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
-                            disabledContainerColor = BrandBlueTint,
-                            disabledContentColor = BrandMutedText
+                            disabledContainerColor = AlertError.copy(alpha = 0.14f),
+                            disabledContentColor = AlertError
                         ),
                         contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier
@@ -472,13 +471,13 @@ fun CashierStockPill(
     val isOut = stockQuantity <= 0
     val isLow = stockQuantity in 1..4
     val bgColor = when {
-        isOut -> BrandBackground
-        isLow -> BrandOrangeTint
+        isOut -> AlertError.copy(alpha = 0.14f)
+        isLow -> WarningAmber.copy(alpha = 0.16f)
         else -> BrandBlueTint
     }
     val contentColor = when {
-        isOut -> BrandMutedText
-        isLow -> BrandOrange
+        isOut -> AlertError
+        isLow -> WarningAmber
         else -> BrandNavy
     }
 
@@ -495,11 +494,11 @@ fun CashierStockPill(
             Icon(
                 imageVector = Icons.Filled.Inventory2,
                 contentDescription = null,
-                tint = if (isLow) BrandOrange else if (isOut) BrandMutedText else BrandBlue,
+                tint = if (isOut) AlertError else if (isLow) WarningAmber else BrandBlue,
                 modifier = Modifier.size(13.dp)
             )
             Text(
-                text = if (isOut) "نفد المخزون" else "متوفر: $stockQuantity",
+                text = if (isOut) "نفد" else "المتوفر: $stockQuantity",
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = contentColor,
                 maxLines = 1

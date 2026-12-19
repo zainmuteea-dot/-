@@ -141,7 +141,7 @@ class FirestoreStoreRepository(
         costsByDocId: Map<String, Double>
     ): List<ProductEntity> {
         return documents.mapNotNull { doc ->
-            val legacyCost = costsByDocId[doc.id] ?: latestCostsByDocId[doc.id] ?: 0.0
+            val legacyCost = costsByDocId[doc.id] ?: latestCostsByDocId[doc.id]
             doc.toProductEntity(wholesalePriceOverride = legacyCost)?.also { entity ->
                 productDocIds[entity.id] = doc.id
             }
@@ -223,37 +223,38 @@ class FirestoreStoreRepository(
             flowOf(emptyList())
         }
 
-    // Sales & realized profits are Manager-only reads; Cashier never attaches a listener here.
+    // Unified shop-wide sales ledger — readable by BOTH Manager and Cashier so every member
+    // sees the exact same shop-wide "ربح اليوم" & "مبيعات اليوم". Delete stays Manager-only.
     override val allSales: Flow<List<SaleEntity>> =
-        if (userRole == UserRole.MANAGER) {
-            combine(
-                col("sales").snapshots(MetadataChanges.INCLUDE),
-                nonBlockingCostsFlow
-            ) { snap, costsByDoc ->
-                if (snap.metadata.hasPendingWrites()) markPending(true)
-                snap.documents.mapNotNull { doc ->
-                    val sale = doc.toSaleEntity() ?: return@mapNotNull null
-                    // Cashier sales store unitWholesalePrice = 0.0 (cashier has no cost access);
-                    // enrich realized profit accurately on Manager side using product_costs.
-                    if (sale.unitWholesalePrice <= 0.0 && sale.totalProfit == 0.0) {
-                        val docId = productDocIds[sale.productId] ?: sale.productId.toString()
-                        val cost = costsByDoc[docId] ?: latestCostsByNumericId[sale.productId] ?: 0.0
-                        if (cost > 0.0) {
-                            val realizedProfit = sale.totalAmount - (cost * sale.quantitySold)
-                            sale.copy(
-                                unitWholesalePrice = cost,
-                                totalProfit = realizedProfit
-                            )
-                        } else {
-                            sale
-                        }
+        combine(
+            col("sales").snapshots(MetadataChanges.INCLUDE),
+            nonBlockingCostsFlow,
+            products
+        ) { snap, costsByDoc, latestProducts ->
+            if (snap.metadata.hasPendingWrites()) markPending(true)
+            val productWholesaleById = latestProducts.associate { it.id to it.wholesalePrice }
+            snap.documents.mapNotNull { doc ->
+                val sale = doc.toSaleEntity() ?: return@mapNotNull null
+                // Enrich legacy 0-cost sales using product_costs or unified product wholesalePrice.
+                if (sale.unitWholesalePrice <= 0.0 && sale.totalProfit == 0.0) {
+                    val docId = productDocIds[sale.productId] ?: sale.productId.toString()
+                    val cost = (costsByDoc[docId] ?: latestCostsByNumericId[sale.productId] ?: 0.0)
+                        .takeIf { it > 0.0 }
+                        ?: productWholesaleById[sale.productId]
+                        ?: 0.0
+                    if (cost > 0.0) {
+                        val realizedProfit = sale.totalAmount - (cost * sale.quantitySold)
+                        sale.copy(
+                            unitWholesalePrice = cost,
+                            totalProfit = realizedProfit
+                        )
                     } else {
                         sale
                     }
-                }.sortedByDescending { it.soldAt }
-            }
-        } else {
-            flowOf(emptyList())
+                } else {
+                    sale
+                }
+            }.sortedByDescending { it.soldAt }
         }
 
     // Invoices: Manager reads all shop invoices; Cashier reads ONLY their own invoices (aligned with firestore.rules)
@@ -863,13 +864,9 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/products/$docId"
         return try {
             val productRef = col("products").document(docId)
-            val wholesaleCost = if (userRole == UserRole.MANAGER) {
-                latestCostsByDocId[docId] ?: runCatching {
-                    col("product_costs").document(docId).get().await().toProductCostValue()
-                }.getOrDefault(0.0)
-            } else {
-                0.0
-            }
+            val wholesaleCost = latestCostsByDocId[docId] ?: runCatching {
+                col("product_costs").document(docId).get().await().toProductCostValue()
+            }.getOrNull()
             val current = productRef.get().await().toProductEntity(wholesalePriceOverride = wholesaleCost)
                 ?: throw IllegalStateException("الصنف غير موجود")
             if (current.stockQuantity < quantitySold) {
@@ -879,11 +876,7 @@ class FirestoreStoreRepository(
             val now = System.currentTimeMillis()
             val remaining = current.stockQuantity - quantitySold
             val totalAmount = current.retailPrice * quantitySold
-            val saleProfit = if (userRole == UserRole.MANAGER) {
-                current.unitProfit * quantitySold
-            } else {
-                0.0
-            }
+            val saleProfit = current.unitProfit * quantitySold
 
             val batch = db.batch()
             val saleDocId = generateNumericId().toString()
@@ -902,7 +895,7 @@ class FirestoreStoreRepository(
                         productId = current.id,
                         productName = current.name,
                         quantitySold = quantitySold,
-                        unitWholesalePrice = if (userRole == UserRole.MANAGER) current.wholesalePrice else 0.0,
+                        unitWholesalePrice = current.wholesalePrice,
                         unitRetailPrice = current.retailPrice,
                         totalAmount = totalAmount,
                         totalProfit = saleProfit,
@@ -998,7 +991,7 @@ class FirestoreStoreRepository(
                 val productRef = col("products").document(productDocId)
                 val wholesaleCost = latestCostsByDocId[productDocId] ?: runCatching {
                     col("product_costs").document(productDocId).get().await().toProductCostValue()
-                }.getOrDefault(0.0)
+                }.getOrNull()
                 val product = productRef.get().await().toProductEntity(wholesalePriceOverride = wholesaleCost)
                     ?: throw IllegalStateException("أحد الأصناف لم يعد موجوداً في المخزون")
                 val isPackSale = requestItem.isPack && product.packSize > 1

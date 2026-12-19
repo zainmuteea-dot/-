@@ -134,7 +134,12 @@ object FirestoreMappers {
             .ifBlank { strVal("title") }
             .trim()
         if (name.isBlank()) return null
-        val resolvedWholesale = wholesalePriceOverride ?: doubleVal("wholesalePrice", 0.0)
+        val docWholesale = doubleVal("wholesalePrice", 0.0).coerceAtLeast(0.0)
+        val resolvedWholesale = when {
+            docWholesale > 0.0 -> docWholesale
+            wholesalePriceOverride != null && wholesalePriceOverride > 0.0 -> wholesalePriceOverride
+            else -> 0.0
+        }
         val createdMillis = longVal("createdAtMillis", timestampMillis("createdAt"))
         val rawImageUrl = strVal("imageUrl").trim()
         val rawImagePath = strVal("imagePath").trim()
@@ -145,7 +150,8 @@ object FirestoreMappers {
             id = docIdToLong(id),
             name = name,
             category = strVal("category", "STATIONERY").trim().ifBlank { "STATIONERY" },
-            wholesalePrice = resolvedWholesale.coerceAtLeast(0.0),
+            wholesalePrice = resolvedWholesale,
+            wholesaleSalePrice = resolvedWholesale,
             retailPrice = doubleVal("retailPrice").coerceAtLeast(0.0),
             stockQuantity = intVal("stockQuantity").coerceAtLeast(0),
             barcode = strVal("barcode"),
@@ -168,8 +174,9 @@ object FirestoreMappers {
         doubleVal("wholesalePrice", 0.0).coerceAtLeast(0.0)
 
     /**
-     * Cashier-safe product create payload — strictly excludes wholesalePrice so
-     * wholesale costs are never readable by Cashier accounts.
+     * Unified product create payload — stores wholesalePrice directly on the shared
+     * shops/{shopId}/products document so both Manager and Cashier see identical
+     * wholesale cost, stock value, and unit profit across the whole shop.
      * Enforces cloud HTTPS imageUrl ONLY — NEVER writes local file paths or content:// URIs.
      */
     fun productCreateMap(
@@ -180,9 +187,11 @@ object FirestoreMappers {
         val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl)
             .ifBlank { sanitizeCloudImageUrl(product.imagePath) }
         val safeImageBase64 = sanitizeImageBase64(product.imageBase64)
+        val unifiedWholesale = maxOf(product.wholesalePrice, product.wholesaleSalePrice).coerceAtLeast(0.0)
         val map = linkedMapOf<String, Any>(
             "name" to product.name.trim().take(150),
             "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
+            "wholesalePrice" to unifiedWholesale,
             "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
             "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
             "barcode" to product.barcode.trim().take(80),
@@ -213,9 +222,11 @@ object FirestoreMappers {
         val safeImageUrl = sanitizeCloudImageUrl(product.imageUrl)
             .ifBlank { sanitizeCloudImageUrl(product.imagePath) }
         val safeImageBase64 = sanitizeImageBase64(product.imageBase64)
+        val unifiedWholesale = maxOf(product.wholesalePrice, product.wholesaleSalePrice).coerceAtLeast(0.0)
         return mapOf(
             "name" to product.name.trim().take(150),
             "category" to product.category.trim().take(60).ifBlank { "STATIONERY" },
+            "wholesalePrice" to unifiedWholesale,
             "retailPrice" to product.retailPrice.coerceAtLeast(0.0),
             "stockQuantity" to product.stockQuantity.coerceAtLeast(0),
             "barcode" to product.barcode.trim().take(80),

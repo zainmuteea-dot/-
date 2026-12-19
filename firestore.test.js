@@ -213,7 +213,7 @@ test("Manager bootstraps shop, adds product + cost, invites cashier, and cashier
   await assertSucceeds(mDb.collection("shops").doc(MANAGER_UID).collection("product_costs").get());
 });
 
-test("Cashier is STRICTLY DENIED reading wholesale costs, sales/profits, and suppliers", async () => {
+test("Cashier reads shop sales for unified today profit, cannot delete sales, and is denied suppliers", async () => {
   await bootstrapShopAndCashier();
   const mDb = managerDb();
   const cDb = cashierDb();
@@ -257,10 +257,13 @@ test("Cashier is STRICTLY DENIED reading wholesale costs, sales/profits, and sup
   await assertSucceeds(cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").get());
   await assertSucceeds(cDb.collection("shops").doc(MANAGER_UID).collection("product_costs").doc("101").get());
 
-  // Cashier MUST FAIL reading or deleting sales (profits)
-  await assertFails(cDb.collection("shops").doc(MANAGER_UID).collection("sales").get());
-  await assertFails(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("501").get());
+  // Cashier CAN read shop sales (for unified shop-wide "ربح اليوم"), MUST FAIL deleting/updating sales
+  await assertSucceeds(cDb.collection("shops").doc(MANAGER_UID).collection("sales").get());
+  await assertSucceeds(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("501").get());
   await assertFails(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("501").delete());
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("501").update({ totalProfit: 999 })
+  );
 
   // Cashier MUST FAIL reading/writing suppliers
   await assertFails(cDb.collection("shops").doc(MANAGER_UID).collection("suppliers").get());

@@ -296,11 +296,7 @@ class StoreViewModel(
         }
 
     private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
-        if (activeRole.canViewProfits) {
-            repository.allSales.resilientState("sales", emptyList())
-        } else {
-            MutableStateFlow(emptyList())
-        }
+        repository.allSales.resilientState("sales", emptyList())
 
     private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
         repository.invoicesWithItems.resilientState("invoices", emptyList())
@@ -550,16 +546,12 @@ class StoreViewModel(
             0.0
         }
 
-        val financialReport = if (activeRole.canViewProfits) {
-            FinancialReportCalculator.calculate(
-                sales = allSales,
-                products = products,
-                invoices = invoiceSummary.invoices,
-                debtPayments = debtSummary.debtPayments
-            )
-        } else {
-            FinancialReportSnapshot()
-        }
+        val financialReport = FinancialReportCalculator.calculate(
+            sales = allSales,
+            products = products,
+            invoices = invoiceSummary.invoices,
+            debtPayments = debtSummary.debtPayments
+        )
 
         val myCashierInvoices = if (activeRole == UserRole.CASHIER) {
             invoiceSummary.invoices.filter {

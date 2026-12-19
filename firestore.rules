@@ -766,10 +766,10 @@ service cloud.firestore {
           && isShopManager(shopId);
       }
 
-      // Sales Ledger (Manager reads/deletes; Members can create own sales only)
+      // Sales Ledger (All shop members read for unified today's sales/profit; Manager deletes; Members create own sales only)
       match /sales/{saleId} {
-        allow get: if isSignedIn() && isValidId(shopId) && isValidId(saleId) && isShopManager(shopId);
-        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(saleId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
 
         allow create: if isSignedIn()
           && isValidId(shopId)

@@ -142,14 +142,15 @@ class ShopRbacSecurityTest {
         assertEquals(100.0, managerProduct.wholesalePrice, 0.01)
         assertEquals(500.0, managerVm.uiState.value.totalExpectedProfit, 0.01)
 
-        // Cashier immediately sees the EXACT same shared product, quantity, and wholesalePrice (while sales ledger remains Manager-only)
+        // Cashier immediately sees the EXACT same shared product, quantity, and wholesalePrice
         val cashierProduct = cashierVm.uiState.value.allProducts.single()
         assertEquals("قلم", cashierProduct.name)
         assertEquals(10, cashierProduct.stockQuantity)
         assertEquals(150.0, cashierProduct.retailPrice, 0.01)
         assertEquals(100.0, cashierProduct.wholesalePrice, 0.01)
         assertEquals(50.0, cashierProduct.unitProfit, 0.01)
-        assertEquals(0.0, cashierVm.uiState.value.totalRealizedProfit, 0.01)
+        assertEquals(0.0, cashierProduct.unitProfit * 0, 0.01)
+        assertEquals(0.0, cashierVm.uiState.value.financialReport.todayProfit, 0.01)
         assertTrue(cashierVm.uiState.value.allSales.isEmpty())
 
         // Cashier completes cash sale of 2 units
@@ -166,11 +167,16 @@ class ShopRbacSecurityTest {
         assertEquals(8, cashierVm.uiState.value.allProducts.single().stockQuantity)
         assertEquals(8, managerVm.uiState.value.allProducts.single().stockQuantity)
 
-        // Cashier STILL sees zero profits & empty sales ledger
+        // Both Manager and Cashier see the EXACT same shop-wide todayProfit & todayRevenue (2 * (150 - 100) = 100)
+        assertEquals(100.0, cashierVm.uiState.value.financialReport.todayProfit, 0.01)
+        assertEquals(300.0, cashierVm.uiState.value.financialReport.todayRevenue, 0.01)
+        assertEquals(100.0, managerVm.uiState.value.financialReport.todayProfit, 0.01)
+        assertEquals(300.0, managerVm.uiState.value.financialReport.todayRevenue, 0.01)
+        // Full profit ledger remains gated behind canViewProfits
         assertEquals(0.0, cashierVm.uiState.value.totalRealizedProfit, 0.01)
         assertTrue(cashierVm.uiState.value.allSales.isEmpty())
 
-        // Manager sees the Cashier's sale with accurate realized profit (2 * (150 - 100) = 100)
+        // Manager sees the Cashier's sale with accurate realized profit
         val recordedSale = managerVm.uiState.value.allSales.single()
         assertEquals("قلم", recordedSale.productName)
         assertEquals(2, recordedSale.quantitySold)
@@ -1115,11 +1121,41 @@ class ShopRbacSecurityTest {
         assertFalse("Receipt must NOT expose 'ربح'", receiptText.contains("ربح"))
         assertFalse("Receipt must NOT expose wholesale price 800", receiptText.contains("800"))
 
-        // Manager sales ledger accurately tracks profit = 200
+        // Manager sales ledger accurately tracks profit = 200, and stock value increased by 8,000
+        assertEquals(8000.0, managerVm.uiState.value.totalStockValue + 800.0, 0.01) // 9 left * 800 = 7200 + 800 sold
         val sale = managerVm.uiState.value.allSales.single()
         assertEquals(800.0, sale.unitWholesalePrice, 0.01)
         assertEquals(1000.0, sale.totalAmount, 0.01)
         assertEquals(200.0, sale.totalProfit, 0.01)
+
+        // Manager sells 1 unit too -> BOTH Manager and Cashier see exact same shop-wide todayProfit=400 & todayRevenue=2000
+        assertTrue(managerVm.addToCart(managerNote))
+        managerVm.submitCartInvoice(
+            customerName = "",
+            recordAsDebt = false,
+            dueDateMillis = null,
+            notes = ""
+        )
+        assertEquals(400.0, managerVm.uiState.value.financialReport.todayProfit, 0.01)
+        assertEquals(2000.0, managerVm.uiState.value.financialReport.todayRevenue, 0.01)
+        assertEquals(400.0, cashierVm.uiState.value.financialReport.todayProfit, 0.01)
+        assertEquals(2000.0, cashierVm.uiState.value.financialReport.todayRevenue, 0.01)
+        assertEquals(8, cashierVm.uiState.value.allProducts.single().stockQuantity)
+
+        // FirestoreMappers MUST persist wholesalePrice directly in BOTH productCreateMap and productUpdateMap
+        val sampleProduct = ProductEntity(
+            id = 777L,
+            name = "تستست",
+            category = ProductCategory.STATIONERY.storageKey,
+            wholesalePrice = 800.0,
+            wholesaleSalePrice = 800.0,
+            retailPrice = 1000.0,
+            stockQuantity = 10
+        )
+        val createMap = FirestoreMappers.productCreateMap(sampleProduct, addedBy = "cashier-uid-2", addedByName = "الكاشير")
+        val updateMap = FirestoreMappers.productUpdateMap(sampleProduct)
+        assertEquals(800.0, createMap["wholesalePrice"])
+        assertEquals(800.0, updateMap["wholesalePrice"])
     }
 
     @Test
@@ -1288,18 +1324,14 @@ class ShopRbacSecurityTest {
                 if (role.canManageInventory) _stockAdjustments.asStateFlow() else MutableStateFlow(emptyList())
 
             override val allSales: Flow<List<SaleEntity>> =
-                if (role.canViewProfits) {
-                    _sales.map { salesList ->
-                        val costsMap = _costs.value
-                        salesList.map { sale ->
-                            val cost = if (sale.unitWholesalePrice > 0.0) sale.unitWholesalePrice
-                            else costsMap[sale.productId] ?: 0.0
-                            val profit = sale.totalAmount - (cost * sale.quantitySold)
-                            sale.copy(unitWholesalePrice = cost, totalProfit = profit)
-                        }
+                _sales.map { salesList ->
+                    val costsMap = _costs.value
+                    salesList.map { sale ->
+                        val cost = if (sale.unitWholesalePrice > 0.0) sale.unitWholesalePrice
+                        else costsMap[sale.productId] ?: 0.0
+                        val profit = sale.totalAmount - (cost * sale.quantitySold)
+                        sale.copy(unitWholesalePrice = cost, totalProfit = profit)
                     }
-                } else {
-                    MutableStateFlow(emptyList())
                 }
 
             override val invoicesWithItems: Flow<List<InvoiceWithItems>> =

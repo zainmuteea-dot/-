@@ -130,7 +130,19 @@ fun CashierAddProductScreen(
         newStockQuantity: Int,
         onResult: (Result<Unit>) -> Unit
     ) -> Unit,
-    onAddShopCategory: (String, (Result<String>) -> Unit) -> Unit = { _, _ -> }
+    onAddShopCategory: (String, (Result<String>) -> Unit) -> Unit = { _, _ -> },
+    onAddProductWithWholesale: ((
+        name: String,
+        categoryName: String,
+        wholesalePrice: Double,
+        retailPrice: Double,
+        stockQuantity: Int,
+        barcode: String,
+        pickedPhotoUri: Uri?,
+        packSize: Int,
+        packPrice: Double,
+        onResult: (Result<Unit>) -> Unit
+    ) -> Unit)? = null
 ) {
     val context = LocalContext.current
 
@@ -145,6 +157,7 @@ fun CashierAddProductScreen(
     var name by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("") }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var wholesaleText by remember { mutableStateOf("") }
     var retailText by remember { mutableStateOf("") }
     var stockText by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
@@ -507,11 +520,24 @@ fun CashierAddProductScreen(
                     }
                 }
 
-                // Row 3: Retail Price & Stock Quantity Side-by-Side (<= 56dp; NO wholesale/cost price in legacy cashier screen)
+                // Row 3: Wholesale Price & Retail Price Side-by-Side (<= 56dp)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    CompactLabeledField(
+                        value = wholesaleText,
+                        onValueChange = { wholesaleText = it; validationError = null },
+                        label = "سعر الجملة",
+                        placeholder = "0",
+                        suffixText = FormatUtils.currencyLabel(),
+                        suffixColor = BrandBlue,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        height = 48.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cashier_product_wholesale_input")
+                    )
                     CompactLabeledField(
                         value = retailText,
                         onValueChange = { retailText = it; validationError = null },
@@ -526,19 +552,21 @@ fun CashierAddProductScreen(
                             .weight(1f)
                             .testTag("cashier_product_price_input")
                     )
-                    CompactLabeledField(
-                        value = stockText,
-                        onValueChange = { stockText = it.filter { ch -> ch.isDigit() }; validationError = null },
-                        label = "الكمية المتوفرة",
-                        placeholder = "0",
-                        required = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        height = 48.dp,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("cashier_product_stock_input")
-                    )
                 }
+
+                // Row 4: Stock Quantity
+                CompactLabeledField(
+                    value = stockText,
+                    onValueChange = { stockText = it.filter { ch -> ch.isDigit() }; validationError = null },
+                    label = "الكمية المتوفرة",
+                    placeholder = "0",
+                    required = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    height = 48.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cashier_product_stock_input")
+                )
 
                 // Row 4: Barcode + Generate Button (<= 56dp)
                 Row(
@@ -593,32 +621,26 @@ fun CashierAddProductScreen(
                     onClick = {
                         val trimmedName = name.trim()
                         val trimmedCategory = selectedCategory.trim()
+                        val parsedWholesale = wholesaleText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull() ?: 0.0
                         val parsedRetail = retailText.trim().toDoubleOrNull()
                         val parsedStock = stockText.trim().toIntOrNull()
 
                         when {
                             trimmedName.isEmpty() -> validationError = "يرجى إدخال اسم المنتج"
                             trimmedCategory.isEmpty() -> validationError = "يرجى اختيار القسم أو إضافة قسم جديد"
+                            parsedWholesale < 0.0 -> validationError = "سعر الجملة لا يمكن أن يكون سالباً"
                             parsedRetail == null || parsedRetail <= 0.0 -> validationError = "يرجى إدخال سعر بيع صحيح أكبر من صفر"
                             parsedStock == null || parsedStock < 0 -> validationError = "يرجى إدخال كمية صحيحة"
                             else -> {
                                 validationError = null
                                 isSaving = true
-                                onAddProduct(
-                                    trimmedName,
-                                    trimmedCategory,
-                                    parsedRetail,
-                                    parsedStock,
-                                    barcode.trim(),
-                                    pickedPhotoUri,
-                                    1,
-                                    0.0
-                                ) { result ->
+                                val handleResult: (Result<Unit>) -> Unit = { result ->
                                     isSaving = false
                                     if (result.isSuccess) {
                                         val savedName = trimmedName
                                         name = ""
                                         selectedCategory = ""
+                                        wholesaleText = ""
                                         retailText = ""
                                         stockText = ""
                                         barcode = ""
@@ -640,6 +662,32 @@ fun CashierAddProductScreen(
                                             subtitle = errMsg
                                         )
                                     }
+                                }
+                                if (onAddProductWithWholesale != null) {
+                                    onAddProductWithWholesale(
+                                        trimmedName,
+                                        trimmedCategory,
+                                        parsedWholesale,
+                                        parsedRetail,
+                                        parsedStock,
+                                        barcode.trim(),
+                                        pickedPhotoUri,
+                                        1,
+                                        0.0,
+                                        handleResult
+                                    )
+                                } else {
+                                    onAddProduct(
+                                        trimmedName,
+                                        trimmedCategory,
+                                        parsedRetail,
+                                        parsedStock,
+                                        barcode.trim(),
+                                        pickedPhotoUri,
+                                        1,
+                                        0.0,
+                                        handleResult
+                                    )
                                 }
                             }
                         }
@@ -808,9 +856,22 @@ fun CashierAddProductScreen(
                                                 )
                                             }
                                             Text(
-                                                text = "الكمية الحالية: ${product.stockQuantity}",
+                                                text = "الجملة: ${FormatUtils.formatCurrency(product.wholesalePrice)} • الربح: ${FormatUtils.formatCurrency(product.unitProfit)}",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = if (product.stockQuantity <= 3) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                color = if (product.unitProfit < 0.0) AlertError else BrandBlue,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val stockLabel = if (product.stockQuantity <= 0) "نفد" else "المتوفر: ${product.stockQuantity}"
+                                            val stockColor = when {
+                                                product.stockQuantity <= 0 -> AlertError
+                                                product.stockQuantity < 5 -> WarningAmber
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Text(
+                                                text = stockLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = stockColor,
                                                 modifier = Modifier
                                                     .heightIn(min = 48.dp)
                                                     .clickable { showAdminStockOnlyDialog = true }

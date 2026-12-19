@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Close
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
@@ -169,6 +171,71 @@ fun SalesScreen(
                 onToggleLowStockFilter = { lowStockOnly = !lowStockOnly },
                 onOpenHistory = { showHistoryDialog = true }
             )
+
+            // 1.5 Unified Shop-Wide Today's Profit & Sales Strip (Identical for Manager & ALL Cashiers)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandBlueTint,
+                    border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sales_today_profit_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.TrendingUp,
+                            contentDescription = "ربح اليوم",
+                            tint = BrandBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "ربح اليوم: ${FormatUtils.formatCurrency(uiState.financialReport.todayProfit)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = BrandNavy,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandOrangeTint,
+                    border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sales_today_revenue_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Payments,
+                            contentDescription = "مبيعات اليوم",
+                            tint = BrandOrange,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "مبيعات اليوم: ${FormatUtils.formatCurrency(uiState.financialReport.todayRevenue)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = BrandNavy,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
 
             // 2. Quick Search + Bold Orange Barcode Scanner Button
             Row(

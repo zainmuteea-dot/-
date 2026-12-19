@@ -1301,12 +1301,35 @@ fun AddProductScreen(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        text = "${product.categoryDisplayLabel} • بيع: ${FormatUtils.formatCurrency(product.retailPrice)}",
+                                                        text = "${product.categoryDisplayLabel} • بيع: ${FormatUtils.formatCurrency(product.retailPrice)} • الجملة: ${FormatUtils.formatCurrency(product.wholesalePrice)}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = TextMuted,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
+                                                    val stockStatusText = if (product.stockQuantity <= 0) "نفد" else "المتوفر: ${product.stockQuantity}"
+                                                    val stockStatusColor = when {
+                                                        product.stockQuantity <= 0 -> AlertError
+                                                        product.stockQuantity < 5 -> WarningAmber
+                                                        else -> BrandBlue
+                                                    }
+                                                    Row(
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "الربح: ${FormatUtils.formatCurrency(product.unitProfit)}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = if (product.unitProfit < 0.0) AlertError else BrandNavy,
+                                                            maxLines = 1
+                                                        )
+                                                        Text(
+                                                            text = stockStatusText,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = stockStatusColor,
+                                                            maxLines = 1
+                                                        )
+                                                    }
                                                 }
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     IconButton(
