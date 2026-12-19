@@ -1521,7 +1521,46 @@ class ShopRbacSecurityTest {
                 debtCustomerName: String?,
                 debtDueDateMillis: Long?,
                 cashierName: String
-            ): Result<SaleResult> = Result.failure(UnsupportedOperationException())
+            ): Result<SaleResult> {
+                if (quantitySold <= 0) {
+                    return Result.failure(IllegalArgumentException("quantity must be positive"))
+                }
+                val map = _products.value.associateBy { it.id }.toMutableMap()
+                val p = map[productId] ?: return Result.failure(IllegalArgumentException("missing"))
+                if (p.stockQuantity < quantitySold) {
+                    return Result.failure(IllegalStateException("insufficient"))
+                }
+                val remaining = p.stockQuantity - quantitySold
+                val unitCost = maxOf(p.wholesalePrice, _costs.value[p.id] ?: 0.0)
+                val totalAmount = p.retailPrice * quantitySold
+                val saleProfit = totalAmount - (unitCost * quantitySold)
+                map[p.id] = p.copy(stockQuantity = remaining)
+                _products.value = map.values.toList()
+                val sale = SaleEntity(
+                    id = idGen.incrementAndGet(),
+                    productId = p.id,
+                    productName = p.name,
+                    quantitySold = quantitySold,
+                    unitWholesalePrice = unitCost,
+                    unitRetailPrice = p.retailPrice,
+                    totalAmount = totalAmount,
+                    totalProfit = saleProfit,
+                    cashierName = cashierName,
+                    soldAt = System.currentTimeMillis()
+                )
+                _sales.value = listOf(sale) + _sales.value
+                val addDebt = !debtCustomerName.isNullOrBlank()
+                return Result.success(
+                    SaleResult(
+                        productName = p.name,
+                        quantitySold = quantitySold,
+                        totalAmount = totalAmount,
+                        saleProfit = saleProfit,
+                        remainingStock = remaining,
+                        addedAsDebt = addDebt
+                    )
+                )
+            }
 
             override suspend fun recordInvoice(
                 items: List<InvoiceCartRequestItem>,
@@ -1812,5 +1851,54 @@ class ShopRbacSecurityTest {
         managerVm.selectInventoryCategoryName(null)
         assertEquals(2, managerVm.uiState.value.filteredProducts.size)
         assertEquals(null, managerVm.uiState.value.selectedCategoryFilterName)
+    }
+
+    @Test
+    fun directSellOneUnit_sellsOneUnitWithoutCart_updatesTotals_andRejectsOutOfStock() = runTest {
+        val backend = FakeShopBackend()
+        val managerVm = StoreViewModel(
+            repository = backend.forRole(UserRole.MANAGER, "manager-uid-1"),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashierVm = StoreViewModel(
+            repository = backend.forRole(UserRole.CASHIER, "cashier-uid-2"),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        managerVm.saveProduct(
+            existingProduct = null,
+            name = "ممحاة",
+            categoryName = "أدوات مكتبية",
+            wholesalePrice = 80.0,
+            retailPrice = 100.0,
+            stockQuantity = 1,
+            barcode = "6290009991111",
+            pickedPhotoUri = null,
+            removeExistingPhoto = false
+        )
+        val product = cashierVm.uiState.value.allProducts.single()
+
+        var sellResult: Result<Unit>? = null
+        cashierVm.directSellOneUnit(product) { sellResult = it }
+        assertTrue(sellResult?.isSuccess == true)
+        assertTrue(cashierVm.uiState.value.cartLines.isEmpty())
+        assertEquals(0, cashierVm.uiState.value.allProducts.single().stockQuantity)
+        assertEquals(0, managerVm.uiState.value.allProducts.single().stockQuantity)
+        assertEquals(20.0, cashierVm.uiState.value.financialReport.todayProfit, 0.01)
+        assertEquals(100.0, cashierVm.uiState.value.financialReport.todayRevenue, 0.01)
+        assertEquals(20.0, managerVm.uiState.value.financialReport.todayProfit, 0.01)
+        assertEquals(100.0, managerVm.uiState.value.financialReport.todayRevenue, 0.01)
+
+        // Attempting direct sell when stockQuantity == 0 MUST fail
+        var outOfStockResult: Result<Unit>? = null
+        val emptyProduct = cashierVm.uiState.value.allProducts.single()
+        cashierVm.directSellOneUnit(emptyProduct) { outOfStockResult = it }
+        assertTrue(outOfStockResult?.isFailure == true)
     }
 }

@@ -41,15 +41,19 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -77,6 +81,9 @@ import com.example.ui.theme.AlertError
 import com.example.ui.theme.BrandBackground
 import com.example.ui.theme.BrandBlue
 import com.example.ui.theme.BrandBlueTint
+import com.example.ui.components.ProductThumbnail
+import com.example.ui.components.SaveFeedbackBanner
+import com.example.ui.components.SaveFeedbackData
 import com.example.ui.theme.BrandMutedText
 import com.example.ui.theme.BrandNavy
 import com.example.ui.theme.BrandOrange
@@ -109,11 +116,15 @@ fun SalesScreen(
     onOpenReceipt: (InvoiceWithItems) -> Unit = {},
     onDeleteInvoice: (Long) -> Unit,
     canDeleteRecords: Boolean = true,
-    onOpenSoldProductsClick: () -> Unit = {}
+    onOpenSoldProductsClick: () -> Unit = {},
+    onDirectSellProduct: (ProductEntity, (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) }
 ) {
     val view = LocalView.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryName by remember { mutableStateOf<String?>(null) }
+    var pendingDirectSellProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var isDirectSelling by remember { mutableStateOf(false) }
+    var directSellFeedback by remember { mutableStateOf<SaveFeedbackData?>(null) }
     var lowStockOnly by remember { mutableStateOf(false) }
     var showInvoiceSheet by remember { mutableStateOf(false) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
@@ -521,6 +532,11 @@ fun SalesScreen(
                                 },
                                 onDecrementClick = {
                                     onDecrementCartItem(product.id)
+                                },
+                                onDirectSellClick = {
+                                    if (product.stockQuantity > 0) {
+                                        pendingDirectSellProduct = product
+                                    }
                                 }
                             )
                         }
@@ -535,6 +551,127 @@ fun SalesScreen(
                 onOpenDetails = { showInvoiceSheet = true }
             )
         }
+
+        SaveFeedbackBanner(
+            feedback = directSellFeedback,
+            onDismiss = { directSellFeedback = null },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
+    }
+
+    pendingDirectSellProduct?.let { productToSell ->
+        AlertDialog(
+            onDismissRequest = {
+                if (!isDirectSelling) {
+                    pendingDirectSellProduct = null
+                }
+            },
+            title = {
+                Text(
+                    text = "تأكيد البيع المباشر",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = BrandNavy
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ProductThumbnail(
+                        imageUrl = productToSell.resolvedDisplayImage,
+                        category = productToSell.category,
+                        productName = productToSell.name,
+                        size = 84.dp,
+                        imageVersion = productToSell.updatedAt
+                    )
+                    Text(
+                        text = productToSell.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = BrandNavy,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = FormatUtils.formatCurrency(productToSell.retailPrice),
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                        color = BrandOrange
+                    )
+                    Text(
+                        text = "سيتم بيع حبة واحدة مباشرة وخصمها من المخزون.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandMutedText,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!isDirectSelling) {
+                            isDirectSelling = true
+                            onDirectSellProduct(productToSell) { result ->
+                                isDirectSelling = false
+                                pendingDirectSellProduct = null
+                                if (result.isSuccess) {
+                                    triggerLightHaptic()
+                                    directSellFeedback = SaveFeedbackData(
+                                        isSuccess = true,
+                                        title = "تم البيع",
+                                        subtitle = productToSell.name
+                                    )
+                                } else {
+                                    directSellFeedback = SaveFeedbackData(
+                                        isSuccess = false,
+                                        title = "فشل إتمام البيع",
+                                        subtitle = result.exceptionOrNull()?.message ?: "تعذر تنفيذ البيع"
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isDirectSelling,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandBlue,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("direct_sell_confirm_button")
+                ) {
+                    if (isDirectSelling) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    Text(
+                        text = "موافق",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        if (!isDirectSelling) {
+                            pendingDirectSellProduct = null
+                        }
+                    },
+                    enabled = !isDirectSelling,
+                    modifier = Modifier.testTag("direct_sell_cancel_button")
+                ) {
+                    Text(
+                        text = "إلغاء",
+                        color = BrandNavy,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
     }
 
     // Invoice Details & Checkout Sheet

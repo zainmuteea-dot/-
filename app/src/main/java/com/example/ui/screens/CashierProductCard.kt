@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Button
@@ -84,6 +85,7 @@ fun CashierProductCard(
     cartLine: CartLineUi?,
     onAddClick: () -> Unit,
     onDecrementClick: () -> Unit,
+    onDirectSellClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isOutOfStock = product.stockQuantity <= 0
@@ -324,139 +326,142 @@ fun CashierProductCard(
             // Available Stock Badge Pill
             CashierStockPill(stockQuantity = product.stockQuantity)
 
-            // Bottom Action Area: Out-of-stock | Orange Add Button | Orange Stepper
-            when {
-                isOutOfStock -> {
-                    Button(
-                        onClick = {},
-                        enabled = false,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            disabledContainerColor = AlertError.copy(alpha = 0.14f),
-                            disabledContentColor = AlertError
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("cashier_out_of_stock_${product.id}")
-                    ) {
-                        Text(
-                            text = "نفد",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.ShoppingCart,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
-
-                isInCart && cartLine != null -> {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = BrandOrangeTint,
-                        border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            // Bottom Action Area: 50/50 Row — "إضافة" (or Stepper) & "بيع" (Direct Single-Unit Sale)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when {
+                    isOutOfStock -> {
+                        Button(
+                            onClick = {},
+                            enabled = false,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                disabledContainerColor = AlertError.copy(alpha = 0.14f),
+                                disabledContentColor = AlertError
+                            ),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("cashier_out_of_stock_${product.id}")
                         ) {
-                            IconButton(
-                                onClick = onDecrementClick,
-                                modifier = Modifier.testTag("cashier_card_dec_${product.id}")
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = BrandSurface,
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Remove,
-                                            contentDescription = "إنقاص الكمية",
-                                            tint = BrandNavy,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            Text(
+                                text = "نفد",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                        }
+                    }
 
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    isInCart && cartLine != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = BrandOrangeTint,
+                            border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconButton(
+                                    onClick = onDecrementClick,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("cashier_card_dec_${product.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Remove,
+                                        contentDescription = "إنقاص الكمية",
+                                        tint = BrandNavy,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                                 Text(
                                     text = "${cartLine.quantity}",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = BrandNavy
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = BrandNavy,
+                                    maxLines = 1
                                 )
-                                if (cartLine.isPack) {
-                                    Text(
-                                        text = "باكت",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = BrandOrange
-                                    )
-                                } else if (cartLine.isWholesalePrice) {
-                                    Text(
-                                        text = "جملة",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = BrandBlue
-                                    )
-                                }
-                            }
-
-                            IconButton(
-                                onClick = onAddClick,
-                                modifier = Modifier.testTag("cashier_card_inc_${product.id}")
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = BrandOrange,
-                                    modifier = Modifier.size(30.dp)
+                                IconButton(
+                                    onClick = onAddClick,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("cashier_card_inc_${product.id}")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Add,
-                                            contentDescription = "زيادة الكمية",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "زيادة الكمية",
+                                        tint = BrandOrange,
+                                        modifier = Modifier.size(16.dp)
+                                    )
                                 }
                             }
                         }
                     }
+
+                    else -> {
+                        Button(
+                            onClick = onAddClick,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandOrange,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("cashier_sell_button_${product.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ShoppingCart,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "إضافة",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
-                else -> {
-                    Button(
-                        onClick = onAddClick,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = BrandOrange,
-                            contentColor = Color.White
-                        ),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("cashier_sell_button_${product.id}")
-                    ) {
-                        Text(
-                            text = "إضافة",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Filled.ShoppingCart,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
+                Button(
+                    onClick = onDirectSellClick,
+                    enabled = !isOutOfStock,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = BrandBlue,
+                        contentColor = Color.White,
+                        disabledContainerColor = BrandBlueTint,
+                        disabledContentColor = BrandMutedText
+                    ),
+                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("cashier_direct_sell_button_${product.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PointOfSale,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "بيع",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
                 }
             }
         }

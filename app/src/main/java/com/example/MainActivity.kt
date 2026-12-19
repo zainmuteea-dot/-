@@ -999,7 +999,8 @@ fun AlmasnaaStoreApp(
                                             canDeleteRecords = activeRole.canDeleteRecords,
                                             onOpenSoldProductsClick = {
                                                 showSoldProductsScreen = true
-                                            }
+                                            },
+                                            onDirectSellProduct = viewModel::directSellOneUnit
                                         )
                                     }
 

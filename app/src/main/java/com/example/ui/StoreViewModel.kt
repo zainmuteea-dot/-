@@ -1364,6 +1364,35 @@ class StoreViewModel(
         }
     }
 
+    fun directSellOneUnit(
+        product: ProductEntity,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (product.stockQuantity <= 0) {
+            val err = IllegalStateException("المنتج غير متوفر في المخزون")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.sellProduct(
+                productId = product.id,
+                quantitySold = 1,
+                debtCustomerName = null,
+                debtDueDateMillis = null,
+                cashierName = currentSellerLabel()
+            )
+            result.onSuccess { saleResult ->
+                _lastSaleResult.value = saleResult
+                _statusMessage.value = "تم البيع"
+                onResult(Result.success(Unit))
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "حدث خطأ أثناء إتمام البيع"
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
     fun saveDebt(existingDebt: DebtEntity?, customerName: String, amount: Double, dueDateMillis: Long, notes: String) {
         if (existingDebt != null && !activeRole.canManageInventory) {
             _statusMessage.value = "تعديل أصل الدين متاح للمدير فقط"
