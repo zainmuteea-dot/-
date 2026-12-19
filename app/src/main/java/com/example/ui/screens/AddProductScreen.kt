@@ -7,6 +7,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -49,6 +56,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
@@ -83,6 +91,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
@@ -234,6 +243,7 @@ fun AddProductScreen(
     var showScanner by remember { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
+    var isOwnProductsExpanded by remember { mutableStateOf(false) }
 
     fun processSelectedImage(rawUri: Uri) {
         isPreparingImage = true
@@ -1192,96 +1202,137 @@ fun AddProductScreen(
                     }
                 }
 
-                // Cashier's own products placed BELOW the form (inside fallback scroll so form stays single-screen)
+                // Collapsible cashier's own products section (collapsed by default)
                 if (!canEditWholesaleCost && cashierAddedProducts.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    val arrowRotation by animateFloatAsState(
+                        targetValue = if (isOwnProductsExpanded) 180f else 0f,
+                        animationSpec = tween(220),
+                        label = "own_products_arrow_rotation"
+                    )
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = BrandSurface,
                         border = BorderStroke(1.dp, SoftBorder),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "المنتجات التي أضفتها (${cashierAddedProducts.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = BrandNavy
-                            )
-                            cashierAddedProducts.forEach { product ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = BrandBackground,
-                                    border = BorderStroke(1.dp, SoftBorder),
-                                    modifier = Modifier.fillMaxWidth()
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                onClick = { isOwnProductsExpanded = !isOwnProductsExpanded },
+                                color = Color.Transparent,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("cashier_own_products_toggle")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(
+                                    Text(
+                                        text = "المنتجات التي أضفتها (${cashierAddedProducts.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = BrandNavy,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = if (isOwnProductsExpanded) "طي القائمة" else "توسيع القائمة",
+                                        tint = BrandNavy,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        ProductThumbnail(
-                                            imageUrl = product.resolvedDisplayImage,
-                                            category = product.category,
-                                            size = 42.dp,
-                                            imageVersion = product.updatedAt
-                                        )
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = product.name,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = BrandNavy,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${product.categoryDisplayLabel} • بيع: ${FormatUtils.formatCurrency(product.retailPrice)}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TextMuted,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (product.stockQuantity > 0) {
-                                                        onUpdateCashierOwnStock(product, product.stockQuantity - 1)
+                                            .size(22.dp)
+                                            .rotate(arrowRotation)
+                                    )
+                                }
+                            }
+
+                            AnimatedVisibility(
+                                visible = isOwnProductsExpanded,
+                                enter = expandVertically(animationSpec = tween(240)) + fadeIn(animationSpec = tween(180)),
+                                exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(140))
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    cashierAddedProducts.forEach { product ->
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = BrandBackground,
+                                            border = BorderStroke(1.dp, SoftBorder),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                ProductThumbnail(
+                                                    imageUrl = product.resolvedDisplayImage,
+                                                    category = product.category,
+                                                    size = 42.dp,
+                                                    imageVersion = product.updatedAt
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = product.name,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = BrandNavy,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = "${product.categoryDisplayLabel} • بيع: ${FormatUtils.formatCurrency(product.retailPrice)}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = TextMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (product.stockQuantity > 0) {
+                                                                onUpdateCashierOwnStock(product, product.stockQuantity - 1)
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Remove,
+                                                            contentDescription = "إنقاص الكمية",
+                                                            tint = BrandNavy,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = "${product.stockQuantity}",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = BrandBlue
+                                                    )
+                                                    IconButton(
+                                                        onClick = {
+                                                            onUpdateCashierOwnStock(product, product.stockQuantity + 1)
+                                                        }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Add,
+                                                            contentDescription = "زيادة الكمية",
+                                                            tint = BrandOrange,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
                                                     }
                                                 }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Remove,
-                                                    contentDescription = "إنقاص الكمية",
-                                                    tint = BrandNavy,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Text(
-                                                text = "${product.stockQuantity}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = BrandBlue
-                                            )
-                                            IconButton(
-                                                onClick = {
-                                                    onUpdateCashierOwnStock(product, product.stockQuantity + 1)
-                                                }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Add,
-                                                    contentDescription = "زيادة الكمية",
-                                                    tint = BrandOrange,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
                                             }
                                         }
                                     }
@@ -1393,8 +1444,12 @@ fun AddProductScreen(
                                     isAvailableForSale
                                 ) { result ->
                                     isSubmitting = false
-                                    result.onFailure { err ->
-                                        validationError = err.message ?: "تعذر حفظ المنتج"
+                                    if (result.isSuccess) {
+                                        isOwnProductsExpanded = false
+                                    } else {
+                                        result.onFailure { err ->
+                                            validationError = err.message ?: "تعذر حفظ المنتج"
+                                        }
                                     }
                                 }
                             }
