@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
+import android.content.Context
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,6 +45,8 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -48,7 +59,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -65,12 +75,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.model.CloudSyncStatus
@@ -119,7 +131,20 @@ fun SalesScreen(
     onOpenSoldProductsClick: () -> Unit = {},
     onDirectSellProduct: (ProductEntity, (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) }
 ) {
+    val context = LocalContext.current
     val view = LocalView.current
+    val salesPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences(SALES_PREFS_NAME, Context.MODE_PRIVATE)
+    }
+    var isSalesCollapsed by remember(salesPrefs) {
+        mutableStateOf(salesPrefs.getBoolean(KEY_SALES_HEADER_COLLAPSED, false))
+    }
+    val setSalesCollapsed: (Boolean) -> Unit = { collapsed ->
+        isSalesCollapsed = collapsed
+        salesPrefs.edit().putBoolean(KEY_SALES_HEADER_COLLAPSED, collapsed).apply()
+    }
+    val showCheckoutBar = !isSalesCollapsed || uiState.cartTotalUnits > 0
+
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryName by remember { mutableStateOf<String?>(null) }
     var pendingDirectSellProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -172,17 +197,34 @@ fun SalesScreen(
             .background(BrandBackground)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. Top Header (Navy Bag Icon + Shop Name + Cashier Name + Sync Status + Quick Actions)
-            CashierTopHeader(
-                shopName = shopName,
-                cashierName = cashierName,
-                syncStatus = uiState.syncStatus,
-                lowStockCount = uiState.lowStockProducts.size,
-                lowStockOnly = lowStockOnly,
-                invoicesCount = uiState.invoicesCount,
-                onToggleLowStockFilter = { lowStockOnly = !lowStockOnly },
-                onOpenHistory = { showHistoryDialog = true }
-            )
+            // Collapsible Full Header (Shop Name, Today Profit/Sales, Search, Categories)
+            AnimatedVisibility(
+                visible = !isSalesCollapsed,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 280),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 240),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(animationSpec = tween(durationMillis = 180))
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // 1. Top Header (Navy Bag Icon + Shop Name + Cashier Name + Sync Status + Quick Actions + Collapse Toggle)
+                    CashierTopHeader(
+                        shopName = shopName,
+                        cashierName = cashierName,
+                        syncStatus = uiState.syncStatus,
+                        lowStockCount = uiState.lowStockProducts.size,
+                        lowStockOnly = lowStockOnly,
+                        invoicesCount = uiState.invoicesCount,
+                        onToggleLowStockFilter = { lowStockOnly = !lowStockOnly },
+                        onOpenHistory = { showHistoryDialog = true },
+                        onCollapseHeader = {
+                            triggerLightHaptic()
+                            setSalesCollapsed(true)
+                        }
+                    )
 
             // 1.5 Unified Shop-Wide Today's Profit & Sales Strip + "المباعة" Shortcut (Identical for Manager & ALL Cashiers)
             Row(
@@ -447,6 +489,8 @@ fun SalesScreen(
                     }
                 }
             }
+                }
+            }
 
             // 4. 2-Column Product Cards Grid (Adaptive 3-4 columns on tablets)
             BoxWithConstraints(
@@ -544,18 +588,75 @@ fun SalesScreen(
                 }
             }
 
-            // 5. Fixed Sticky Bottom Cart Bar (Matches Reference Image 1)
-            CashierStickyInvoiceBar(
-                itemsCount = uiState.cartTotalUnits,
-                totalAmount = uiState.cartTotalAmount,
-                onOpenDetails = { showInvoiceSheet = true }
-            )
+            // 5. Sticky Bottom Cart Bar (Hides when collapsed ONLY if cart is empty)
+            AnimatedVisibility(
+                visible = showCheckoutBar,
+                enter = expandVertically(
+                    animationSpec = tween(durationMillis = 280),
+                    expandFrom = Alignment.Bottom
+                ) + fadeIn(animationSpec = tween(durationMillis = 220)),
+                exit = shrinkVertically(
+                    animationSpec = tween(durationMillis = 240),
+                    shrinkTowards = Alignment.Bottom
+                ) + fadeOut(animationSpec = tween(durationMillis = 180))
+            ) {
+                CashierStickyInvoiceBar(
+                    itemsCount = uiState.cartTotalUnits,
+                    totalAmount = uiState.cartTotalAmount,
+                    onOpenDetails = { showInvoiceSheet = true }
+                )
+            }
+        }
+
+        // Small Floating Expand Button on the edge when header is collapsed
+        AnimatedVisibility(
+            visible = isSalesCollapsed,
+            enter = fadeIn(animationSpec = tween(durationMillis = 220)) +
+                scaleIn(animationSpec = tween(durationMillis = 240), initialScale = 0.72f),
+            exit = fadeOut(animationSpec = tween(durationMillis = 160)) +
+                scaleOut(animationSpec = tween(durationMillis = 160), targetScale = 0.72f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 6.dp, end = 6.dp)
+                .zIndex(2f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable {
+                        triggerLightHaptic()
+                        setSalesCollapsed(false)
+                    }
+                    .testTag("sales_expand_header_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = BrandNavy.copy(alpha = 0.90f),
+                    border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.45f)),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "إظهار الشريط العلوي",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
         }
 
         SaveFeedbackBanner(
             feedback = directSellFeedback,
             onDismiss = { directSellFeedback = null },
-            modifier = Modifier.align(Alignment.TopCenter)
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .zIndex(3f)
         )
     }
 
@@ -731,7 +832,8 @@ private fun CashierTopHeader(
     lowStockOnly: Boolean,
     invoicesCount: Int,
     onToggleLowStockFilter: () -> Unit,
-    onOpenHistory: () -> Unit
+    onOpenHistory: () -> Unit,
+    onCollapseHeader: () -> Unit
 ) {
     val syncIcon = when (syncStatus) {
         CloudSyncStatus.SYNCED -> Icons.Filled.CloudDone
@@ -810,9 +912,9 @@ private fun CashierTopHeader(
             }
         }
 
-        // Action Circles: Invoice History + Low Stock Filter Bell
+        // Action Circles: Invoice History + Low Stock Filter Bell + Collapse Header
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
@@ -861,6 +963,25 @@ private fun CashierTopHeader(
                             )
                         }
                     }
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = BrandSurface,
+                border = BorderStroke(1.dp, BrandOutline),
+                shadowElevation = 2.dp
+            ) {
+                IconButton(
+                    onClick = onCollapseHeader,
+                    modifier = Modifier.testTag("sales_collapse_header_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowUp,
+                        contentDescription = "طي الشريط العلوي",
+                        tint = BrandNavy,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
@@ -986,3 +1107,7 @@ private fun CashierStickyInvoiceBar(
         }
     }
 }
+
+internal const val SALES_PREFS_NAME = "sales_screen_prefs"
+internal const val KEY_SALES_HEADER_COLLAPSED = "sales_header_collapsed"
+
