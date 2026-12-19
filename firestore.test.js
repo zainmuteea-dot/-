@@ -295,6 +295,7 @@ test("Cashier CAN sell (decrease stock + create sale & invoice + manage customer
   const saleBatch = cDb.batch();
   saleBatch.update(cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("201"), {
     stockQuantity: 8,
+    lastSaleId: "9002",
     updatedAt: saleTs,
   });
   saleBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("invoices").doc("9001"), {
@@ -634,6 +635,7 @@ test("5-Step E2E: Manager and Cashier share exact shopId, add product, sell 1 un
     cDb.collection("shops").doc(cashierShopId).collection("products").doc(prodDocId),
     {
       stockQuantity: 9,
+      lastSaleId: "sale20261217",
       updatedAt: saleTs,
     }
   );
@@ -970,13 +972,42 @@ test("Cashier adds product to shared shops/{shopId}/products (no cost), adjusts 
     })
   );
 
-  // Cashier CAN adjust stockQuantity on OWN product (5 -> 8)
-  await assertSucceeds(
+  // Cashier CANNOT directly adjust stockQuantity on OWN product (neither up nor down) without a sale
+  await assertFails(
     cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").update({
       stockQuantity: 8,
       updatedAt: pastDate(500),
     })
   );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").update({
+      stockQuantity: 4,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Cashier CANNOT deduct stockQuantity with a mismatched sale quantitySold
+  const badQtyTs = pastDate(400);
+  const badQtyBatch = cDb.batch();
+  badQtyBatch.update(cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701"), {
+    stockQuantity: 2,
+    lastSaleId: "sale_mismatch_1",
+    updatedAt: badQtyTs,
+  });
+  badQtyBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_mismatch_1"), {
+    productId: 701,
+    productName: "شاحن سريع اختبار",
+    quantitySold: 1,
+    unitWholesalePrice: 0,
+    unitRetailPrice: 200,
+    totalAmount: 200,
+    totalProfit: 0,
+    cashierName: "علي كاشير",
+    cashierUid: CASHIER_UID,
+    soldAt: Date.now(),
+    createdAt: badQtyTs,
+  });
+  await assertFails(badQtyBatch.commit());
 
   // Cashier CANNOT edit retailPrice on own product or delete own product
   await assertFails(
@@ -994,6 +1025,37 @@ test("Cashier adds product to shared shops/{shopId}/products (no cost), adjusts 
     cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("700").update({
       stockQuantity: 50,
       updatedAt: pastDate(300),
+    })
+  );
+
+  // Cashier CANNOT reuse an already-existing sale doc id to deduct stock again
+  const firstSaleTs = pastDate(250);
+  const okSaleBatch = cDb.batch();
+  okSaleBatch.update(cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701"), {
+    stockQuantity: 4,
+    lastSaleId: "sale_once_701",
+    updatedAt: firstSaleTs,
+  });
+  okSaleBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_once_701"), {
+    productId: 701,
+    productName: "شاحن سريع اختبار",
+    quantitySold: 1,
+    unitWholesalePrice: 0,
+    unitRetailPrice: 200,
+    totalAmount: 200,
+    totalProfit: 0,
+    cashierName: "علي كاشير",
+    cashierUid: CASHIER_UID,
+    soldAt: Date.now(),
+    createdAt: firstSaleTs,
+  });
+  await assertSucceeds(okSaleBatch.commit());
+
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("701").update({
+      stockQuantity: 3,
+      lastSaleId: "sale_once_701",
+      updatedAt: pastDate(100),
     })
   );
 });
@@ -1428,13 +1490,42 @@ test("Product imageUrl enforces cloud HTTPS URLs, rejects local file paths & con
       });
   });
 
-  // Cashier can sell 1 unit without being blocked by legacy local imagePath
-  await assertSucceeds(
+  // Standalone Cashier stock decrease WITHOUT a sale doc is DENIED
+  await assertFails(
     cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("legacy_local_img").update({
       stockQuantity: 9,
       updatedAt: pastDate(600),
     })
   );
+
+  // Cashier can sell 1 unit atomically without being blocked by legacy local imagePath
+  const legacySaleTs = pastDate(600);
+  const legacySaleBatch = cDb.batch();
+  legacySaleBatch.update(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("legacy_local_img"),
+    {
+      stockQuantity: 9,
+      lastSaleId: "sale_legacy_1",
+      updatedAt: legacySaleTs,
+    }
+  );
+  legacySaleBatch.set(
+    cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_legacy_1"),
+    {
+      productId: 55,
+      productName: "منتج قديم بصورة محلية",
+      quantitySold: 1,
+      unitWholesalePrice: 0,
+      unitRetailPrice: 200,
+      totalAmount: 200,
+      totalProfit: 0,
+      cashierName: "علي كاشير",
+      cashierUid: CASHIER_UID,
+      soldAt: Date.now(),
+      createdAt: legacySaleTs,
+    }
+  );
+  await assertSucceeds(legacySaleBatch.commit());
 
   // Manager migrates legacy product -> sets HTTPS imageUrl & clears imagePath
   const migratedUrl =
@@ -1519,6 +1610,7 @@ test("Wholesale selling price E2E: Cashier saves product with imageUrl + retailP
   const saleBatch = cDb.batch();
   saleBatch.update(cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("wp_101"), {
     stockQuantity: 13,
+    lastSaleId: "sale_wp_1",
     updatedAt: saleTs,
   });
   saleBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("invoices").doc("inv_wp_1"), {
@@ -1646,6 +1738,7 @@ test("Final Spec E2E ('نوتة'): Cashier adds product with imageUrl, wholesale
   const sellBatch = cDb.batch();
   sellBatch.update(cDb.collection("shops").doc(MANAGER_UID).collection("products").doc("note_800"), {
     stockQuantity: 9,
+    lastSaleId: "sale_note_1",
     updatedAt: saleTs,
   });
   sellBatch.set(cDb.collection("shops").doc(MANAGER_UID).collection("sales").doc("sale_note_1"), {
@@ -1798,6 +1891,121 @@ test("Owner-only reset rules: owner can delete cash_handovers and mark legacyMig
   );
 
   await assertFails(mDb.collection("shops").doc(MANAGER_UID).delete());
+});
+
+test("Stock adjustment audit log RBAC: Manager creates/reads immutable logs; Cashier & outsider denied; Owner can delete on reset", async () => {
+  const assert = require("node:assert/strict");
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const oDb = outsiderDb();
+  const ts = pastDate(2000);
+
+  // Seed product
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("audit_p1").set({
+      name: "دفتر تدقيق",
+      category: "STATIONERY",
+      retailPrice: 100,
+      stockQuantity: 10,
+      barcode: "6297770001",
+      imagePath: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Cashier & outsider CANNOT create audit log
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_bad_c").set({
+      productId: 1,
+      productDocId: "audit_p1",
+      productName: "دفتر تدقيق",
+      previousQuantity: 10,
+      newQuantity: 25,
+      delta: 15,
+      adjustedByUid: CASHIER_UID,
+      adjustedByName: "علي كاشير",
+      reason: "محاولة كاشير",
+      createdAtMillis: Date.now(),
+      createdAt: pastDate(1000),
+    })
+  );
+
+  // Manager CANNOT forge wrong delta or another user's uid
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_bad_delta").set({
+      productId: 1,
+      productDocId: "audit_p1",
+      productName: "دفتر تدقيق",
+      previousQuantity: 10,
+      newQuantity: 15,
+      delta: 99,
+      adjustedByUid: MANAGER_UID,
+      adjustedByName: "المدير",
+      reason: "فرق خاطئ",
+      createdAtMillis: Date.now(),
+      createdAt: pastDate(1000),
+    })
+  );
+
+  // Manager atomically updates product stock 10 -> 15 and writes audit log
+  const adjTs = pastDate(800);
+  const batch = mDb.batch();
+  batch.update(mDb.collection("shops").doc(MANAGER_UID).collection("products").doc("audit_p1"), {
+    stockQuantity: 15,
+    updatedAt: adjTs,
+  });
+  batch.set(mDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1"), {
+    productId: 1,
+    productDocId: "audit_p1",
+    productName: "دفتر تدقيق",
+    previousQuantity: 10,
+    newQuantity: 15,
+    delta: 5,
+    adjustedByUid: MANAGER_UID,
+    adjustedByName: "المدير",
+    reason: "جرد يدوي",
+    createdAtMillis: Date.now(),
+    createdAt: adjTs,
+  });
+  await assertSucceeds(batch.commit());
+
+  // Manager reads audit log; Cashier & outsider DENIED read
+  const mRead = await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1").get()
+  );
+  assert.equal(mRead.data().previousQuantity, 10);
+  assert.equal(mRead.data().newQuantity, 15);
+  assert.equal(mRead.data().delta, 5);
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1").get()
+  );
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").get()
+  );
+  await assertFails(
+    oDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1").get()
+  );
+
+  // Audit log is immutable (even Manager cannot edit)
+  await assertFails(
+    mDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1").update({
+      newQuantity: 99,
+      delta: 89,
+    })
+  );
+
+  // Cashier & outsider cannot delete; Owner can delete on shop reset
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1").delete()
+  );
+  await assertFails(
+    oDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1").delete()
+  );
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("stock_adjustments").doc("adj_ok_1").delete()
+  );
 });
 
 

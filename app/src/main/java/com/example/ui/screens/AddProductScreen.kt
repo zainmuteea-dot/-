@@ -134,6 +134,7 @@ import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.BrandSurface
 import com.example.ui.theme.SoftBorder
 import com.example.ui.theme.TextMuted
+import com.example.ui.theme.WarningAmber
 import com.example.ui.util.FormatUtils
 import kotlinx.coroutines.launch
 import java.io.File
@@ -181,12 +182,12 @@ fun AddProductScreen(
             .filter { it.isNotEmpty() }
     }
 
+    // Single unified source of truth (never hardcoded; "الكل" is filter-only in SalesScreen)
     val availableCategories = remember(shopCategories) {
-        if (shopCategories.isNotEmpty()) {
-            shopCategories
-        } else {
-            ProductCategory.entries.map { it.arabicLabel }
-        }
+        shopCategories
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("الكل", ignoreCase = true) }
+            .distinct()
     }
 
     var name by remember(existingProduct?.id) { mutableStateOf(existingProduct?.name.orEmpty()) }
@@ -198,6 +199,7 @@ fun AddProductScreen(
         )
     }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var showAdminStockOnlyDialog by remember { mutableStateOf(false) }
 
     var barcode by remember(existingProduct?.id) {
         mutableStateOf(
@@ -772,14 +774,14 @@ fun AddProductScreen(
                                     colors = FilterChipDefaults.filterChipColors(
                                         containerColor = BrandBackground,
                                         labelColor = BrandNavy,
-                                        selectedContainerColor = BrandNavy,
+                                        selectedContainerColor = BrandOrange,
                                         selectedLabelColor = Color.White
                                     ),
                                     border = FilterChipDefaults.filterChipBorder(
                                         enabled = true,
                                         selected = isSelected,
                                         borderColor = SoftBorder,
-                                        selectedBorderColor = BrandNavy
+                                        selectedBorderColor = BrandOrange
                                     ),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -1309,33 +1311,54 @@ fun AddProductScreen(
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                                     IconButton(
                                                         onClick = {
-                                                            if (product.stockQuantity > 0) {
+                                                            if (!canEditWholesaleCost) {
+                                                                showAdminStockOnlyDialog = true
+                                                            } else if (product.stockQuantity > 0) {
                                                                 onUpdateCashierOwnStock(product, product.stockQuantity - 1)
                                                             }
-                                                        }
+                                                        },
+                                                        modifier = Modifier.testTag("own_product_dec_${product.id}")
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Filled.Remove,
                                                             contentDescription = "إنقاص الكمية",
-                                                            tint = BrandNavy,
+                                                            tint = if (canEditWholesaleCost) BrandNavy else TextMuted,
                                                             modifier = Modifier.size(18.dp)
                                                         )
                                                     }
-                                                    Text(
-                                                        text = "${product.stockQuantity}",
-                                                        style = MaterialTheme.typography.bodyMedium,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        color = BrandBlue
-                                                    )
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .clickable {
+                                                                if (!canEditWholesaleCost) {
+                                                                    showAdminStockOnlyDialog = true
+                                                                }
+                                                            }
+                                                            .padding(horizontal = 6.dp)
+                                                            .testTag("own_product_qty_${product.id}")
+                                                    ) {
+                                                        Text(
+                                                            text = "${product.stockQuantity}",
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = BrandBlue
+                                                        )
+                                                    }
                                                     IconButton(
                                                         onClick = {
-                                                            onUpdateCashierOwnStock(product, product.stockQuantity + 1)
-                                                        }
+                                                            if (!canEditWholesaleCost) {
+                                                                showAdminStockOnlyDialog = true
+                                                            } else {
+                                                                onUpdateCashierOwnStock(product, product.stockQuantity + 1)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.testTag("own_product_inc_${product.id}")
                                                     ) {
                                                         Icon(
                                                             imageVector = Icons.Filled.Add,
                                                             contentDescription = "زيادة الكمية",
-                                                            tint = BrandOrange,
+                                                            tint = if (canEditWholesaleCost) BrandOrange else TextMuted,
                                                             modifier = Modifier.size(18.dp)
                                                         )
                                                     }
@@ -1570,6 +1593,12 @@ fun AddProductScreen(
             }
         )
     }
+
+    if (showAdminStockOnlyDialog) {
+        AdminOnlyStockAdjustmentDialog(
+            onDismiss = { showAdminStockOnlyDialog = false }
+        )
+    }
 }
 
 /**
@@ -1746,7 +1775,57 @@ internal fun CompactActionPill(
 }
 
 @Composable
-private fun AddShopCategoryDialog(
+internal fun AdminOnlyStockAdjustmentDialog(
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                tint = WarningAmber,
+                modifier = Modifier.size(28.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "صلاحيات الإدارة",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.ExtraBold,
+                color = BrandNavy
+            )
+        },
+        text = {
+            Text(
+                text = "تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير",
+                style = MaterialTheme.typography.bodyMedium,
+                color = BrandNavy
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = BrandOrange,
+                    contentColor = Color.White
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_only_stock_ok_button")
+            ) {
+                Text(
+                    text = "حسنًا",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    )
+}
+
+@Composable
+internal fun AddShopCategoryDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {

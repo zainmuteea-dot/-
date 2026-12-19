@@ -177,7 +177,7 @@ service cloud.firestore {
           'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
           'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
           'unit', 'description', 'isAvailableForSale',
-          'addedBy', 'addedByName', 'createdAtMillis', 'createdAt', 'updatedAt'
+          'addedBy', 'addedByName', 'lastSaleId', 'createdAtMillis', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
@@ -195,9 +195,36 @@ service cloud.firestore {
         && (!('isAvailableForSale' in data) || (data.isAvailableForSale is bool))
         && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 128))
         && (!('addedByName' in data) || (data.addedByName is string && data.addedByName.size() <= 120))
+        && (!('lastSaleId' in data) || (data.lastSaleId is string && data.lastSaleId.size() <= 128))
         && (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStockAdjustment(data) {
+      return data.keys().hasAll([
+          'productId', 'productDocId', 'productName',
+          'previousQuantity', 'newQuantity', 'delta',
+          'adjustedByUid', 'adjustedByName', 'reason',
+          'createdAtMillis', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productDocId', 'productName',
+          'previousQuantity', 'newQuantity', 'delta',
+          'adjustedByUid', 'adjustedByName', 'reason',
+          'createdAtMillis', 'createdAt'
+        ])
+        && data.productId is int && data.productId >= 0
+        && data.productDocId is string && isValidId(data.productDocId)
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 150
+        && data.previousQuantity is int && data.previousQuantity >= 0
+        && data.newQuantity is int && data.newQuantity >= 0
+        && data.delta is int && data.delta == (data.newQuantity - data.previousQuantity)
+        && data.adjustedByUid is string && data.adjustedByUid == request.auth.uid
+        && data.adjustedByName is string && data.adjustedByName.size() >= 1 && data.adjustedByName.size() <= 120
+        && data.reason is string && data.reason.size() <= 200
+        && data.createdAtMillis is int && data.createdAtMillis > 0
+        && isValidTimestamp(data.createdAt);
     }
 
     function isValidShopCategory(data) {
@@ -674,29 +701,45 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
                 'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
-                'unit', 'description', 'isAvailableForSale', 'updatedAt'
+                'unit', 'description', 'isAvailableForSale', 'lastSaleId', 'updatedAt'
               ])
             ) ||
-            // Tier 2A: Cashier can deduct stockQuantity during a sale on any product
+            // Tier 2A: Cashier can deduct stockQuantity ONLY atomically with a newly recorded sale doc.
+            // Any direct stock edit (up or down, even on cashier-added products) is STRICTLY DENIED.
             (
               isShopCashier(shopId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lastSaleId', 'updatedAt'])
               && incoming().stockQuantity < existing().stockQuantity
               && incoming().stockQuantity >= 0
-            ) ||
-            // Tier 2B: Cashier can adjust stockQuantity (up or down) ONLY on products they added
-            (
-              isShopCashier(shopId)
-              && ('addedBy' in existing())
-              && existing().addedBy == request.auth.uid
-              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'updatedAt'])
-              && incoming().stockQuantity >= 0
+              && ('lastSaleId' in incoming())
+              && incoming().lastSaleId is string
+              && isValidId(incoming().lastSaleId)
+              && !exists(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
+              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.cashierUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.quantitySold == (existing().stockQuantity - incoming().stockQuantity)
             )
           );
 
         allow delete: if isSignedIn()
           && isValidId(shopId)
           && isShopManager(shopId);
+      }
+
+      // Immutable Stock Adjustment Audit Log (Manager-only read/create; Owner-only delete on shop reset)
+      match /stock_adjustments/{adjustmentId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(adjustmentId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(adjustmentId)
+          && isShopManager(shopId)
+          && isValidStockAdjustment(incoming());
+
+        allow update: if false;
+
+        allow delete: if isShopOwner(shopId);
       }
 
       // Wholesale Costs (readable by BOTH Manager & Cashier; mutable by Manager only)

@@ -718,6 +718,7 @@ fun AlmasnaaStoreApp(
                     resetProgress = resetProgress,
                     onExportBackupJson = viewModel::exportBackupJson,
                     onResetAllData = viewModel::resetAllShopData,
+                    stockAdjustments = uiState.stockAdjustments,
                     onShowMessage = viewModel::showStatusMessage
                 )
             }

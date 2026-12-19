@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.AddBox
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
@@ -90,7 +91,6 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.local.ProductEntity
-import com.example.data.model.ProductCategory
 import com.example.data.repository.ProductImageStorage
 import com.example.ui.StoreUiState
 import com.example.ui.components.CategoryBadge
@@ -116,7 +116,7 @@ fun CashierAddProductScreen(
     cashierName: String,
     onAddProduct: (
         name: String,
-        category: ProductCategory,
+        categoryName: String,
         retailPrice: Double,
         stockQuantity: Int,
         barcode: String,
@@ -129,12 +129,22 @@ fun CashierAddProductScreen(
         product: ProductEntity,
         newStockQuantity: Int,
         onResult: (Result<Unit>) -> Unit
-    ) -> Unit
+    ) -> Unit,
+    onAddShopCategory: (String, (Result<String>) -> Unit) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
 
+    // Single unified source of truth (never hardcoded; "الكل" is filter-only in SalesScreen)
+    val availableCategories = remember(uiState.shopCategories) {
+        uiState.shopCategories
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("الكل", ignoreCase = true) }
+            .distinct()
+    }
+
     var name by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(ProductCategory.STATIONERY) }
+    var selectedCategory by remember { mutableStateOf("") }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
     var retailText by remember { mutableStateOf("") }
     var stockText by remember { mutableStateOf("") }
     var barcode by remember { mutableStateOf("") }
@@ -145,7 +155,7 @@ fun CashierAddProductScreen(
 
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-    var editingStockProduct by remember { mutableStateOf<ProductEntity?>(null) }
+    var showAdminStockOnlyDialog by remember { mutableStateOf(false) }
     var isOwnProductsExpanded by remember { mutableStateOf(false) }
     var saveFeedback by remember { mutableStateOf<SaveFeedbackData?>(null) }
 
@@ -408,32 +418,91 @@ fun CashierAddProductScreen(
                     )
                 }
 
-                // Row 2: Categories in ONE Horizontally Scrollable Row
+                // Row 2: Unified Shop Categories in ONE Horizontally Scrollable Row + "+ جديد"
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cashier_category_row"),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(ProductCategory.entries, key = { it.name }) { cat ->
+                    item(key = "cashier_add_new_cat") {
                         FilterChip(
-                            selected = category == cat,
-                            onClick = { category = cat },
+                            selected = false,
+                            onClick = { showAddCategoryDialog = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = "إضافة قسم جديد",
+                                    tint = BrandOrange,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
                             label = {
                                 Text(
-                                    text = cat.arabicLabel,
+                                    text = "جديد",
                                     fontSize = 12.sp,
-                                    fontWeight = if (category == cat) FontWeight.Bold else FontWeight.Medium,
+                                    fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = BrandOrange,
-                                selectedLabelColor = Color.White
+                                containerColor = BrandOrangeTint,
+                                labelColor = BrandOrange
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = false,
+                                borderColor = BrandOrange.copy(alpha = 0.45f)
                             ),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .testTag("cashier_cat_${cat.name.lowercase()}")
+                                .testTag("cashier_add_category_button")
+                        )
+                    }
+                    itemsIndexed(availableCategories, key = { idx, c -> "$idx-$c" }) { index, catName ->
+                        val isSelected = selectedCategory.equals(catName, ignoreCase = true)
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                selectedCategory = catName
+                                validationError = null
+                            },
+                            leadingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            } else null,
+                            label = {
+                                Text(
+                                    text = catName,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = BrandBackground,
+                                labelColor = BrandNavy,
+                                selectedContainerColor = BrandOrange,
+                                selectedLabelColor = Color.White
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = SoftBorder,
+                                selectedBorderColor = BrandOrange
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("cashier_cat_$index")
                         )
                     }
                 }
@@ -523,11 +592,13 @@ fun CashierAddProductScreen(
                 Button(
                     onClick = {
                         val trimmedName = name.trim()
+                        val trimmedCategory = selectedCategory.trim()
                         val parsedRetail = retailText.trim().toDoubleOrNull()
                         val parsedStock = stockText.trim().toIntOrNull()
 
                         when {
                             trimmedName.isEmpty() -> validationError = "يرجى إدخال اسم المنتج"
+                            trimmedCategory.isEmpty() -> validationError = "يرجى اختيار القسم أو إضافة قسم جديد"
                             parsedRetail == null || parsedRetail <= 0.0 -> validationError = "يرجى إدخال سعر بيع صحيح أكبر من صفر"
                             parsedStock == null || parsedStock < 0 -> validationError = "يرجى إدخال كمية صحيحة"
                             else -> {
@@ -535,7 +606,7 @@ fun CashierAddProductScreen(
                                 isSaving = true
                                 onAddProduct(
                                     trimmedName,
-                                    category,
+                                    trimmedCategory,
                                     parsedRetail,
                                     parsedStock,
                                     barcode.trim(),
@@ -547,6 +618,7 @@ fun CashierAddProductScreen(
                                     if (result.isSuccess) {
                                         val savedName = trimmedName
                                         name = ""
+                                        selectedCategory = ""
                                         retailText = ""
                                         stockText = ""
                                         barcode = ""
@@ -738,11 +810,15 @@ fun CashierAddProductScreen(
                                             Text(
                                                 text = "الكمية الحالية: ${product.stockQuantity}",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = if (product.stockQuantity <= 3) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = if (product.stockQuantity <= 3) WarningAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .clickable { showAdminStockOnlyDialog = true }
+                                                    .padding(top = 4.dp)
                                             )
                                         }
                                         FilledTonalButton(
-                                            onClick = { editingStockProduct = product },
+                                            onClick = { showAdminStockOnlyDialog = true },
                                             shape = RoundedCornerShape(10.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                             modifier = Modifier
@@ -751,7 +827,7 @@ fun CashierAddProductScreen(
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.Edit,
-                                                contentDescription = "تعديل الكمية",
+                                                contentDescription = "تعديل الكمية من صلاحيات الإدارة",
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Spacer(modifier = Modifier.width(4.dp))
@@ -776,104 +852,24 @@ fun CashierAddProductScreen(
         )
     }
 
-    editingStockProduct?.let { product ->
-        CashierAdjustStockDialog(
-            product = product,
-            onDismiss = { editingStockProduct = null },
-            onConfirm = { newQty ->
-                onUpdateOwnStock(product, newQty) { result ->
-                    if (result.isSuccess) editingStockProduct = null
+    if (showAdminStockOnlyDialog) {
+        AdminOnlyStockAdjustmentDialog(
+            onDismiss = { showAdminStockOnlyDialog = false }
+        )
+    }
+
+    if (showAddCategoryDialog) {
+        AddShopCategoryDialog(
+            onDismiss = { showAddCategoryDialog = false },
+            onConfirm = { newCategoryName ->
+                onAddShopCategory(newCategoryName) { result ->
+                    result.onSuccess { savedName ->
+                        selectedCategory = savedName
+                        validationError = null
+                        showAddCategoryDialog = false
+                    }
                 }
             }
         )
     }
-}
-
-@Composable
-private fun CashierAdjustStockDialog(
-    product: ProductEntity,
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit
-) {
-    var quantity by remember(product) { mutableIntStateOf(product.stockQuantity) }
-    var textValue by remember(product) { mutableStateOf(product.stockQuantity.toString()) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "تعديل كمية: ${product.name}",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "السعر (${FormatUtils.formatCurrency(product.retailPrice)}) محمي ولا يمكن تعديله من حساب الكاشير.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            val next = (quantity - 1).coerceAtLeast(0)
-                            quantity = next
-                            textValue = next.toString()
-                        },
-                        modifier = Modifier.testTag("decrease_own_stock_button")
-                    ) {
-                        Icon(Icons.Filled.Remove, contentDescription = "إنقاص الكمية")
-                    }
-                    OutlinedTextField(
-                        value = textValue,
-                        onValueChange = { raw ->
-                            val digits = raw.filter { it.isDigit() }
-                            textValue = digits
-                            quantity = digits.toIntOrNull() ?: 0
-                        },
-                        label = { Text("الكمية الجديدة") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("own_stock_quantity_input")
-                    )
-                    IconButton(
-                        onClick = {
-                            val next = quantity + 1
-                            quantity = next
-                            textValue = next.toString()
-                        },
-                        modifier = Modifier.testTag("increase_own_stock_button")
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "زيادة الكمية")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(quantity.coerceAtLeast(0)) },
-                colors = ButtonDefaults.buttonColors(containerColor = BrandOrange, contentColor = Color.White),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("confirm_own_stock_button")
-            ) {
-                Text("حفظ الكمية")
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text("إلغاء")
-            }
-        }
-    )
 }

@@ -14,6 +14,7 @@ import com.example.data.firebase.FirestoreMappers.productCreateMap
 import com.example.data.firebase.FirestoreMappers.productUpdateMap
 import com.example.data.firebase.FirestoreMappers.saleCreateMap
 import com.example.data.firebase.FirestoreMappers.shopCategoryCreateMap
+import com.example.data.firebase.FirestoreMappers.stockAdjustmentCreateMap
 import com.example.data.firebase.FirestoreMappers.toCashHandover
 import com.example.data.firebase.FirestoreMappers.toDebtEntity
 import com.example.data.firebase.FirestoreMappers.toDebtPaymentEntity
@@ -22,6 +23,7 @@ import com.example.data.firebase.FirestoreMappers.toProductCostValue
 import com.example.data.firebase.FirestoreMappers.toProductEntity
 import com.example.data.firebase.FirestoreMappers.toSaleEntity
 import com.example.data.firebase.FirestoreMappers.toShopCategory
+import com.example.data.firebase.FirestoreMappers.toStockAdjustment
 import com.example.data.firebase.OperationType
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
@@ -40,6 +42,7 @@ import com.example.data.model.CashHandoverStatus
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ProductCategory
 import com.example.data.model.ShopCategory
+import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
@@ -206,6 +209,20 @@ class FirestoreStoreRepository(
                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
         }
 
+    // Immutable stock adjustment audit log — Manager-only read; Cashier never attaches a listener here.
+    override val stockAdjustments: Flow<List<StockAdjustment>> =
+        if (userRole == UserRole.MANAGER) {
+            col("stock_adjustments")
+                .snapshots(MetadataChanges.INCLUDE)
+                .map { snap ->
+                    if (snap.metadata.hasPendingWrites()) markPending(true)
+                    snap.documents.mapNotNull { it.toStockAdjustment() }
+                        .sortedByDescending { it.createdAtMillis }
+                }
+        } else {
+            flowOf(emptyList())
+        }
+
     // Sales & realized profits are Manager-only reads; Cashier never attaches a listener here.
     override val allSales: Flow<List<SaleEntity>> =
         if (userRole == UserRole.MANAGER) {
@@ -351,9 +368,10 @@ class FirestoreStoreRepository(
         product: ProductEntity,
         previousImagePath: String?,
         pickedPhotoUri: Uri?,
-        removeExistingPhoto: Boolean
+        removeExistingPhoto: Boolean,
+        adjustedByName: String
     ): Result<Unit> {
-        try {
+        val managerUid = try {
             requireManager("إضافة أو تعديل الأصناف")
             requireUserId()
         } catch (e: Exception) {
@@ -447,7 +465,28 @@ class FirestoreStoreRepository(
                 )
                 batch.set(costRef, productCostCreateMap(normalizedProduct.wholesalePrice))
             } else {
+                val existingSnap = runCatching { productRef.get().await() }.getOrNull()
+                val previousQty = existingSnap?.getLong("stockQuantity")?.toInt()
                 batch.update(productRef, productUpdateMap(normalizedProduct))
+                if (previousQty != null && previousQty != normalizedProduct.stockQuantity) {
+                    val adjId = generateNumericId().toString()
+                    batch.set(
+                        col("stock_adjustments").document(adjId),
+                        stockAdjustmentCreateMap(
+                            productId = normalizedProduct.id,
+                            productDocId = docId,
+                            productName = normalizedProduct.name,
+                            previousQuantity = previousQty,
+                            newQuantity = normalizedProduct.stockQuantity,
+                            adjustedByUid = managerUid,
+                            adjustedByName = adjustedByName.ifBlank {
+                                normalizedProduct.addedByName.ifBlank { "المدير" }
+                            },
+                            reason = "تعديل من شاشة تعديل المنتج",
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                }
                 val costExists = runCatching { costRef.get().await().exists() }.getOrDefault(false)
                 if (costExists) {
                     batch.update(costRef, productCostUpdateMap(normalizedProduct.wholesalePrice))
@@ -587,17 +626,22 @@ class FirestoreStoreRepository(
     }
 
     /**
-     * Cashier adjusts stockQuantity ONLY on a product they themselves added (addedBy == uid).
-     * Never modifies price, name, category, or any Manager-owned product.
+     * Manager-only stock adjustment. Atomically updates stockQuantity on the product
+     * and writes an immutable audit log entry in shops/{shopId}/stock_adjustments.
      */
-    override suspend fun updateCashierOwnProductStock(
+    override suspend fun adjustProductStock(
         productId: Long,
-        newStockQuantity: Int
+        newStockQuantity: Int,
+        adjustedByName: String,
+        reason: String
     ): Result<Unit> {
         if (newStockQuantity < 0) {
             return Result.failure(IllegalArgumentException("الكمية يجب أن تكون 0 أو أكثر"))
         }
         val uid = try {
+            if (userRole != UserRole.MANAGER) {
+                throw SecurityException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير")
+            }
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
@@ -610,16 +654,37 @@ class FirestoreStoreRepository(
             if (!snap.exists()) {
                 return Result.failure(IllegalStateException("الصنف غير موجود"))
             }
-            val addedBy = snap.getString("addedBy").orEmpty()
-            if (userRole != UserRole.MANAGER && addedBy != uid) {
-                return Result.failure(SecurityException("يمكنك تعديل كمية المنتجات التي أضفتها أنت فقط"))
+            val previousQuantity = snap.getLong("stockQuantity")?.toInt()
+                ?: snap.getDouble("stockQuantity")?.toInt()
+                ?: 0
+            if (previousQuantity == newStockQuantity) {
+                return Result.success(Unit)
             }
-            productRef.update(
+            val productName = snap.getString("name").orEmpty().ifBlank { "منتج" }
+            val adjId = generateNumericId().toString()
+            val batch = db.batch()
+            batch.update(
+                productRef,
                 mapOf(
                     "stockQuantity" to newStockQuantity,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).awaitOrQueueOffline(OperationType.UPDATE, path)
+            )
+            batch.set(
+                col("stock_adjustments").document(adjId),
+                stockAdjustmentCreateMap(
+                    productId = productId,
+                    productDocId = docId,
+                    productName = productName,
+                    previousQuantity = previousQuantity,
+                    newQuantity = newStockQuantity,
+                    adjustedByUid = uid,
+                    adjustedByName = adjustedByName.ifBlank { "المدير" },
+                    reason = reason.ifBlank { "تعديل سريع للكمية" },
+                    createdAtMillis = System.currentTimeMillis()
+                )
+            )
+            batch.commit().awaitOrQueueOffline(OperationType.UPDATE, path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -627,6 +692,25 @@ class FirestoreStoreRepository(
             FirestoreErrorHandler.handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
+    }
+
+    /**
+     * Direct stock editing is strictly forbidden for Cashier accounts (even on products they added).
+     * Manager calls delegate to adjustProductStock so every adjustment is recorded in the audit log.
+     */
+    override suspend fun updateCashierOwnProductStock(
+        productId: Long,
+        newStockQuantity: Int
+    ): Result<Unit> {
+        if (userRole != UserRole.MANAGER) {
+            return Result.failure(SecurityException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير"))
+        }
+        return adjustProductStock(
+            productId = productId,
+            newStockQuantity = newStockQuantity,
+            adjustedByName = "المدير",
+            reason = "تعديل سريع للكمية"
+        )
     }
 
     override suspend fun deleteProduct(product: ProductEntity): Result<Unit> {
@@ -802,15 +886,15 @@ class FirestoreStoreRepository(
             }
 
             val batch = db.batch()
+            val saleDocId = generateNumericId().toString()
             batch.update(
                 productRef,
                 mapOf(
                     "stockQuantity" to remaining,
+                    "lastSaleId" to saleDocId,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-
-            val saleDocId = generateNumericId().toString()
             batch.set(
                 col("sales").document(saleDocId),
                 saleCreateMap(
@@ -898,7 +982,8 @@ class FirestoreStoreRepository(
             data class ResolvedSaleEntry(
                 val invoiceItem: InvoiceItemEntity,
                 val baseUnitsSold: Int,
-                val baseUnitWholesale: Double
+                val baseUnitWholesale: Double,
+                val saleDocId: String
             )
             val resolvedEntries = mutableListOf<ResolvedSaleEntry>()
             var subtotal = 0.0
@@ -925,11 +1010,13 @@ class FirestoreStoreRepository(
                         "الكمية المتوفرة من \"${product.name}\" هي ${product.stockQuantity} فقط"
                     )
                 }
-                // Cashier Firestore rule strictly allows ONLY stockQuantity (decreasing) + updatedAt
+                // Generate saleDocId BEFORE product update so Firestore rules verify atomic sale creation
+                val saleDocId = generateNumericId().toString()
                 batch.update(
                     productRef,
                     mapOf(
                         "stockQuantity" to (product.stockQuantity - totalBaseUnits),
+                        "lastSaleId" to saleDocId,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -973,7 +1060,8 @@ class FirestoreStoreRepository(
                         priceType = resolvedPriceType
                     ),
                     baseUnitsSold = totalBaseUnits,
-                    baseUnitWholesale = product.wholesalePrice
+                    baseUnitWholesale = product.wholesalePrice,
+                    saleDocId = saleDocId
                 )
             }
 
@@ -1017,9 +1105,8 @@ class FirestoreStoreRepository(
                 } else {
                     line.unitRetailPrice
                 }
-                val saleId = generateNumericId()
                 batch.set(
-                    col("sales").document(saleId.toString()),
+                    col("sales").document(entry.saleDocId),
                     saleCreateMap(
                         sale = SaleEntity(
                             productId = line.productId,
@@ -1808,7 +1895,8 @@ class FirestoreStoreRepository(
                 "suppliers",
                 "supplier_debts",
                 "supplier_payments",
-                "categories"
+                "categories",
+                "stock_adjustments"
             )
             val root = JSONObject().apply {
                 put("shopId", shopId)
@@ -1881,7 +1969,8 @@ class FirestoreStoreRepository(
             "debt_payments" to "مسح دفعات العملاء",
             "suppliers" to "مسح الموردين",
             "supplier_debts" to "مسح المشتريات وديون الموردين",
-            "supplier_payments" to "مسح دفعات الموردين"
+            "supplier_payments" to "مسح دفعات الموردين",
+            "stock_adjustments" to "مسح سجل تعديلات الكمية"
         )
         return try {
             targets.forEachIndexed { index, (colName, label) ->

@@ -124,18 +124,12 @@ fun SalesScreen(
         uiState.allProducts.filter { it.isAvailableForSale }
     }
 
-    // Show ONLY "الكل" + real shop categories from Firestore (and existing sellable products)
-    val availableCategoryLabels = remember(uiState.shopCategories, sellableProducts) {
-        val merged = linkedMapOf<String, String>()
-        uiState.shopCategories.forEach { cat ->
-            val clean = cat.trim()
-            if (clean.isNotBlank()) merged.putIfAbsent(clean.lowercase(), clean)
-        }
-        sellableProducts.forEach { p ->
-            val clean = p.categoryDisplayLabel.trim()
-            if (clean.isNotBlank()) merged.putIfAbsent(clean.lowercase(), clean)
-        }
-        merged.values.toList()
+    // Single unified source of truth: show "الكل" (filter-only) + uiState.shopCategories
+    val availableCategoryLabels = remember(uiState.shopCategories) {
+        uiState.shopCategories
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("الكل", ignoreCase = true) }
+            .distinct()
     }
 
     val filteredProducts = remember(sellableProducts, searchQuery, selectedCategoryName, lowStockOnly) {

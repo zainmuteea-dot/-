@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,6 +86,7 @@ import com.example.data.model.CloudSyncStatus
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
+import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
 import com.example.data.repository.ResetProgress
 import com.example.data.repository.StoreDataCounts
@@ -114,6 +116,7 @@ fun SettingsScreen(
     resetProgress: ResetProgress? = null,
     onExportBackupJson: ((Result<String>) -> Unit) -> Unit = {},
     onResetAllData: ((Result<StoreDataCounts>) -> Unit) -> Unit = {},
+    stockAdjustments: List<StockAdjustment> = emptyList(),
     onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -122,6 +125,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val activeRole = shopSession.role
     var showResetDialog by remember { mutableStateOf(false) }
+    var showStockAuditDialog by remember { mutableStateOf(false) }
     var resetConfirmText by remember { mutableStateOf("") }
     var isExportingBackup by remember { mutableStateOf(false) }
     var pendingBackupJson by remember { mutableStateOf<String?>(null) }
@@ -819,6 +823,75 @@ fun SettingsScreen(
                     }
                 }
 
+                // Manager-Only Stock Adjustment Audit Log Entry Point
+                if (activeRole == UserRole.MANAGER) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stock_audit_log_card")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(18.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = EmeraldPrimary.copy(alpha = 0.12f),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.History,
+                                            contentDescription = null,
+                                            tint = EmeraldPrimary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "سجل تدقيق تعديلات الكمية",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "يُحفظ تلقائياً عند كل تعديل للكمية من الإدارة (${stockAdjustments.size} سجل)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showStockAuditDialog = true },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_stock_audit_log_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.History,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(
+                                    text = "عرض سجل تعديلات الكمية",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Strictly Owner-Only Danger Zone (NEVER rendered for Cashiers or non-owner accounts)
                 if (isOwner && activeRole == UserRole.MANAGER && shopSession.userId == shopSession.shopId) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1105,6 +1178,101 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { memberPendingRemoval = null }) {
                     Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    if (showStockAuditDialog && activeRole == UserRole.MANAGER) {
+        val formatter = remember { SimpleDateFormat("yyyy/MM/dd hh:mm a", Locale("ar")) }
+        AlertDialog(
+            onDismissRequest = { showStockAuditDialog = false },
+            title = {
+                Text(
+                    text = "سجل تدقيق تعديلات الكمية (${stockAdjustments.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                if (stockAdjustments.isEmpty()) {
+                    Text(
+                        text = "لا توجد تعديلات مسجلة على الكميات حتى الآن.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        stockAdjustments.forEach { adj ->
+                            val deltaLabel = if (adj.delta >= 0) "+${adj.delta}" else "${adj.delta}"
+                            val deltaColor = if (adj.delta >= 0) EmeraldPrimary else AlertError
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = adj.productName,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = deltaColor.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = deltaLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                color = deltaColor,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "الكمية: ${adj.previousQuantity} ← ${adj.newQuantity}",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "${adj.adjustedByName} • ${formatter.format(Date(adj.createdAtMillis))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (adj.reason.isNotBlank()) {
+                                        Text(
+                                            text = adj.reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showStockAuditDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("إغلاق", fontWeight = FontWeight.Bold)
                 }
             }
         )

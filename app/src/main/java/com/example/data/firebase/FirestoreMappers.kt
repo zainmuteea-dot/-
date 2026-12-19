@@ -15,6 +15,7 @@ import com.example.data.model.CashHandoverStatus
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
+import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -240,6 +241,56 @@ object FirestoreMappers {
         "wholesalePrice" to wholesalePrice.coerceAtLeast(0.0),
         "updatedAt" to FieldValue.serverTimestamp()
     )
+
+    // -------------------------------------------------------------------------
+    // Stock Adjustment Audit Log (Manager-Only Read/Create; Immutable)
+    // -------------------------------------------------------------------------
+    fun DocumentSnapshot.toStockAdjustment(): StockAdjustment? {
+        if (!exists()) return null
+        val productName = strVal("productName").trim()
+        if (productName.isBlank()) return null
+        return StockAdjustment(
+            id = id,
+            productId = longVal("productId"),
+            productDocId = strVal("productDocId"),
+            productName = productName,
+            previousQuantity = intVal("previousQuantity"),
+            newQuantity = intVal("newQuantity"),
+            delta = intVal("delta"),
+            adjustedByUid = strVal("adjustedByUid"),
+            adjustedByName = strVal("adjustedByName", "المدير"),
+            reason = strVal("reason"),
+            createdAtMillis = longVal("createdAtMillis", timestampMillis("createdAt"))
+        )
+    }
+
+    fun stockAdjustmentCreateMap(
+        productId: Long,
+        productDocId: String,
+        productName: String,
+        previousQuantity: Int,
+        newQuantity: Int,
+        adjustedByUid: String,
+        adjustedByName: String,
+        reason: String,
+        createdAtMillis: Long
+    ): Map<String, Any> {
+        val prev = previousQuantity.coerceAtLeast(0)
+        val next = newQuantity.coerceAtLeast(0)
+        return mapOf(
+            "productId" to productId.coerceAtLeast(0L),
+            "productDocId" to productDocId.trim().take(128),
+            "productName" to productName.trim().take(150).ifBlank { "منتج" },
+            "previousQuantity" to prev,
+            "newQuantity" to next,
+            "delta" to (next - prev),
+            "adjustedByUid" to adjustedByUid.trim().take(128),
+            "adjustedByName" to adjustedByName.trim().take(120).ifBlank { "المدير" },
+            "reason" to reason.trim().take(200),
+            "createdAtMillis" to createdAtMillis.coerceAtLeast(1L),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+    }
 
     // -------------------------------------------------------------------------
     // Sale (Manager-Only Read/Delete; Member Create)

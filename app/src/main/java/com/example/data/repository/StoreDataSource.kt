@@ -12,6 +12,7 @@ import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.CashHandover
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ShopCategory
+import com.example.data.model.StockAdjustment
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -47,6 +48,8 @@ interface StoreDataSource {
     val products: Flow<List<ProductEntity>>
     val shopCategories: Flow<List<ShopCategory>>
         get() = flowOf(emptyList())
+    val stockAdjustments: Flow<List<StockAdjustment>>
+        get() = flowOf(emptyList())
     val allSales: Flow<List<SaleEntity>>
     val invoicesWithItems: Flow<List<InvoiceWithItems>>
     val cashHandovers: Flow<List<CashHandover>>
@@ -63,7 +66,8 @@ interface StoreDataSource {
         product: ProductEntity,
         previousImagePath: String? = null,
         pickedPhotoUri: Uri? = null,
-        removeExistingPhoto: Boolean = false
+        removeExistingPhoto: Boolean = false,
+        adjustedByName: String = ""
     ): Result<Unit>
     suspend fun addProductByCashier(
         product: ProductEntity,
@@ -71,8 +75,15 @@ interface StoreDataSource {
         pickedPhotoUri: Uri? = null
     ): Result<Unit> =
         Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
+    suspend fun adjustProductStock(
+        productId: Long,
+        newStockQuantity: Int,
+        adjustedByName: String,
+        reason: String = "تعديل سريع للكمية"
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير"))
     suspend fun updateCashierOwnProductStock(productId: Long, newStockQuantity: Int): Result<Unit> =
-        Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
+        Result.failure(SecurityException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير"))
     suspend fun deleteProduct(product: ProductEntity): Result<Unit>
     suspend fun restoreDeletedProduct(product: ProductEntity): Result<Unit> =
         saveProduct(product = product)

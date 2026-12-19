@@ -34,6 +34,7 @@ import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
+import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
 import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.InvoiceResult
@@ -159,6 +160,7 @@ data class StoreUiState(
     val cashierPendingHandoversTotal: Double = 0.0,
     val cashierRemainingCash: Double = 0.0,
     val shopCategories: List<String> = emptyList(),
+    val stockAdjustments: List<StockAdjustment> = emptyList(),
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
     val syncErrorMessage: String? = null
 )
@@ -286,6 +288,13 @@ class StoreViewModel(
     private val sharedCategoriesFlow: StateFlow<List<ShopCategory>> =
         repository.shopCategories.resilientState("categories", emptyList())
 
+    private val sharedStockAdjustmentsFlow: StateFlow<List<StockAdjustment>> =
+        if (activeRole.canManageInventory) {
+            repository.stockAdjustments.resilientState("stock_adjustments", emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
+
     private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
         if (activeRole.canViewProfits) {
             repository.allSales.resilientState("sales", emptyList())
@@ -371,7 +380,8 @@ class StoreViewModel(
         val debtSummary: DebtSummary,
         val supplierSummary: SupplierSummary,
         val cashHandovers: List<CashHandover>,
-        val shopCategories: List<ShopCategory>
+        val shopCategories: List<ShopCategory>,
+        val stockAdjustments: List<StockAdjustment>
     )
 
     private val syncMetaFlow = combine(syncStatusFlow, _syncError) { status, err -> status to err }
@@ -450,9 +460,10 @@ class StoreViewModel(
         debtSummaryFlow,
         supplierSummaryFlow,
         sharedCashHandoversFlow,
-        sharedCategoriesFlow
-    ) { d, s, handovers, categories ->
-        AccountsSummary(d, s, handovers, categories)
+        sharedCategoriesFlow,
+        sharedStockAdjustmentsFlow
+    ) { d, s, handovers, categories, stockAdjustments ->
+        AccountsSummary(d, s, handovers, categories, stockAdjustments)
     }
 
     val uiState: StateFlow<StoreUiState> = combine(
@@ -468,13 +479,13 @@ class StoreViewModel(
         val mergedCategories = linkedMapOf<String, String>()
         accountsSummary.shopCategories.forEach { cat ->
             val label = cat.name.trim()
-            if (label.isNotBlank()) {
+            if (label.isNotBlank() && !label.equals("الكل", ignoreCase = true)) {
                 mergedCategories.putIfAbsent(label.lowercase(), label)
             }
         }
         products.forEach { product ->
             val label = product.categoryDisplayLabel.trim()
-            if (label.isNotBlank()) {
+            if (label.isNotBlank() && !label.equals("الكل", ignoreCase = true)) {
                 mergedCategories.putIfAbsent(label.lowercase(), label)
             }
         }
@@ -634,6 +645,7 @@ class StoreViewModel(
             cashierPendingHandoversTotal = pendingHandoversTotal,
             cashierRemainingCash = cashierRemainingCash,
             shopCategories = shopCategoryNames,
+            stockAdjustments = if (activeRole.canManageInventory) accountsSummary.stockAdjustments else emptyList(),
             syncStatus = filters.syncStatus,
             syncErrorMessage = filters.syncError
         )
@@ -947,7 +959,8 @@ class StoreViewModel(
                 product = entity,
                 previousImagePath = previousPath,
                 pickedPhotoUri = pickedPhotoUri,
-                removeExistingPhoto = removeExistingPhoto
+                removeExistingPhoto = removeExistingPhoto,
+                adjustedByName = currentSellerLabel()
             )
             _statusMessage.value = result.fold(
                 onSuccess = {
@@ -1066,25 +1079,50 @@ class StoreViewModel(
         }
     }
 
-    fun updateCashierOwnProductStock(
+    fun adjustProductStock(
         product: ProductEntity,
         newStockQuantity: Int,
+        reason: String = "تعديل سريع للكمية",
         onResult: (Result<Unit>) -> Unit = {}
     ) {
-        if (activeRole != UserRole.MANAGER && product.addedBy != shopSession.userId) {
-            val err = SecurityException("يمكنك تعديل كمية المنتجات التي أضفتها أنت فقط")
+        if (!activeRole.canManageInventory) {
+            val err = SecurityException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير")
             _statusMessage.value = err.message
             onResult(Result.failure(err))
             return
         }
         viewModelScope.launch {
-            val result = repository.updateCashierOwnProductStock(product.id, newStockQuantity)
+            val result = repository.adjustProductStock(
+                productId = product.id,
+                newStockQuantity = newStockQuantity,
+                adjustedByName = currentSellerLabel(),
+                reason = reason
+            )
             _statusMessage.value = result.fold(
                 onSuccess = { "تم تحديث كمية \"${product.name}\" إلى $newStockQuantity" },
                 onFailure = { it.message ?: "تعذر تحديث الكمية" }
             )
             onResult(result)
         }
+    }
+
+    fun updateCashierOwnProductStock(
+        product: ProductEntity,
+        newStockQuantity: Int,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        if (!activeRole.canManageInventory) {
+            val err = SecurityException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        adjustProductStock(
+            product = product,
+            newStockQuantity = newStockQuantity,
+            reason = "تعديل سريع للكمية",
+            onResult = onResult
+        )
     }
 
     fun submitCashHandover(
@@ -1252,7 +1290,7 @@ class StoreViewModel(
             _resetProgress.value = ResetProgress(
                 stepLabel = "جاري تجهيز عملية التصفير...",
                 completedCollections = 0,
-                totalCollections = 10
+                totalCollections = 11
             )
             try {
                 val result = repository.resetAllShopData { progress ->

@@ -21,6 +21,7 @@ import com.example.data.model.DevicePinValidator
 import com.example.data.model.ProductCategory
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopSession
+import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
 import com.example.data.repository.DebtPaymentResult
 import com.example.data.repository.InvoiceCartRequestItem
@@ -511,19 +512,42 @@ class ShopRbacSecurityTest {
         assertEquals(cashierSession.userId, managerSeesCashierProd.addedBy)
         assertTrue(managerSeesCashierProd.addedByName.contains("أحمد"))
 
-        // Cashier 1 sees ONLY their own added product in cashierAddedProducts & can update its stock 5 -> 8
+        // Cashier 1 sees ONLY their own added product in cashierAddedProducts
         assertEquals(1, cashier1Vm.uiState.value.cashierAddedProducts.size)
         val ownProd = cashier1Vm.uiState.value.cashierAddedProducts.single()
-        var stockUpdateResult: Result<Unit>? = null
-        cashier1Vm.updateCashierOwnProductStock(ownProd, 8) { stockUpdateResult = it }
-        assertTrue(stockUpdateResult?.isSuccess == true)
-        assertEquals(8, managerVm.uiState.value.allProducts.first { it.id == ownProd.id }.stockQuantity)
+
+        // Cashier 1 CANNOT adjust stock quantity even on their OWN added product
+        var cashierStockResult: Result<Unit>? = null
+        cashier1Vm.updateCashierOwnProductStock(ownProd, 8) { cashierStockResult = it }
+        assertTrue(cashierStockResult?.isFailure == true)
+        assertEquals(
+            "تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير",
+            cashierStockResult?.exceptionOrNull()?.message
+        )
+        assertEquals(5, managerVm.uiState.value.allProducts.first { it.id == ownProd.id }.stockQuantity)
+        assertTrue(managerVm.uiState.value.stockAdjustments.isEmpty())
 
         // Cashier 1 CANNOT edit stock of Manager's product
         var forbiddenStockResult: Result<Unit>? = null
         cashier1Vm.updateCashierOwnProductStock(managerOwnedProd, 99) { forbiddenStockResult = it }
         assertTrue(forbiddenStockResult?.isFailure == true)
         assertEquals(10, managerVm.uiState.value.allProducts.first { it.id == managerOwnedProd.id }.stockQuantity)
+
+        // Manager adjusts ownProd stock 5 -> 8 -> succeeds AND records immutable audit log
+        var managerStockResult: Result<Unit>? = null
+        managerVm.adjustProductStock(ownProd, 8, "جرد سريع") { managerStockResult = it }
+        assertTrue(managerStockResult?.isSuccess == true)
+        assertEquals(8, managerVm.uiState.value.allProducts.first { it.id == ownProd.id }.stockQuantity)
+        assertEquals(1, managerVm.uiState.value.stockAdjustments.size)
+        val audit = managerVm.uiState.value.stockAdjustments.single()
+        assertEquals(ownProd.name, audit.productName)
+        assertEquals(5, audit.previousQuantity)
+        assertEquals(8, audit.newQuantity)
+        assertEquals(3, audit.delta)
+        assertTrue(audit.adjustedByName.contains("المدير"))
+        assertTrue(audit.createdAtMillis > 0L)
+        // Cashier NEVER receives stock adjustment audit logs
+        assertTrue(cashier1Vm.uiState.value.stockAdjustments.isEmpty())
 
         // 2. Cashier 1 sells 1 unit of "شاحن سريع اختبار" (200 ر.ي cash)
         assertNull(cashier1Vm.activeReceipt.value)
@@ -1218,6 +1242,7 @@ class ShopRbacSecurityTest {
         private val _supplierPayments = MutableStateFlow<List<SupplierPaymentEntity>>(emptyList())
         private val _cashHandovers = MutableStateFlow<List<CashHandover>>(emptyList())
         private val _categories = MutableStateFlow<List<ShopCategory>>(emptyList())
+        private val _stockAdjustments = MutableStateFlow<List<StockAdjustment>>(emptyList())
         var failNextUploadMessage: String? = null
         var nextSyntheticCloudUrl: String? = null
 
@@ -1258,6 +1283,9 @@ class ShopRbacSecurityTest {
             }
 
             override val shopCategories: Flow<List<ShopCategory>> = _categories.asStateFlow()
+
+            override val stockAdjustments: Flow<List<StockAdjustment>> =
+                if (role.canManageInventory) _stockAdjustments.asStateFlow() else MutableStateFlow(emptyList())
 
             override val allSales: Flow<List<SaleEntity>> =
                 if (role.canViewProfits) {
@@ -1314,7 +1342,8 @@ class ShopRbacSecurityTest {
                 product: ProductEntity,
                 previousImagePath: String?,
                 pickedPhotoUri: Uri?,
-                removeExistingPhoto: Boolean
+                removeExistingPhoto: Boolean,
+                adjustedByName: String
             ): Result<Unit> {
                 if (!role.canManageInventory) return Result.failure(SecurityException("denied"))
                 val cleanBarcode = product.barcode.trim()
@@ -1339,7 +1368,29 @@ class ShopRbacSecurityTest {
                 )
                 val list = _products.value.toMutableList()
                 val idx = list.indexOfFirst { it.id == id }
-                if (idx >= 0) list[idx] = publicProduct else list.add(0, publicProduct)
+                if (idx >= 0) {
+                    val prevQty = list[idx].stockQuantity
+                    list[idx] = publicProduct
+                    if (prevQty != publicProduct.stockQuantity) {
+                        _stockAdjustments.value = listOf(
+                            StockAdjustment(
+                                id = "adj_${idGen.incrementAndGet()}",
+                                productId = id,
+                                productDocId = id.toString(),
+                                productName = publicProduct.name,
+                                previousQuantity = prevQty,
+                                newQuantity = publicProduct.stockQuantity,
+                                delta = publicProduct.stockQuantity - prevQty,
+                                adjustedByUid = userId,
+                                adjustedByName = adjustedByName.ifBlank { "المدير" },
+                                reason = "تعديل من شاشة تعديل المنتج",
+                                createdAtMillis = System.currentTimeMillis()
+                            )
+                        ) + _stockAdjustments.value
+                    }
+                } else {
+                    list.add(0, publicProduct)
+                }
                 _costs.value = _costs.value + (id to product.wholesalePrice)
                 _products.value = list
                 return Result.success(Unit)
@@ -1380,16 +1431,46 @@ class ShopRbacSecurityTest {
                 return Result.success(Unit)
             }
 
-            override suspend fun updateCashierOwnProductStock(productId: Long, newStockQuantity: Int): Result<Unit> {
+            override suspend fun adjustProductStock(
+                productId: Long,
+                newStockQuantity: Int,
+                adjustedByName: String,
+                reason: String
+            ): Result<Unit> {
+                if (role != UserRole.MANAGER) {
+                    return Result.failure(SecurityException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير"))
+                }
                 val current = _products.value.firstOrNull { it.id == productId }
                     ?: return Result.failure(IllegalArgumentException("missing"))
-                if (role != UserRole.MANAGER && current.addedBy != userId) {
-                    return Result.failure(SecurityException("denied"))
-                }
-                _products.value = _products.value.map {
-                    if (it.id == productId) it.copy(stockQuantity = newStockQuantity.coerceAtLeast(0)) else it
+                val next = newStockQuantity.coerceAtLeast(0)
+                if (current.stockQuantity != next) {
+                    _products.value = _products.value.map {
+                        if (it.id == productId) it.copy(stockQuantity = next) else it
+                    }
+                    _stockAdjustments.value = listOf(
+                        StockAdjustment(
+                            id = "adj_${idGen.incrementAndGet()}",
+                            productId = productId,
+                            productDocId = productId.toString(),
+                            productName = current.name,
+                            previousQuantity = current.stockQuantity,
+                            newQuantity = next,
+                            delta = next - current.stockQuantity,
+                            adjustedByUid = userId,
+                            adjustedByName = adjustedByName.ifBlank { "المدير" },
+                            reason = reason,
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    ) + _stockAdjustments.value
                 }
                 return Result.success(Unit)
+            }
+
+            override suspend fun updateCashierOwnProductStock(productId: Long, newStockQuantity: Int): Result<Unit> {
+                if (role != UserRole.MANAGER) {
+                    return Result.failure(SecurityException("تعديل الكمية من صلاحيات الإدارة، يرجى مراجعة المدير"))
+                }
+                return adjustProductStock(productId, newStockQuantity, "المدير", "تعديل سريع للكمية")
             }
 
             override suspend fun deleteProduct(product: ProductEntity): Result<Unit> {
@@ -1631,5 +1712,34 @@ class ShopRbacSecurityTest {
                 return Result.success(Unit)
             }
         }
+    }
+
+    @Test
+    fun unifiedShopCategories_excludesAllChipAndSyncsAcrossManagerAndCashier() = runTest {
+        val backend = FakeShopBackend()
+        val managerVm = StoreViewModel(
+            repository = backend.forRole(UserRole.MANAGER, "manager-uid-1"),
+            shopSession = managerSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+        val cashierVm = StoreViewModel(
+            repository = backend.forRole(UserRole.CASHIER, "cashier-uid-2"),
+            shopSession = cashierSession,
+            imageStorage = null,
+            isOnlineFlow = MutableStateFlow(true),
+            devicePinLock = null
+        )
+
+        managerVm.addShopCategory("الكل")
+        managerVm.addShopCategory("ألعاب أطفال")
+        cashierVm.addShopCategory("أدوات مكتبية")
+
+        val expected = listOf("ألعاب أطفال", "أدوات مكتبية")
+        assertEquals(expected, managerVm.uiState.value.shopCategories)
+        assertEquals(expected, cashierVm.uiState.value.shopCategories)
+        assertFalse(managerVm.uiState.value.shopCategories.contains("الكل"))
+        assertFalse(cashierVm.uiState.value.shopCategories.contains("الكل"))
     }
 }
