@@ -701,6 +701,8 @@ fun AlmasnaaStoreApp(
             showSoldProductsScreen -> {
                 SoldProductsScreen(
                     uiState = uiState,
+                    isManager = activeRole == UserRole.MANAGER,
+                    currentUserDisplayName = shopSession.displayName.ifBlank { shopSession.email },
                     onBackClick = { showSoldProductsScreen = false }
                 )
             }

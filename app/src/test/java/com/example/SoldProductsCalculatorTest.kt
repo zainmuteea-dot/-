@@ -141,4 +141,130 @@ class SoldProductsCalculatorTest {
         assertEquals(4, all.items.size)
         assertEquals(40.0, all.totalProfit, 0.01)
     }
+
+    @Test
+    fun tracksCashierBreakdown_filtersByCashier_andProtectsCashierNamesForNonManagers() {
+        val now = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 19, 14, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val pen = ProductEntity(
+            id = 1L,
+            name = "قلم حبر",
+            category = "أدوات مكتبية",
+            wholesalePrice = 80.0,
+            retailPrice = 100.0,
+            stockQuantity = 10,
+            barcode = "111"
+        )
+        val sales = listOf(
+            SaleEntity(id = 1, productId = 1, productName = "قلم حبر", quantitySold = 2, unitWholesalePrice = 80.0, unitRetailPrice = 100.0, totalAmount = 200.0, totalProfit = 40.0, cashierName = "الكاشير (أحمد)", soldAt = now - 60_000),
+            SaleEntity(id = 2, productId = 1, productName = "قلم حبر", quantitySold = 1, unitWholesalePrice = 80.0, unitRetailPrice = 100.0, totalAmount = 100.0, totalProfit = 20.0, cashierName = "الكاشير (أحمد)", soldAt = now),
+            SaleEntity(id = 3, productId = 1, productName = "قلم حبر", quantitySold = 2, unitWholesalePrice = 80.0, unitRetailPrice = 100.0, totalAmount = 200.0, totalProfit = 40.0, cashierName = "الكاشير (محمد)", soldAt = now - 30_000)
+        )
+
+        // Manager sees all cashiers individually: أحمد (3), محمد (2)
+        val managerOptions = SoldProductsCalculator.buildCashierFilterOptions(
+            sales = sales,
+            isManager = true,
+            currentUserDisplayName = "زين",
+            currentUserSellerLabel = "المدير (زين)"
+        )
+        assertEquals(listOf("أحمد", "محمد"), managerOptions.map { it.displayName })
+
+        val managerReport = SoldProductsCalculator.calculate(
+            sales = sales,
+            products = listOf(pen),
+            period = SoldPeriodFilter.ALL,
+            searchQuery = "",
+            nowMillis = now,
+            isManager = true,
+            currentCashierKey = SoldProductsCalculator.normalizeCashierKey("زين")
+        )
+        val breakdown = managerReport.items.single().cashierBreakdown
+        assertEquals(listOf("أحمد", "محمد"), breakdown.map { it.displayName })
+        assertEquals(listOf(3, 2), breakdown.map { it.quantitySold })
+        assertEquals(3, managerReport.items.single().sales.size)
+
+        // Filtering by أحمد updates totals cleanly
+        val ahmedKey = SoldProductsCalculator.normalizeCashierKey("أحمد")
+        val ahmedOnly = SoldProductsCalculator.calculate(
+            sales = sales,
+            products = listOf(pen),
+            period = SoldPeriodFilter.ALL,
+            searchQuery = "",
+            nowMillis = now,
+            cashierFilterKey = ahmedKey,
+            isManager = true,
+            currentCashierKey = SoldProductsCalculator.normalizeCashierKey("زين")
+        )
+        assertEquals(3, ahmedOnly.totalQuantitySold)
+        assertEquals(300.0, ahmedOnly.totalSalesAmount, 0.01)
+        assertEquals(60.0, ahmedOnly.totalProfit, 0.01)
+        assertEquals(2, ahmedOnly.items.single().sales.size)
+
+        // Cashier sees only own filter chip and own name in breakdown
+        val cashierOptions = SoldProductsCalculator.buildCashierFilterOptions(
+            sales = sales,
+            isManager = false,
+            currentUserDisplayName = "أحمد",
+            currentUserSellerLabel = "الكاشير (أحمد)"
+        )
+        assertEquals(listOf("أحمد"), cashierOptions.map { it.displayName })
+        assertTrue(cashierOptions.single().isCurrentUser)
+
+        val cashierViewAll = SoldProductsCalculator.calculate(
+            sales = sales,
+            products = listOf(pen),
+            period = SoldPeriodFilter.ALL,
+            searchQuery = "",
+            nowMillis = now,
+            isManager = false,
+            currentCashierKey = ahmedKey
+        )
+        val cashierBreakdown = cashierViewAll.items.single().cashierBreakdown
+        assertEquals(listOf("أحمد", "بقية الكاشيرين"), cashierBreakdown.map { it.displayName })
+        assertEquals(listOf(3, 2), cashierBreakdown.map { it.quantitySold })
+        assertEquals(5, cashierViewAll.totalQuantitySold)
+    }
+
+    @Test
+    fun remainingProducts_sortsLowestFirst_computesWholesaleValue_andHandlesOutOfStock() {
+        val products = listOf(
+            ProductEntity(id = 1, name = "كبير", category = "عام", wholesalePrice = 100.0, retailPrice = 150.0, stockQuantity = 20, barcode = "B1"),
+            ProductEntity(id = 2, name = "نفد", category = "عام", wholesalePrice = 50.0, retailPrice = 80.0, stockQuantity = 0, barcode = "B2"),
+            ProductEntity(id = 3, name = "قليل", category = "عام", wholesalePrice = 200.0, retailPrice = 250.0, stockQuantity = 2, barcode = "B3"),
+            ProductEntity(id = 4, name = "وسط", category = "عام", wholesalePrice = 100.0, retailPrice = 140.0, stockQuantity = 5, barcode = "B4")
+        )
+
+        val hidden = com.example.data.model.RemainingProductsCalculator.calculate(
+            products = products,
+            searchQuery = "",
+            includeOutOfStock = false
+        )
+        assertEquals(listOf("قليل", "وسط", "كبير"), hidden.items.map { it.productName })
+        assertEquals(3, hidden.inStockProductCount)
+        assertEquals(1, hidden.outOfStockProductCount)
+        assertEquals(27, hidden.totalRemainingQuantity)
+        // 2*200 + 5*100 + 20*100 = 400 + 500 + 2000 = 2900
+        assertEquals(2900.0, hidden.totalRemainingWholesaleValue, 0.01)
+
+        val shown = com.example.data.model.RemainingProductsCalculator.calculate(
+            products = products,
+            searchQuery = "",
+            includeOutOfStock = true
+        )
+        assertEquals(listOf("قليل", "وسط", "كبير", "نفد"), shown.items.map { it.productName })
+        assertTrue(shown.items.last().isOutOfStock)
+
+        val byBarcode = com.example.data.model.RemainingProductsCalculator.calculate(
+            products = products,
+            searchQuery = "B3",
+            includeOutOfStock = true
+        )
+        assertEquals(listOf("قليل"), byBarcode.items.map { it.productName })
+        assertEquals(50.0, byBarcode.items.single().unitProfit, 0.01)
+        assertEquals(400.0, byBarcode.items.single().remainingWholesaleValue, 0.01)
+    }
 }
