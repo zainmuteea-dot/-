@@ -540,13 +540,13 @@ fun SalesScreen(
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         contentPadding = PaddingValues(
-                            start = 14.dp,
-                            end = 14.dp,
+                            start = 10.dp,
+                            end = 10.dp,
                             top = 6.dp,
-                            bottom = 16.dp
+                            bottom = 12.dp
                         ),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxSize()
                             .testTag("cashier_products_grid")

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -46,6 +47,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -79,6 +81,10 @@ enum class CashierFilterCategory(val label: String) {
     }
 }
 
+private val CompactCardHeight = 196.dp
+private val CompactImageHeight = 76.dp
+private val CompactButtonHeight = 38.dp
+
 @Composable
 fun CashierProductCard(
     product: ProductEntity,
@@ -90,33 +96,39 @@ fun CashierProductCard(
 ) {
     val isOutOfStock = product.stockQuantity <= 0
     val isInCart = cartLine != null && cartLine.quantity > 0
-    val cardBorderColor = when {
-        isInCart -> BrandOrange
-        else -> BrandOutline
+    val cardBorderColor = if (isInCart) BrandOrange else BrandOutline
+
+    val effectiveWholesale = if (product.wholesalePrice > 0.0) {
+        product.wholesalePrice
+    } else {
+        product.wholesaleSalePrice
     }
+    val unitProfit = product.retailPrice - effectiveWholesale
+    val isNegativeProfit = unitProfit < 0.0
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(16.dp),
         color = BrandSurface,
         border = BorderStroke(if (isInCart) 1.5.dp else 1.dp, cardBorderColor),
-        shadowElevation = if (isOutOfStock) 0.dp else if (isInCart) 5.dp else 2.dp,
+        shadowElevation = if (isOutOfStock) 0.dp else if (isInCart) 4.dp else 1.dp,
         modifier = modifier
             .fillMaxWidth()
-            .alpha(if (isOutOfStock) 0.52f else 1f)
+            .height(CompactCardHeight)
+            .alpha(if (isOutOfStock) 0.56f else 1f)
             .testTag("cashier_product_card_${product.id}")
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .fillMaxSize()
+                .padding(7.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top Product Photo Area
+            // 1. Short fixed-height cropped photo + overlaid stock & cart badges
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(114.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .height(CompactImageHeight)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(BrandBackground),
                 contentAlignment = Alignment.Center
             ) {
@@ -164,14 +176,14 @@ fun CashierProductCard(
                                 Surface(
                                     shape = CircleShape,
                                     color = BrandBlueTint.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(52.dp)
+                                    modifier = Modifier.size(38.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = fallbackIcon,
                                             contentDescription = null,
                                             tint = BrandBlue.copy(alpha = 0.5f),
-                                            modifier = Modifier.size(26.dp)
+                                            modifier = Modifier.size(20.dp)
                                         )
                                     }
                                 }
@@ -182,14 +194,14 @@ fun CashierProductCard(
                                 Surface(
                                     shape = CircleShape,
                                     color = BrandBlueTint,
-                                    modifier = Modifier.size(56.dp)
+                                    modifier = Modifier.size(40.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = fallbackIcon,
                                             contentDescription = product.name,
                                             tint = BrandBlue,
-                                            modifier = Modifier.size(30.dp)
+                                            modifier = Modifier.size(22.dp)
                                         )
                                     }
                                 }
@@ -201,28 +213,36 @@ fun CashierProductCard(
                     Surface(
                         shape = CircleShape,
                         color = BrandBlueTint,
-                        modifier = Modifier.size(56.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = fallbackIcon,
                                 contentDescription = product.name,
                                 tint = BrandBlue,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                 }
 
-                // Floating Cart Count Badge (Orange)
+                // Overlaid Stock Pill (bottom-end corner of the image)
+                CashierStockPill(
+                    stockQuantity = product.stockQuantity,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                )
+
+                // Floating Cart Count Badge (Orange, top-start corner)
                 if (isInCart && cartLine != null) {
                     Surface(
                         shape = RoundedCornerShape(99.dp),
                         color = BrandOrange,
-                        shadowElevation = 3.dp,
+                        shadowElevation = 2.dp,
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(6.dp)
+                            .padding(4.dp)
                             .testTag("cashier_card_badge_${product.id}")
                     ) {
                         val badgeLabel = when {
@@ -232,104 +252,110 @@ fun CashierProductCard(
                         }
                         Text(
                             text = badgeLabel,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 10.sp
+                            ),
                             color = Color.White,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
 
-            // Product Title (Navy #0B2A5B)
-            Text(
-                text = product.name,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                color = BrandNavy,
-                maxLines = 2,
-                minLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            // 2. Single-line Product Title (uniform height, ellipsized)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(18.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    text = product.name,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        lineHeight = 15.sp
+                    ),
+                    color = BrandNavy,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-            // Selling Price, Wholesale Price & Profit (visible to BOTH Manager & Cashier)
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // 3. Prominent Retail Price + compact single-line Wholesale & Profit below it
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(20.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
-                        text = "سعر البيع",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BrandMutedText,
-                        maxLines = 1
-                    )
-                    Text(
                         text = FormatUtils.formatCurrency(product.retailPrice),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            lineHeight = 16.sp
+                        ),
                         color = BrandOrange,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                val effectiveWholesale = if (product.wholesalePrice > 0.0) {
-                    product.wholesalePrice
-                } else {
-                    product.wholesaleSalePrice
-                }
-                val unitProfit = product.retailPrice - effectiveWholesale
-                val isNegativeProfit = unitProfit < 0.0
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("cashier_card_wholesale_price_${product.id}"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .height(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "الجملة:",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = BrandMutedText,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = FormatUtils.formatCurrency(effectiveWholesale),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        text = "جملة ${FormatUtils.formatNumber(effectiveWholesale)}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp
+                        ),
                         color = BrandBlue,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("cashier_card_profit_${product.id}"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "الربح:",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isNegativeProfit) AlertError else BrandMutedText,
-                        maxLines = 1
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cashier_card_wholesale_price_${product.id}")
                     )
                     Text(
-                        text = FormatUtils.formatCurrency(unitProfit),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        text = "•",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = BrandMutedText
+                    )
+                    Text(
+                        text = "ربح ${FormatUtils.formatNumber(unitProfit)}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            lineHeight = 12.sp
+                        ),
                         color = if (isNegativeProfit) AlertError else BrandNavy,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cashier_card_profit_${product.id}")
                     )
                 }
             }
 
-            // Available Stock Badge Pill
-            CashierStockPill(stockQuantity = product.stockQuantity)
-
-            // Bottom Action Area: 50/50 Row — "إضافة" (or Stepper) & "بيع" (Direct Single-Unit Sale)
+            // 4. Compact 50/50 Action Row: "إضافة" (or Stepper) & "بيع" (Direct Single-Unit Sale)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(CompactButtonHeight),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 when {
@@ -337,20 +363,23 @@ fun CashierProductCard(
                         Button(
                             onClick = {},
                             enabled = false,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 disabledContainerColor = AlertError.copy(alpha = 0.14f),
                                 disabledContentColor = AlertError
                             ),
-                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .fillMaxHeight()
                                 .testTag("cashier_out_of_stock_${product.id}")
                         ) {
                             Text(
                                 text = "نفد",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                ),
                                 maxLines = 1
                             )
                         }
@@ -358,12 +387,12 @@ fun CashierProductCard(
 
                     isInCart && cartLine != null -> {
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = BrandOrangeTint,
                             border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .fillMaxHeight()
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxSize(),
@@ -374,18 +403,22 @@ fun CashierProductCard(
                                     onClick = onDecrementClick,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .fillMaxHeight()
                                         .testTag("cashier_card_dec_${product.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Remove,
                                         contentDescription = "إنقاص الكمية",
                                         tint = BrandNavy,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                                 Text(
                                     text = "${cartLine.quantity}",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 12.sp
+                                    ),
                                     color = BrandNavy,
                                     maxLines = 1
                                 )
@@ -393,13 +426,14 @@ fun CashierProductCard(
                                     onClick = onAddClick,
                                     modifier = Modifier
                                         .weight(1f)
+                                        .fillMaxHeight()
                                         .testTag("cashier_card_inc_${product.id}")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Add,
                                         contentDescription = "زيادة الكمية",
                                         tint = BrandOrange,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
                             }
@@ -409,26 +443,29 @@ fun CashierProductCard(
                     else -> {
                         Button(
                             onClick = onAddClick,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = BrandOrange,
                                 contentColor = Color.White
                             ),
-                            contentPadding = PaddingValues(horizontal = 4.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .fillMaxHeight()
                                 .testTag("cashier_sell_button_${product.id}")
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.ShoppingCart,
                                 contentDescription = null,
-                                modifier = Modifier.size(15.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
                                 text = "إضافة",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                ),
                                 maxLines = 1
                             )
                         }
@@ -438,28 +475,31 @@ fun CashierProductCard(
                 Button(
                     onClick = onDirectSellClick,
                     enabled = !isOutOfStock,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = BrandBlue,
                         contentColor = Color.White,
                         disabledContainerColor = BrandBlueTint,
                         disabledContentColor = BrandMutedText
                     ),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .fillMaxHeight()
                         .testTag("cashier_direct_sell_button_${product.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Filled.PointOfSale,
                         contentDescription = null,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(13.dp)
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(
                         text = "بيع",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp
+                        ),
                         maxLines = 1
                     )
                 }
@@ -476,36 +516,37 @@ fun CashierStockPill(
     val isOut = stockQuantity <= 0
     val isLow = stockQuantity in 1..4
     val bgColor = when {
-        isOut -> AlertError.copy(alpha = 0.14f)
-        isLow -> WarningAmber.copy(alpha = 0.16f)
-        else -> BrandBlueTint
-    }
-    val contentColor = when {
-        isOut -> AlertError
-        isLow -> WarningAmber
-        else -> BrandNavy
+        isOut -> AlertError.copy(alpha = 0.94f)
+        isLow -> WarningAmber.copy(alpha = 0.95f)
+        else -> BrandNavy.copy(alpha = 0.86f)
     }
 
     Surface(
         shape = RoundedCornerShape(99.dp),
         color = bgColor,
+        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.65f)),
+        shadowElevation = 2.dp,
         modifier = modifier
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = Icons.Filled.Inventory2,
                 contentDescription = null,
-                tint = if (isOut) AlertError else if (isLow) WarningAmber else BrandBlue,
-                modifier = Modifier.size(13.dp)
+                tint = Color.White,
+                modifier = Modifier.size(10.dp)
             )
             Text(
-                text = if (isOut) "نفد" else "المتوفر: $stockQuantity",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = contentColor,
+                text = if (isOut) "نفد" else "متوفر: $stockQuantity",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp
+                ),
+                color = Color.White,
                 maxLines = 1
             )
         }
