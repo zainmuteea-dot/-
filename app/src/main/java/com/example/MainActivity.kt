@@ -111,6 +111,7 @@ import com.example.ui.dialogs.SellProductDialog
 import com.example.ui.dialogs.SupplierDebtFormDialog
 import com.example.ui.dialogs.SupplierFormDialog
 import com.example.ui.screens.AddProductScreen
+import com.example.ui.screens.SoldProductsScreen
 import com.example.ui.screens.AiAssistantScreen
 import com.example.ui.screens.CashierHandoverScreen
 import com.example.ui.screens.CashierStatementScreen
@@ -595,6 +596,7 @@ fun AlmasnaaStoreApp(
 
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showManagerHandoversScreen by remember { mutableStateOf(false) }
+    var showSoldProductsScreen by remember { mutableStateOf(false) }
     var showProductForm by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -617,16 +619,20 @@ fun AlmasnaaStoreApp(
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
 
-    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen) {
+    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen) {
+        showSoldProductsScreen = false
+    }
+
+    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen) {
         showManagerHandoversScreen = false
     }
 
-    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen) {
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen) {
         showSuppliersScreen = false
     }
 
     BackHandler(
-        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen &&
+        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -689,6 +695,13 @@ fun AlmasnaaStoreApp(
                         editingProduct = null
                     },
                     onShowMessage = viewModel::showStatusMessage
+                )
+            }
+
+            showSoldProductsScreen -> {
+                SoldProductsScreen(
+                    uiState = uiState,
+                    onBackClick = { showSoldProductsScreen = false }
                 )
             }
 
@@ -951,6 +964,9 @@ fun AlmasnaaStoreApp(
                                                     } else {
                                                         viewModel.showStatusMessage("البيع متاح للمدير أو الكاشير فقط")
                                                     }
+                                                },
+                                                onOpenSoldProductsClick = {
+                                                    showSoldProductsScreen = true
                                                 }
                                             )
                                         }
@@ -980,7 +996,10 @@ fun AlmasnaaStoreApp(
                                                     viewModel.showStatusMessage("الحذف متاح للمدير فقط")
                                                 }
                                             },
-                                            canDeleteRecords = activeRole.canDeleteRecords
+                                            canDeleteRecords = activeRole.canDeleteRecords,
+                                            onOpenSoldProductsClick = {
+                                                showSoldProductsScreen = true
+                                            }
                                         )
                                     }
 

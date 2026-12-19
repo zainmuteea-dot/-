@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -75,6 +77,7 @@ fun InventoryScreen(
     onEditProductClick: (ProductEntity) -> Unit,
     onDeleteProductClick: (ProductEntity) -> Unit,
     onSellProductClick: (ProductEntity) -> Unit,
+    onOpenSoldProductsClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -139,18 +142,52 @@ fun InventoryScreen(
                 )
             }
 
-            // Category Filter Chips (Single unified source of truth matching Add/Edit Product & SalesScreen)
+            // Category Filter Chips + "المباعة" Button right alongside categories
             item {
                 val allSelected = uiState.selectedCategoryFilterName == null &&
                     uiState.selectedFilter == CategoryFilter.ALL
                 val lowStockSelected = uiState.selectedCategoryFilterName == null &&
                     uiState.selectedFilter == CategoryFilter.LOW_STOCK
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("inventory_category_filter_row")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Surface(
+                        onClick = onOpenSoldProductsClick,
+                        shape = RoundedCornerShape(12.dp),
+                        color = com.example.ui.theme.BrandOrange,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("open_sold_products_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                                contentDescription = "المباعة",
+                                tint = androidx.compose.ui.graphics.Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "المباعة",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = androidx.compose.ui.graphics.Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("inventory_category_filter_row")
+                    ) {
                     item(key = "inv_filter_all") {
                         FilterChip(
                             selected = allSelected,
@@ -230,6 +267,7 @@ fun InventoryScreen(
                             ),
                             modifier = Modifier.testTag("filter_low_stock")
                         )
+                    }
                     }
                 }
             }

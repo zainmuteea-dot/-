@@ -108,7 +108,8 @@ fun SalesScreen(
     ) -> Unit,
     onOpenReceipt: (InvoiceWithItems) -> Unit = {},
     onDeleteInvoice: (Long) -> Unit,
-    canDeleteRecords: Boolean = true
+    canDeleteRecords: Boolean = true,
+    onOpenSoldProductsClick: () -> Unit = {}
 ) {
     val view = LocalView.current
     var searchQuery by remember { mutableStateOf("") }
@@ -172,14 +173,16 @@ fun SalesScreen(
                 onOpenHistory = { showHistoryDialog = true }
             )
 
-            // 1.5 Unified Shop-Wide Today's Profit & Sales Strip (Identical for Manager & ALL Cashiers)
+            // 1.5 Unified Shop-Wide Today's Profit & Sales Strip + "المباعة" Shortcut (Identical for Manager & ALL Cashiers)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
+                    onClick = onOpenSoldProductsClick,
                     shape = RoundedCornerShape(14.dp),
                     color = BrandBlueTint,
                     border = BorderStroke(1.dp, BrandBlue.copy(alpha = 0.25f)),
@@ -188,19 +191,19 @@ fun SalesScreen(
                         .testTag("sales_today_profit_card")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.TrendingUp,
                             contentDescription = "ربح اليوم",
                             tint = BrandBlue,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "ربح اليوم: ${FormatUtils.formatCurrency(uiState.financialReport.todayProfit)}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                             color = BrandNavy,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -208,6 +211,7 @@ fun SalesScreen(
                     }
                 }
                 Surface(
+                    onClick = onOpenSoldProductsClick,
                     shape = RoundedCornerShape(14.dp),
                     color = BrandOrangeTint,
                     border = BorderStroke(1.dp, BrandOrange.copy(alpha = 0.25f)),
@@ -216,22 +220,49 @@ fun SalesScreen(
                         .testTag("sales_today_revenue_card")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Payments,
                             contentDescription = "مبيعات اليوم",
                             tint = BrandOrange,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
                             text = "مبيعات اليوم: ${FormatUtils.formatCurrency(uiState.financialReport.todayRevenue)}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
                             color = BrandNavy,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Surface(
+                    onClick = onOpenSoldProductsClick,
+                    shape = RoundedCornerShape(14.dp),
+                    color = BrandNavy,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("sales_open_sold_products_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                            contentDescription = "المباعة",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "المباعة",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            maxLines = 1
                         )
                     }
                 }

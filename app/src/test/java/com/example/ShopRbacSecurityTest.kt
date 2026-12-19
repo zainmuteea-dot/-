@@ -172,9 +172,12 @@ class ShopRbacSecurityTest {
         assertEquals(300.0, cashierVm.uiState.value.financialReport.todayRevenue, 0.01)
         assertEquals(100.0, managerVm.uiState.value.financialReport.todayProfit, 0.01)
         assertEquals(300.0, managerVm.uiState.value.financialReport.todayRevenue, 0.01)
-        // Full profit ledger remains gated behind canViewProfits
+        // Full profit ledger remains gated behind canViewProfits, while shopSales matches for "المباعة"
         assertEquals(0.0, cashierVm.uiState.value.totalRealizedProfit, 0.01)
         assertTrue(cashierVm.uiState.value.allSales.isEmpty())
+        assertEquals(managerVm.uiState.value.shopSales.size, cashierVm.uiState.value.shopSales.size)
+        assertEquals(1, cashierVm.uiState.value.shopSales.size)
+        assertEquals(100.0, cashierVm.uiState.value.shopSales.single().totalProfit, 0.01)
 
         // Manager sees the Cashier's sale with accurate realized profit
         val recordedSale = managerVm.uiState.value.allSales.single()

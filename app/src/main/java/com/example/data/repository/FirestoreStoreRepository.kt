@@ -234,6 +234,11 @@ class FirestoreStoreRepository(
             if (snap.metadata.hasPendingWrites()) markPending(true)
             val productWholesaleById = latestProducts.associate { it.id to it.wholesalePrice }
             snap.documents.mapNotNull { doc ->
+                val status = (doc.get("status") as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                val isCancelled = (doc.get("isCancelled") as? Boolean) == true ||
+                    (doc.get("isReturned") as? Boolean) == true ||
+                    status == "cancelled" || status == "canceled" || status == "returned"
+                if (isCancelled) return@mapNotNull null
                 val sale = doc.toSaleEntity() ?: return@mapNotNull null
                 // Enrich legacy 0-cost sales using product_costs or unified product wholesalePrice.
                 if (sale.unitWholesalePrice <= 0.0 && sale.totalProfit == 0.0) {
