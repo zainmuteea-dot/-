@@ -142,6 +142,7 @@ data class StoreUiState(
     val totalInvoicesRevenue: Double = 0.0,
     val searchQuery: String = "",
     val selectedFilter: CategoryFilter = CategoryFilter.ALL,
+    val selectedCategoryFilterName: String? = null,
     val inventoryViewMode: InventoryViewMode = InventoryViewMode.CARDS,
     val showPaidDebts: Boolean = false,
     val suppliersWithDebts: List<SupplierWithDebts> = emptyList(),
@@ -221,6 +222,7 @@ class StoreViewModel(
 
     private val _searchQuery = MutableStateFlow("")
     private val _selectedFilter = MutableStateFlow(CategoryFilter.ALL)
+    private val _selectedCategoryFilterName = MutableStateFlow<String?>(null)
     private val _inventoryViewMode = MutableStateFlow(InventoryViewMode.CARDS)
     private val _showPaidDebts = MutableStateFlow(false)
 
@@ -347,6 +349,7 @@ class StoreViewModel(
     private data class FilterInputs(
         val searchQuery: String,
         val selectedFilter: CategoryFilter,
+        val selectedCategoryFilterName: String?,
         val viewMode: InventoryViewMode,
         val showPaidDebts: Boolean,
         val syncStatus: CloudSyncStatus,
@@ -381,17 +384,21 @@ class StoreViewModel(
     )
 
     private val syncMetaFlow = combine(syncStatusFlow, _syncError) { status, err -> status to err }
+    private val categorySelectionFlow = combine(_selectedFilter, _selectedCategoryFilterName) { filter, catName ->
+        filter to catName
+    }
 
     private val filterInputsFlow = combine(
         _searchQuery,
-        _selectedFilter,
+        categorySelectionFlow,
         _inventoryViewMode,
         _showPaidDebts,
         syncMetaFlow
-    ) { query, filter, viewMode, showPaid, syncMeta ->
+    ) { query, categorySelection, viewMode, showPaid, syncMeta ->
         FilterInputs(
             searchQuery = query,
-            selectedFilter = filter,
+            selectedFilter = categorySelection.first,
+            selectedCategoryFilterName = categorySelection.second,
             viewMode = viewMode,
             showPaidDebts = showPaid,
             syncStatus = syncMeta.first,
@@ -487,8 +494,14 @@ class StoreViewModel(
         }
         val shopCategoryNames = mergedCategories.values.toList()
         val query = filters.searchQuery.trim()
+        val selectedCatName = filters.selectedCategoryFilterName?.trim()?.takeIf { it.isNotEmpty() }
         val filtered = products.filter { product ->
-            val matchesFilter = filters.selectedFilter.matches(product.category, product.stockQuantity)
+            val matchesFilter = if (selectedCatName != null) {
+                product.categoryDisplayLabel.equals(selectedCatName, ignoreCase = true) ||
+                    product.category.equals(selectedCatName, ignoreCase = true)
+            } else {
+                filters.selectedFilter.matches(product.category, product.stockQuantity)
+            }
             val matchesSearch = if (query.isEmpty()) true else {
                 product.name.contains(query, ignoreCase = true) ||
                     product.barcode.contains(query, ignoreCase = true) ||
@@ -617,6 +630,7 @@ class StoreViewModel(
             totalInvoicesRevenue = myCashierInvoices.sumOf { it.invoice.totalAmount },
             searchQuery = filters.searchQuery,
             selectedFilter = filters.selectedFilter,
+            selectedCategoryFilterName = filters.selectedCategoryFilterName,
             inventoryViewMode = filters.viewMode,
             showPaidDebts = filters.showPaidDebts,
             suppliersWithDebts = supplierSummary.suppliersWithDebts,
@@ -704,6 +718,7 @@ class StoreViewModel(
     private fun resetInventoryFilters() {
         _searchQuery.value = ""
         _selectedFilter.value = CategoryFilter.ALL
+        _selectedCategoryFilterName.value = null
     }
 
     // -------------------------------------------------------------------------
@@ -818,7 +833,15 @@ class StoreViewModel(
     }
 
     fun updateSearchQuery(query: String) { _searchQuery.value = query }
-    fun selectCategoryFilter(filter: CategoryFilter) { _selectedFilter.value = filter }
+    fun selectCategoryFilter(filter: CategoryFilter) {
+        _selectedFilter.value = filter
+        _selectedCategoryFilterName.value = null
+    }
+
+    fun selectInventoryCategoryName(categoryName: String?) {
+        _selectedCategoryFilterName.value = categoryName?.trim()?.takeIf { it.isNotEmpty() }
+        _selectedFilter.value = CategoryFilter.ALL
+    }
     fun setInventoryViewMode(mode: InventoryViewMode) { _inventoryViewMode.value = mode }
     fun setShowPaidDebts(show: Boolean) { _showPaidDebts.value = show }
 

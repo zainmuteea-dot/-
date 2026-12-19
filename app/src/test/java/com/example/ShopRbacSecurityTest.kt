@@ -1773,5 +1773,41 @@ class ShopRbacSecurityTest {
         assertEquals(expected, cashierVm.uiState.value.shopCategories)
         assertFalse(managerVm.uiState.value.shopCategories.contains("الكل"))
         assertFalse(cashierVm.uiState.value.shopCategories.contains("الكل"))
+
+        // Newly added custom category appears immediately and filters InventoryScreen
+        managerVm.addShopCategory("إكسسوارات")
+        assertTrue(managerVm.uiState.value.shopCategories.contains("إكسسوارات"))
+        assertTrue(cashierVm.uiState.value.shopCategories.contains("إكسسوارات"))
+
+        managerVm.saveProduct(
+            existingProduct = null,
+            name = "ساعة يد",
+            categoryName = "إكسسوارات",
+            wholesalePrice = 500.0,
+            retailPrice = 800.0,
+            stockQuantity = 5,
+            barcode = "1234567890001",
+            pickedPhotoUri = null,
+            removeExistingPhoto = false
+        )
+        managerVm.saveProduct(
+            existingProduct = null,
+            name = "سيارة أطفال",
+            categoryName = "ألعاب أطفال",
+            wholesalePrice = 300.0,
+            retailPrice = 500.0,
+            stockQuantity = 3,
+            barcode = "1234567890002",
+            pickedPhotoUri = null,
+            removeExistingPhoto = false
+        )
+
+        managerVm.selectInventoryCategoryName("إكسسوارات")
+        assertEquals(listOf("ساعة يد"), managerVm.uiState.value.filteredProducts.map { it.name })
+        assertEquals("إكسسوارات", managerVm.uiState.value.selectedCategoryFilterName)
+
+        managerVm.selectInventoryCategoryName(null)
+        assertEquals(2, managerVm.uiState.value.filteredProducts.size)
+        assertEquals(null, managerVm.uiState.value.selectedCategoryFilterName)
     }
 }

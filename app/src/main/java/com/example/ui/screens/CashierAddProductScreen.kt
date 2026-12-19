@@ -20,6 +20,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,8 +33,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -431,50 +431,49 @@ fun CashierAddProductScreen(
                     )
                 }
 
-                // Row 2: Unified Shop Categories in ONE Horizontally Scrollable Row + "+ جديد"
-                LazyRow(
+                // Row 2: ALL Inventory Categories wrapped automatically in rows + "+ جديد"
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("cashier_category_row"),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    item(key = "cashier_add_new_cat") {
-                        FilterChip(
+                    FilterChip(
+                        selected = false,
+                        onClick = { showAddCategoryDialog = true },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = "إضافة قسم جديد",
+                                tint = BrandOrange,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "جديد",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = BrandOrangeTint,
+                            labelColor = BrandOrange
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
                             selected = false,
-                            onClick = { showAddCategoryDialog = true },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Filled.Add,
-                                    contentDescription = "إضافة قسم جديد",
-                                    tint = BrandOrange,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = "جديد",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                containerColor = BrandOrangeTint,
-                                labelColor = BrandOrange
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = false,
-                                borderColor = BrandOrange.copy(alpha = 0.45f)
-                            ),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("cashier_add_category_button")
-                        )
-                    }
-                    itemsIndexed(availableCategories, key = { idx, c -> "$idx-$c" }) { index, catName ->
+                            borderColor = BrandOrange.copy(alpha = 0.45f)
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("cashier_add_category_button")
+                    )
+                    availableCategories.forEachIndexed { index, catName ->
                         val isSelected = selectedCategory.equals(catName, ignoreCase = true)
                         FilterChip(
                             selected = isSelected,

@@ -23,6 +23,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -40,8 +42,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -182,12 +182,20 @@ fun AddProductScreen(
             .filter { it.isNotEmpty() }
     }
 
-    // Single unified source of truth (never hardcoded; "الكل" is filter-only in SalesScreen)
-    val availableCategories = remember(shopCategories) {
-        shopCategories
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.equals("الكل", ignoreCase = true) }
-            .distinct()
+    // Single unified source of truth matching InventoryScreen & SalesScreen (never hardcoded; "الكل" is filter-only)
+    val availableCategories = remember(shopCategories, existingProduct?.categoryDisplayLabel) {
+        val merged = linkedMapOf<String, String>()
+        shopCategories.forEach { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isNotBlank() && !trimmed.equals("الكل", ignoreCase = true)) {
+                merged.putIfAbsent(trimmed.lowercase(), trimmed)
+            }
+        }
+        val currentProductCat = existingProduct?.categoryDisplayLabel?.trim().orEmpty()
+        if (currentProductCat.isNotBlank() && !currentProductCat.equals("الكل", ignoreCase = true)) {
+            merged.putIfAbsent(currentProductCat.lowercase(), currentProductCat)
+        }
+        merged.values.toList()
     }
 
     var name by remember(existingProduct?.id) { mutableStateOf(existingProduct?.name.orEmpty()) }
@@ -702,50 +710,49 @@ fun AddProductScreen(
                             }
                         }
 
-                        // Row 2: Categories in ONE Horizontally Scrollable Row + "+ جديد"
-                        LazyRow(
+                        // Row 2: ALL Inventory Categories wrapped automatically in rows + "+ جديد"
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("product_category_row"),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            item(key = "add_new_cat_chip") {
-                                FilterChip(
+                            FilterChip(
+                                selected = false,
+                                onClick = { showAddCategoryDialog = true },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Add,
+                                        contentDescription = "إضافة تصنيف جديد",
+                                        tint = BrandOrange,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = "جديد",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = BrandOrangeTint,
+                                    labelColor = BrandOrange
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
                                     selected = false,
-                                    onClick = { showAddCategoryDialog = true },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Filled.Add,
-                                            contentDescription = "إضافة تصنيف جديد",
-                                            tint = BrandOrange,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = "جديد",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = BrandOrangeTint,
-                                        labelColor = BrandOrange
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = false,
-                                        borderColor = BrandOrange.copy(alpha = 0.45f)
-                                    ),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("inline_add_category_button")
-                                )
-                            }
-                            itemsIndexed(availableCategories, key = { idx, c -> "$idx-$c" }) { index, catName ->
+                                    borderColor = BrandOrange.copy(alpha = 0.45f)
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("inline_add_category_button")
+                            )
+                            availableCategories.forEachIndexed { index, catName ->
                                 val isSelected = selectedCategory.equals(catName, ignoreCase = true)
                                 FilterChip(
                                     selected = isSelected,

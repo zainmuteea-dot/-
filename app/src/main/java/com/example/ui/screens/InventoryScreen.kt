@@ -69,6 +69,7 @@ fun InventoryScreen(
     onDismissSaleBanner: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onCategoryFilterSelected: (CategoryFilter) -> Unit,
+    onCategoryNameSelected: (String?) -> Unit = {},
     onViewModeChange: (InventoryViewMode) -> Unit,
     onAddProductClick: () -> Unit,
     onEditProductClick: (ProductEntity) -> Unit,
@@ -138,34 +139,56 @@ fun InventoryScreen(
                 )
             }
 
-            // Category Filter Chips
+            // Category Filter Chips (Single unified source of truth matching Add/Edit Product & SalesScreen)
             item {
+                val allSelected = uiState.selectedCategoryFilterName == null &&
+                    uiState.selectedFilter == CategoryFilter.ALL
+                val lowStockSelected = uiState.selectedCategoryFilterName == null &&
+                    uiState.selectedFilter == CategoryFilter.LOW_STOCK
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("inventory_category_filter_row")
                 ) {
-                    items(CategoryFilter.entries) { filter ->
-                        val isSelected = uiState.selectedFilter == filter
-                        val labelText = if (filter == CategoryFilter.LOW_STOCK && uiState.lowStockProducts.isNotEmpty()) {
-                            "${filter.arabicLabel} (${uiState.lowStockProducts.size})"
-                        } else {
-                            filter.arabicLabel
-                        }
+                    item(key = "inv_filter_all") {
                         FilterChip(
-                            selected = isSelected,
-                            onClick = { onCategoryFilterSelected(filter) },
+                            selected = allSelected,
+                            onClick = { onCategoryNameSelected(null) },
                             label = {
                                 Text(
-                                    text = labelText,
+                                    text = CategoryFilter.ALL.arabicLabel,
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = if (filter == CategoryFilter.LOW_STOCK) {
-                                    com.example.ui.theme.WarningAmber
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = allSelected,
+                                borderColor = MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier.testTag("filter_all")
+                        )
+                    }
+
+                    items(uiState.shopCategories, key = { "inv_cat_$it" }) { catName ->
+                        val isSelected = uiState.selectedCategoryFilterName.equals(catName, ignoreCase = true)
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = { onCategoryNameSelected(catName) },
+                            label = {
+                                Text(
+                                    text = catName,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                 containerColor = MaterialTheme.colorScheme.surface,
                                 labelColor = MaterialTheme.colorScheme.onSurface
@@ -175,7 +198,37 @@ fun InventoryScreen(
                                 selected = isSelected,
                                 borderColor = MaterialTheme.colorScheme.outline
                             ),
-                            modifier = Modifier.testTag("filter_${filter.name.lowercase()}")
+                            modifier = Modifier.testTag("inventory_filter_cat_$catName")
+                        )
+                    }
+
+                    item(key = "inv_filter_low_stock") {
+                        val labelText = if (uiState.lowStockProducts.isNotEmpty()) {
+                            "${CategoryFilter.LOW_STOCK.arabicLabel} (${uiState.lowStockProducts.size})"
+                        } else {
+                            CategoryFilter.LOW_STOCK.arabicLabel
+                        }
+                        FilterChip(
+                            selected = lowStockSelected,
+                            onClick = { onCategoryFilterSelected(CategoryFilter.LOW_STOCK) },
+                            label = {
+                                Text(
+                                    text = labelText,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = com.example.ui.theme.WarningAmber,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = lowStockSelected,
+                                borderColor = MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier.testTag("filter_low_stock")
                         )
                     }
                 }

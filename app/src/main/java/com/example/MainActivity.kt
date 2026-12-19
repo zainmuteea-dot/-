@@ -928,6 +928,7 @@ fun AlmasnaaStoreApp(
                                                 onDismissSaleBanner = viewModel::dismissSaleBanner,
                                                 onSearchQueryChange = viewModel::updateSearchQuery,
                                                 onCategoryFilterSelected = viewModel::selectCategoryFilter,
+                                                onCategoryNameSelected = viewModel::selectInventoryCategoryName,
                                                 onViewModeChange = viewModel::setInventoryViewMode,
                                                 onAddProductClick = {
                                                     editingProduct = null
