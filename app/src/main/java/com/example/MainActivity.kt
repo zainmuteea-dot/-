@@ -88,7 +88,10 @@ import com.example.data.local.SupplierDebtEntity
 import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.AppTab
+import com.example.data.model.CloudSyncStatus
 import com.example.data.model.DevicePinLockStorage
+import com.example.data.model.SaleNotificationPrefsStore
+import com.example.data.model.SaleNotificationsMapper
 import com.example.data.model.ShopResolutionState
 import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
@@ -107,6 +110,7 @@ import com.example.ui.dialogs.DebtFormDialog
 import com.example.ui.dialogs.ProductFormDialog
 import com.example.ui.dialogs.RecordDebtPaymentDialog
 import com.example.ui.dialogs.RecordSupplierPaymentDialog
+import com.example.ui.dialogs.SaleNotificationsSheet
 import com.example.ui.dialogs.SellProductDialog
 import com.example.ui.dialogs.SupplierDebtFormDialog
 import com.example.ui.dialogs.SupplierFormDialog
@@ -594,6 +598,65 @@ fun AlmasnaaStoreApp(
         viewModel.dismissUndoEvent()
     }
 
+    val context = LocalContext.current
+    val notificationPrefs = remember(context) { SaleNotificationPrefsStore(context) }
+    var notificationsInitialized by remember(shopSession.shopId, shopSession.userId) {
+        mutableStateOf(notificationPrefs.isInitialized(shopSession.shopId, shopSession.userId))
+    }
+    var readNotificationKeys by remember(shopSession.shopId, shopSession.userId) {
+        mutableStateOf(notificationPrefs.loadReadKeys(shopSession.shopId, shopSession.userId))
+    }
+    var clearedNotificationKeys by remember(shopSession.shopId, shopSession.userId) {
+        mutableStateOf(notificationPrefs.loadClearedKeys(shopSession.shopId, shopSession.userId))
+    }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
+    var highlightedUnreadKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val saleNotifications = remember(uiState.shopSales, uiState.allProducts, clearedNotificationKeys) {
+        SaleNotificationsMapper.buildNotifications(
+            sales = uiState.shopSales,
+            products = uiState.allProducts,
+            clearedKeys = clearedNotificationKeys
+        )
+    }
+
+    LaunchedEffect(uiState.shopSales, notificationsInitialized, uiState.syncStatus) {
+        if (!notificationsInitialized && (uiState.shopSales.isNotEmpty() || uiState.syncStatus == CloudSyncStatus.SYNCED)) {
+            val initialRead = uiState.shopSales
+                .asSequence()
+                .filter { it.quantitySold > 0 }
+                .map { SaleNotificationsMapper.notificationKey(it) }
+                .toSet()
+            readNotificationKeys = readNotificationKeys + initialRead
+            notificationsInitialized = true
+            notificationPrefs.saveReadKeys(
+                shopId = shopSession.shopId,
+                userId = shopSession.userId,
+                keys = readNotificationKeys,
+                initialized = true
+            )
+        }
+    }
+
+    val unreadNotificationsCount = remember(saleNotifications, readNotificationKeys, notificationsInitialized) {
+        if (!notificationsInitialized) 0 else SaleNotificationsMapper.countUnread(saleNotifications, readNotificationKeys)
+    }
+
+    val openNotificationsSheet: () -> Unit = {
+        val currentKeys = saleNotifications.map { it.key }.toSet()
+        highlightedUnreadKeys = currentKeys - readNotificationKeys
+        val mergedRead = readNotificationKeys + currentKeys
+        readNotificationKeys = mergedRead
+        notificationsInitialized = true
+        notificationPrefs.saveReadKeys(
+            shopId = shopSession.shopId,
+            userId = shopSession.userId,
+            keys = mergedRead,
+            initialized = true
+        )
+        showNotificationsSheet = true
+    }
+
     var showSettingsScreen by remember { mutableStateOf(false) }
     var showManagerHandoversScreen by remember { mutableStateOf(false) }
     var showSoldProductsScreen by remember { mutableStateOf(false) }
@@ -827,7 +890,9 @@ fun AlmasnaaStoreApp(
                                 if (activeRole.canManageTeam) {
                                     showManagerHandoversScreen = true
                                 }
-                            }
+                            },
+                            unreadNotificationsCount = unreadNotificationsCount,
+                            onOpenNotificationsClick = openNotificationsSheet
                         )
                     },
                     bottomBar = {
@@ -1144,6 +1209,40 @@ fun AlmasnaaStoreApp(
     }
 
     // Dialogs (strictly gated by role permissions)
+
+    if (showNotificationsSheet) {
+        SaleNotificationsSheet(
+            notifications = saleNotifications,
+            highlightedUnreadKeys = highlightedUnreadKeys,
+            onClearAll = {
+                val currentKeys = saleNotifications.map { it.key }.toSet()
+                val mergedCleared = clearedNotificationKeys + currentKeys
+                val mergedRead = readNotificationKeys + currentKeys
+                clearedNotificationKeys = mergedCleared
+                readNotificationKeys = mergedRead
+                highlightedUnreadKeys = emptySet()
+                notificationPrefs.saveClearedKeys(
+                    shopId = shopSession.shopId,
+                    userId = shopSession.userId,
+                    clearedKeys = mergedCleared,
+                    readKeys = mergedRead
+                )
+            },
+            onDismiss = {
+                val currentKeys = saleNotifications.map { it.key }.toSet()
+                val mergedRead = readNotificationKeys + currentKeys
+                readNotificationKeys = mergedRead
+                notificationPrefs.saveReadKeys(
+                    shopId = shopSession.shopId,
+                    userId = shopSession.userId,
+                    keys = mergedRead,
+                    initialized = true
+                )
+                highlightedUnreadKeys = emptySet()
+                showNotificationsSheet = false
+            }
+        )
+    }
 
     sellingProduct?.let { product ->
         SellProductDialog(

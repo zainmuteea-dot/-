@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Settings
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material3.Badge
@@ -83,6 +85,8 @@ fun StoreRoleTopBar(
     onSignOutClick: () -> Unit,
     pendingHandoversCount: Int = 0,
     onOpenHandoversClick: () -> Unit = {},
+    unreadNotificationsCount: Int = 0,
+    onOpenNotificationsClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val syncColor = when (syncStatus) {
@@ -107,14 +111,14 @@ fun StoreRoleTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         color = BrandNavy,
@@ -147,7 +151,9 @@ fun StoreRoleTopBar(
                     Surface(
                         color = BrandBlueTint,
                         shape = RoundedCornerShape(99.dp),
-                        modifier = Modifier.testTag("top_bar_sync_status")
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .testTag("top_bar_sync_status")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -174,7 +180,7 @@ fun StoreRoleTopBar(
                 if (activeRole.canAccessSettings) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         IconButton(
                             onClick = onOpenHandoversClick,
@@ -208,6 +214,11 @@ fun StoreRoleTopBar(
                             }
                         }
 
+                        NotificationBellIconButton(
+                            unreadCount = unreadNotificationsCount,
+                            onClick = onOpenNotificationsClick
+                        )
+
                         Surface(
                             onClick = onOpenSettingsClick,
                             shape = RoundedCornerShape(12.dp),
@@ -218,20 +229,21 @@ fun StoreRoleTopBar(
                                 .testTag("open_settings_button")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Settings,
                                     contentDescription = "الإعدادات",
                                     tint = BrandBlue,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                                 Text(
                                     text = "الإعدادات",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = BrandNavy
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = BrandNavy,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -241,6 +253,10 @@ fun StoreRoleTopBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        NotificationBellIconButton(
+                            unreadCount = unreadNotificationsCount,
+                            onClick = onOpenNotificationsClick
+                        )
                         IconButton(
                             onClick = onLockDeviceClick,
                             modifier = Modifier.testTag("lock_device_button")
@@ -444,3 +460,47 @@ private fun tabIcon(tab: AppTab, selected: Boolean): ImageVector = when (tab) {
     AppTab.CASHIER_STATEMENT -> if (selected) Icons.AutoMirrored.Filled.ReceiptLong else Icons.AutoMirrored.Outlined.ReceiptLong
     AppTab.CASHIER_HANDOVER -> if (selected) Icons.Filled.AccountBalance else Icons.Outlined.AccountBalance
 }
+
+@Composable
+private fun NotificationBellIconButton(
+    unreadCount: Int,
+    onClick: () -> Unit
+) {
+    val badgeText = if (unreadCount > 99) "99+" else "$unreadCount"
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.testTag("top_bar_notifications_bell")
+    ) {
+        if (unreadCount > 0) {
+            BadgedBox(
+                badge = {
+                    Badge(
+                        containerColor = AlertError,
+                        contentColor = Color.White,
+                        modifier = Modifier.testTag("top_bar_notifications_badge")
+                    ) {
+                        Text(
+                            text = badgeText,
+                            maxLines = 1
+                        )
+                    }
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Notifications,
+                    contentDescription = "الإشعارات ($unreadCount غير مقروءة)",
+                    tint = BrandNavy,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.Notifications,
+                contentDescription = "الإشعارات",
+                tint = BrandNavy,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
