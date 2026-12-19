@@ -1,14 +1,14 @@
 package com.example.ui.screens
 
-import android.content.Context
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -46,7 +46,6 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -75,7 +74,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -131,18 +130,9 @@ fun SalesScreen(
     onOpenSoldProductsClick: () -> Unit = {},
     onDirectSellProduct: (ProductEntity, (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) }
 ) {
-    val context = LocalContext.current
     val view = LocalView.current
-    val salesPrefs = remember(context) {
-        context.applicationContext.getSharedPreferences(SALES_PREFS_NAME, Context.MODE_PRIVATE)
-    }
-    var isSalesCollapsed by remember(salesPrefs) {
-        mutableStateOf(salesPrefs.getBoolean(KEY_SALES_HEADER_COLLAPSED, false))
-    }
-    val setSalesCollapsed: (Boolean) -> Unit = { collapsed ->
-        isSalesCollapsed = collapsed
-        salesPrefs.edit().putBoolean(KEY_SALES_HEADER_COLLAPSED, collapsed).apply()
-    }
+    // Always start collapsed when SalesScreen opens; do NOT persist previous state.
+    var isSalesCollapsed by remember { mutableStateOf(true) }
     val showCheckoutBar = !isSalesCollapsed || uiState.cartTotalUnits > 0
 
     var searchQuery by remember { mutableStateOf("") }
@@ -210,7 +200,7 @@ fun SalesScreen(
                 ) + fadeOut(animationSpec = tween(durationMillis = 180))
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    // 1. Top Header (Navy Bag Icon + Shop Name + Cashier Name + Sync Status + Quick Actions + Collapse Toggle)
+                    // 1. Top Header (Navy Bag Icon + Shop Name + Cashier Name + Sync Status + Quick Actions)
                     CashierTopHeader(
                         shopName = shopName,
                         cashierName = cashierName,
@@ -219,11 +209,7 @@ fun SalesScreen(
                         lowStockOnly = lowStockOnly,
                         invoicesCount = uiState.invoicesCount,
                         onToggleLowStockFilter = { lowStockOnly = !lowStockOnly },
-                        onOpenHistory = { showHistoryDialog = true },
-                        onCollapseHeader = {
-                            triggerLightHaptic()
-                            setSalesCollapsed(true)
-                        }
+                        onOpenHistory = { showHistoryDialog = true }
                     )
 
             // 1.5 Unified Shop-Wide Today's Profit & Sales Strip + "المباعة" Shortcut (Identical for Manager & ALL Cashiers)
@@ -608,45 +594,64 @@ fun SalesScreen(
             }
         }
 
-        // Small Floating Expand Button on the edge when header is collapsed
-        AnimatedVisibility(
-            visible = isSalesCollapsed,
-            enter = fadeIn(animationSpec = tween(durationMillis = 220)) +
-                scaleIn(animationSpec = tween(durationMillis = 240), initialScale = 0.72f),
-            exit = fadeOut(animationSpec = tween(durationMillis = 160)) +
-                scaleOut(animationSpec = tween(durationMillis = 160), targetScale = 0.72f),
+        // Single Persistent Arrow Toggle Button — ALWAYS visible in the exact same position
+        val arrowRotation by animateFloatAsState(
+            targetValue = if (isSalesCollapsed) 0f else 180f,
+            animationSpec = tween(durationMillis = 240),
+            label = "sales_toggle_arrow_rotation"
+        )
+        val toggleContainerColor by animateColorAsState(
+            targetValue = if (isSalesCollapsed) BrandNavy.copy(alpha = 0.90f) else BrandSurface,
+            animationSpec = tween(durationMillis = 220),
+            label = "sales_toggle_container_color"
+        )
+        val toggleBorderColor by animateColorAsState(
+            targetValue = if (isSalesCollapsed) Color.White.copy(alpha = 0.45f) else BrandOutline,
+            animationSpec = tween(durationMillis = 220),
+            label = "sales_toggle_border_color"
+        )
+        val toggleIconColor by animateColorAsState(
+            targetValue = if (isSalesCollapsed) Color.White else BrandNavy,
+            animationSpec = tween(durationMillis = 220),
+            label = "sales_toggle_icon_color"
+        )
+        val toggleElevation by animateDpAsState(
+            targetValue = if (isSalesCollapsed) 6.dp else 2.dp,
+            animationSpec = tween(durationMillis = 220),
+            label = "sales_toggle_elevation"
+        )
+
+        Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 6.dp, end = 6.dp)
+                .padding(top = 8.dp, end = 10.dp)
                 .zIndex(2f)
+                .minimumInteractiveComponentSize()
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable {
+                    triggerLightHaptic()
+                    isSalesCollapsed = !isSalesCollapsed
+                }
+                .testTag("sales_toggle_header_button"),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .clickable {
-                        triggerLightHaptic()
-                        setSalesCollapsed(false)
-                    }
-                    .testTag("sales_expand_header_button"),
-                contentAlignment = Alignment.Center
+            Surface(
+                shape = CircleShape,
+                color = toggleContainerColor,
+                border = BorderStroke(1.dp, toggleBorderColor),
+                shadowElevation = toggleElevation,
+                modifier = Modifier.size(40.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = BrandNavy.copy(alpha = 0.90f),
-                    border = BorderStroke(1.2.dp, Color.White.copy(alpha = 0.45f)),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Filled.KeyboardArrowDown,
-                            contentDescription = "إظهار الشريط العلوي",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (isSalesCollapsed) "إظهار الشريط العلوي" else "طي الشريط العلوي",
+                        tint = toggleIconColor,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer { rotationZ = arrowRotation }
+                    )
                 }
             }
         }
@@ -832,8 +837,7 @@ private fun CashierTopHeader(
     lowStockOnly: Boolean,
     invoicesCount: Int,
     onToggleLowStockFilter: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onCollapseHeader: () -> Unit
+    onOpenHistory: () -> Unit
 ) {
     val syncIcon = when (syncStatus) {
         CloudSyncStatus.SYNCED -> Icons.Filled.CloudDone
@@ -849,7 +853,7 @@ private fun CashierTopHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(start = 14.dp, end = 62.dp, top = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -912,7 +916,7 @@ private fun CashierTopHeader(
             }
         }
 
-        // Action Circles: Invoice History + Low Stock Filter Bell + Collapse Header
+        // Action Circles: Invoice History + Low Stock Filter Bell (space reserved on end for persistent arrow toggle)
         Row(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -963,25 +967,6 @@ private fun CashierTopHeader(
                             )
                         }
                     }
-                }
-            }
-
-            Surface(
-                shape = CircleShape,
-                color = BrandSurface,
-                border = BorderStroke(1.dp, BrandOutline),
-                shadowElevation = 2.dp
-            ) {
-                IconButton(
-                    onClick = onCollapseHeader,
-                    modifier = Modifier.testTag("sales_collapse_header_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowUp,
-                        contentDescription = "طي الشريط العلوي",
-                        tint = BrandNavy,
-                        modifier = Modifier.size(22.dp)
-                    )
                 }
             }
         }
@@ -1107,7 +1092,3 @@ private fun CashierStickyInvoiceBar(
         }
     }
 }
-
-internal const val SALES_PREFS_NAME = "sales_screen_prefs"
-internal const val KEY_SALES_HEADER_COLLAPSED = "sales_header_collapsed"
-
