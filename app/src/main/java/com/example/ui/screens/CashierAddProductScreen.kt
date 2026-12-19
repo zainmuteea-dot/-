@@ -95,6 +95,8 @@ import com.example.data.repository.ProductImageStorage
 import com.example.ui.StoreUiState
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.ProductThumbnail
+import com.example.ui.components.SaveFeedbackBanner
+import com.example.ui.components.SaveFeedbackData
 import com.example.ui.theme.AlertError
 import com.example.ui.theme.BrandBackground
 import com.example.ui.theme.BrandBlue
@@ -145,6 +147,7 @@ fun CashierAddProductScreen(
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var editingStockProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var isOwnProductsExpanded by remember { mutableStateOf(false) }
+    var saveFeedback by remember { mutableStateOf<SaveFeedbackData?>(null) }
 
     val coroutineScope = rememberCoroutineScope()
 
@@ -227,16 +230,17 @@ fun CashierAddProductScreen(
         }
     }
 
-    // Compact single-screen form; verticalScroll kept strictly as fallback for keyboard / tiny screens / own-products list
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .testTag("cashier_add_product_screen"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Compact single-screen form; verticalScroll kept strictly as fallback for keyboard / tiny screens / own-products list
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .testTag("cashier_add_product_screen"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
@@ -541,13 +545,28 @@ fun CashierAddProductScreen(
                                 ) { result ->
                                     isSaving = false
                                     if (result.isSuccess) {
+                                        val savedName = trimmedName
                                         name = ""
                                         retailText = ""
                                         stockText = ""
                                         barcode = ""
                                         pickedPhotoUri = null
                                         photoStatusMessage = null
+                                        validationError = null
                                         isOwnProductsExpanded = false
+                                        saveFeedback = SaveFeedbackData(
+                                            isSuccess = true,
+                                            title = "تمت إضافة المنتج بنجاح",
+                                            subtitle = savedName
+                                        )
+                                    } else {
+                                        val errMsg = result.exceptionOrNull()?.message ?: "تعذر إضافة المنتج"
+                                        validationError = errMsg
+                                        saveFeedback = SaveFeedbackData(
+                                            isSuccess = false,
+                                            title = "فشل حفظ المنتج",
+                                            subtitle = errMsg
+                                        )
                                     }
                                 }
                             }
@@ -748,6 +767,13 @@ fun CashierAddProductScreen(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        SaveFeedbackBanner(
+            feedback = saveFeedback,
+            onDismiss = { saveFeedback = null },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 
     editingStockProduct?.let { product ->

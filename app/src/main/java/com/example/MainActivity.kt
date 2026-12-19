@@ -643,10 +643,10 @@ fun AlmasnaaStoreApp(
                             unit = unit,
                             description = description,
                             isAvailableForSale = isAvailable,
-                            navigateToSalesOnCreate = true,
+                            navigateToSalesOnCreate = false,
                             onResult = { result ->
                                 onResult(result)
-                                if (result.isSuccess) {
+                                if (result.isSuccess && editingProduct != null) {
                                     showProductForm = false
                                     editingProduct = null
                                 }
@@ -1043,7 +1043,7 @@ fun AlmasnaaStoreApp(
                                                     unit = unit,
                                                     description = description,
                                                     isAvailableForSale = isAvailable,
-                                                    navigateToSalesOnSuccess = true,
+                                                    navigateToSalesOnSuccess = false,
                                                     onResult = onResult
                                                 )
                                             },
