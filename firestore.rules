@@ -77,6 +77,13 @@ service cloud.firestore {
         && get(memberPath(shopId)).data.role == 'cashier';
     }
 
+    function isShopOwner(shopId) {
+      return isSignedIn()
+        && isValidId(shopId)
+        && request.auth.uid == shopId
+        && isShopManager(shopId);
+    }
+
     function hasValidPendingInvite(shopId) {
       let emailKey = userEmailLower();
       let invitePath = /databases/$(database)/documents/member_invites/$(emailKey);
@@ -93,9 +100,11 @@ service cloud.firestore {
 
     function isValidShop(data, shopId) {
       return data.keys().hasAll(['name', 'ownerUid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['name', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'ownerUid', 'legacyMigrationDone', 'lastResetAt', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.ownerUid is string && data.ownerUid == shopId
+        && (!('legacyMigrationDone' in data) || data.legacyMigrationDone is bool)
+        && (!('lastResetAt' in data) || isValidTimestamp(data.lastResetAt))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
     }
@@ -485,8 +494,17 @@ service cloud.firestore {
         && isValidShop(incoming(), shopId)
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
-        && isShopManager(shopId)
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+        && (
+          (
+            isShopOwner(shopId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'legacyMigrationDone', 'lastResetAt', 'updatedAt'
+            ])
+          ) || (
+            isShopManager(shopId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+          )
+        );
 
       allow delete: if false;
 
@@ -678,7 +696,6 @@ service cloud.firestore {
 
         allow delete: if isSignedIn()
           && isValidId(shopId)
-          && isValidId(productId)
           && isShopManager(shopId);
       }
 
@@ -703,7 +720,6 @@ service cloud.firestore {
 
         allow delete: if isSignedIn()
           && isValidId(shopId)
-          && isValidId(productId)
           && isShopManager(shopId);
       }
 
@@ -810,7 +826,7 @@ service cloud.firestore {
             'reviewedAtMillis', 'updatedAt'
           ]);
 
-        allow delete: if false;
+        allow delete: if isShopOwner(shopId);
       }
 
       // Shared Customer Debts (Cashier reads, creates, records payments; NO deletes or amount tampering)

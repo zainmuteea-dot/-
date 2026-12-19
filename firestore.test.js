@@ -1179,8 +1179,10 @@ test("Cash Handover E2E: Cashier creates pending -> Manager confirms or rejects 
       updatedAt: pastDate(200),
     })
   );
+  // Confirmed handovers remain 100% immutable against edits, and cashiers can NEVER delete them.
+  // (Strict shop owner deletion is allowed solely for Reset All Data, verified in the owner reset test.)
   await assertFails(
-    mDb.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").delete()
+    c1Db.collection("shops").doc(MANAGER_UID).collection("cash_handovers").doc("ho_1").delete()
   );
 
   // Second handover -> Manager rejects with mandatory reason (empty reason DENIED)
@@ -1667,6 +1669,135 @@ test("Final Spec E2E ('نوتة'): Cashier adds product with imageUrl, wholesale
   );
   assert.equal(saleDoc.data().unitWholesalePrice, 800);
   assert.equal(saleDoc.data().totalProfit, 200);
+});
+
+test("Legacy product with missing optional fields and malformed ID can be deleted by manager only", async () => {
+  await bootstrapShopAndCashier();
+
+  const legacyId = "legacy product.old 1";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("shops")
+      .doc(MANAGER_UID)
+      .collection("products")
+      .doc(legacyId)
+      .set({
+        name: "منتج قديم",
+        category: "STATIONERY",
+        retailPrice: 150,
+        stockQuantity: 3,
+      });
+  });
+
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const oDb = outsiderDb();
+
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).collection("products").doc(legacyId).delete()
+  );
+  await assertFails(
+    oDb.collection("shops").doc(MANAGER_UID).collection("products").doc(legacyId).delete()
+  );
+
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).collection("products").doc(legacyId).delete()
+  );
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const assert = require("node:assert/strict");
+    const snap = await ctx
+      .firestore()
+      .collection("shops")
+      .doc(MANAGER_UID)
+      .collection("products")
+      .doc(legacyId)
+      .get();
+    assert.equal(snap.exists, false);
+  });
+});
+
+test("Owner-only reset rules: owner can delete cash_handovers and mark legacyMigrationDone/lastResetAt; cashier/outsider denied", async () => {
+  const ts = pastDate(5000);
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const oDb = outsiderDb();
+
+  await assertSucceeds(
+    cDb
+      .collection("shops")
+      .doc(MANAGER_UID)
+      .collection("cash_handovers")
+      .doc("handover_reset_1")
+      .set({
+        cashierUid: CASHIER_UID,
+        cashierId: CASHIER_UID,
+        cashierName: "علي كاشير",
+        amount: 500,
+        notes: "وردية صباحية",
+        status: "pending",
+        reviewedByUid: "",
+        reviewedByName: "",
+        rejectionReason: "",
+        createdAtMillis: Date.now(),
+        reviewedAtMillis: 0,
+        createdAt: ts,
+        updatedAt: ts,
+      })
+  );
+
+  await assertFails(
+    cDb
+      .collection("shops")
+      .doc(MANAGER_UID)
+      .collection("cash_handovers")
+      .doc("handover_reset_1")
+      .delete()
+  );
+  await assertFails(
+    oDb
+      .collection("shops")
+      .doc(MANAGER_UID)
+      .collection("cash_handovers")
+      .doc("handover_reset_1")
+      .delete()
+  );
+
+  await assertFails(
+    cDb.collection("shops").doc(MANAGER_UID).update({
+      legacyMigrationDone: true,
+      lastResetAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    oDb.collection("shops").doc(MANAGER_UID).update({
+      legacyMigrationDone: true,
+      lastResetAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertSucceeds(
+    mDb
+      .collection("shops")
+      .doc(MANAGER_UID)
+      .collection("cash_handovers")
+      .doc("handover_reset_1")
+      .delete()
+  );
+
+  await assertSucceeds(
+    mDb.collection("shops").doc(MANAGER_UID).update({
+      legacyMigrationDone: true,
+      lastResetAt: pastDate(1000),
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  await assertFails(mDb.collection("shops").doc(MANAGER_UID).delete());
 });
 
 

@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +39,9 @@ import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +50,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -64,6 +70,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -71,11 +78,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import com.example.data.model.CloudSyncStatus
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
+import com.example.data.repository.ResetProgress
+import com.example.data.repository.StoreDataCounts
 import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.theme.AlertError
 import com.example.ui.theme.EmeraldPrimary
@@ -96,11 +108,44 @@ fun SettingsScreen(
     onRevokeInvite: (email: String) -> Unit,
     onRemoveMember: (ShopMember) -> Unit,
     onSignOutAccountClick: () -> Unit,
+    isOwner: Boolean = false,
+    dataCounts: StoreDataCounts = StoreDataCounts(),
+    isResettingData: Boolean = false,
+    resetProgress: ResetProgress? = null,
+    onExportBackupJson: ((Result<String>) -> Unit) -> Unit = {},
+    onResetAllData: ((Result<StoreDataCounts>) -> Unit) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    BackHandler { onBackClick() }
+    BackHandler(enabled = !isResettingData) { onBackClick() }
 
+    val context = LocalContext.current
     val activeRole = shopSession.role
+    var showResetDialog by remember { mutableStateOf(false) }
+    var resetConfirmText by remember { mutableStateOf("") }
+    var isExportingBackup by remember { mutableStateOf(false) }
+    var pendingBackupJson by remember { mutableStateOf<String?>(null) }
+
+    val createBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val json = pendingBackupJson
+        pendingBackupJson = null
+        if (uri == null || json == null) {
+            isExportingBackup = false
+            return@rememberLauncherForActivityResult
+        }
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.write(json.toByteArray(Charsets.UTF_8))
+            } ?: error("تعذر فتح ملف الحفظ")
+        }.onSuccess {
+            onShowMessage("تم حفظ النسخة الاحتياطية بنجاح")
+        }.onFailure { err ->
+            onShowMessage("فشل حفظ النسخة الاحتياطية: ${err.localizedMessage ?: "خطأ غير معروف"}")
+        }
+        isExportingBackup = false
+    }
 
     // Invite Employee Form State
     var employeeName by remember { mutableStateOf("") }
@@ -774,9 +819,269 @@ fun SettingsScreen(
                     }
                 }
 
+                // Strictly Owner-Only Danger Zone (NEVER rendered for Cashiers or non-owner accounts)
+                if (isOwner && activeRole == UserRole.MANAGER && shopSession.userId == shopSession.shopId) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f),
+                        border = BorderStroke(1.2.dp, AlertError.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("danger_zone_section")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(18.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = AlertError.copy(alpha = 0.14f),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Warning,
+                                            contentDescription = null,
+                                            tint = AlertError,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "منطقة الخطر",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                        color = AlertError
+                                    )
+                                    Text(
+                                        text = "إجراءات حساسة متاحة لمالك المتجر فقط",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "يمسح هذا الإجراء نهائياً من السحابة ومن هذا الجهاز معاً: المنتجات والمخزون، المبيعات والفواتير، المشتريات والموردين، الأرباح، العملاء والديون، والورديات. ويبقى حساب المتجر، المستخدمون والصلاحيات، والإعدادات والتصنيفات كما هي.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            Button(
+                                onClick = {
+                                    resetConfirmText = ""
+                                    showResetDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AlertError,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .testTag("reset_all_data_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteForever,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(
+                                    text = "تصفير البيانات والبدء من جديد",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
+    }
+
+    if (showResetDialog && isOwner && activeRole == UserRole.MANAGER && shopSession.userId == shopSession.shopId) {
+        val canConfirmReset = resetConfirmText.trim() == "تصفير" && !isResettingData
+        AlertDialog(
+            onDismissRequest = {
+                if (!isResettingData) {
+                    showResetDialog = false
+                    resetConfirmText = ""
+                }
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = AlertError
+                )
+            },
+            title = {
+                Text(
+                    text = "تصفير جميع البيانات نهائياً",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = AlertError
+                )
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = "تحذير: هذا المسح نهائي ولا يمكن التراجع عنه، وسيحذف البيانات من Firestore ومن هذا الجهاز معاً.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = AlertError
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Text(
+                                text = "ما سيتم حذفه:",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text("• المنتجات والمخزون: ${dataCounts.products}", style = MaterialTheme.typography.bodySmall)
+                            Text("• الفواتير: ${dataCounts.invoices}", style = MaterialTheme.typography.bodySmall)
+                            Text("• سجل المبيعات والأرباح: ${dataCounts.sales}", style = MaterialTheme.typography.bodySmall)
+                            Text("• المشتريات والموردون: ${dataCounts.purchases}", style = MaterialTheme.typography.bodySmall)
+                            Text("• العملاء والديون: ${dataCounts.debts}", style = MaterialTheme.typography.bodySmall)
+                            Text("• الورديات وتسليمات النقدية: ${dataCounts.shifts}", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+
+                    Text(
+                        text = "ما سيبقى محفوظاً: حساب المتجر، المستخدمون والصلاحيات، والإعدادات والتصنيفات.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isExportingBackup || isResettingData) return@OutlinedButton
+                            isExportingBackup = true
+                            onExportBackupJson { result ->
+                                result.fold(
+                                    onSuccess = { json ->
+                                        pendingBackupJson = json
+                                        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                        createBackupLauncher.launch("shop_backup_$stamp.json")
+                                    },
+                                    onFailure = { err ->
+                                        isExportingBackup = false
+                                        onShowMessage(err.message ?: "تعذر تصدير النسخة الاحتياطية")
+                                    }
+                                )
+                            }
+                        },
+                        enabled = !isExportingBackup && !isResettingData,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("export_backup_json_button")
+                    ) {
+                        if (isExportingBackup) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text(
+                            text = if (isExportingBackup) "جاري تجهيز النسخة..." else "تصدير نسخة احتياطية JSON قبل التصفير",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+
+                    if (isResettingData) {
+                        val completed = resetProgress?.completedCollections ?: 0
+                        val total = (resetProgress?.totalCollections ?: 10).coerceAtLeast(1)
+                        val fraction = (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                color = AlertError,
+                                trackColor = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .testTag("reset_progress_bar")
+                            )
+                            Text(
+                                text = resetProgress?.stepLabel ?: "جاري التصفير...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = resetConfirmText,
+                            onValueChange = { resetConfirmText = it },
+                            label = { Text("اكتب كلمة: تصفير") },
+                            placeholder = { Text("تصفير") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reset_confirm_word_input")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onResetAllData { result ->
+                            if (result.isSuccess) {
+                                showResetDialog = false
+                                resetConfirmText = ""
+                            }
+                        }
+                    },
+                    enabled = canConfirmReset,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AlertError,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_reset_all_data_button")
+                ) {
+                    Text(if (isResettingData) "جاري التصفير..." else "تأكيد التصفير")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showResetDialog = false
+                        resetConfirmText = ""
+                    },
+                    enabled = !isResettingData,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 
     memberPendingRemoval?.let { member ->

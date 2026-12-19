@@ -125,8 +125,10 @@ class ShopMembershipRepository(
                         }.getOrNull()
                         val shopName = shopSnap?.getString("name")?.takeIf { it.isNotBlank() } ?: DEFAULT_SHOP_NAME
 
-                        // For manager, ensure any unmigrated legacy users/{uid} records are safely copied (idempotent)
-                        if (member.role == UserRole.MANAGER && shopId == uid) {
+                        // One-time non-destructive migration for owner; NEVER re-run after migration completes or after a shop reset.
+                        val legacyMigrationDone = shopSnap?.getBoolean("legacyMigrationDone") == true
+                        val wasReset = shopSnap?.getTimestamp("lastResetAt") != null
+                        if (member.role == UserRole.MANAGER && shopId == uid && !legacyMigrationDone && !wasReset) {
                             runCatching { migrateLegacyUserDataNonDestructive(uid, shopId) }
                                 .onFailure { Log.w(TAG, "Non-fatal legacy migration check issue", it) }
                         }
@@ -351,9 +353,14 @@ class ShopMembershipRepository(
             batch.commit().await()
         }
 
-        // Idempotent non-destructive migration of all legacy users/{uid}/... collections
-        runCatching { migrateLegacyUserDataNonDestructive(uid, uid) }
-            .onFailure { Log.w(TAG, "Legacy data migration partial failure (retryable next login)", it) }
+        // One-time non-destructive migration of all legacy users/{uid}/... collections
+        val existingShopSnap = runCatching { shopRef.get().await() }.getOrNull()
+        val legacyMigrationDone = existingShopSnap?.getBoolean("legacyMigrationDone") == true
+        val wasReset = existingShopSnap?.getTimestamp("lastResetAt") != null
+        if (!legacyMigrationDone && !wasReset) {
+            runCatching { migrateLegacyUserDataNonDestructive(uid, uid) }
+                .onFailure { Log.w(TAG, "Legacy data migration partial failure (retryable next login)", it) }
+        }
 
         return ShopSession(
             shopId = uid,
@@ -519,6 +526,18 @@ class ShopMembershipRepository(
             targetCol = shopRoot.collection("supplier_payments")
         ) { doc ->
             doc.toSupplierPaymentEntity()?.let { supplierPaymentCreateMap(it) }
+        }
+
+        // Persist one-time completion flag so deleted legacy products can never be resurrected on next login.
+        runCatching {
+            shopRoot.update(
+                mapOf(
+                    "legacyMigrationDone" to true,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }.onFailure {
+            Log.w(TAG, "Could not persist legacyMigrationDone flag", it)
         }
     }
 

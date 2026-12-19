@@ -44,6 +44,7 @@ import com.example.data.model.UserRole
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.Timestamp
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
@@ -51,6 +52,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -101,6 +104,13 @@ class FirestoreStoreRepository(
     internal fun requireManager(actionArabic: String) {
         if (userRole != UserRole.MANAGER) {
             throw SecurityException("$actionArabic متاح للمدير فقط")
+        }
+    }
+
+    internal fun requireOwner(actionArabic: String) {
+        val activeUid = requireUserId()
+        if (userRole != UserRole.MANAGER || activeUid != shopId) {
+            throw SecurityException("$actionArabic متاح لمالك المتجر فقط")
         }
     }
 
@@ -626,25 +636,125 @@ class FirestoreStoreRepository(
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val docId = resolveProductDocId(product.id)
-        val path = "shops/$shopId/products/$docId"
+        if (!isOnlineProvider()) {
+            return Result.failure(
+                IllegalStateException("لا يوجد اتصال بالإنترنت — تعذر حذف المنتج من السحابة، لم يتم حذفه من الجهاز")
+            )
+        }
+        val initialDocId = resolveProductDocId(product.id)
+        val initialPath = "shops/$shopId/products/$initialDocId"
         return try {
+            val targetDocId = resolveExistingProductDocIdOnServer(product, initialDocId)
+                ?: return Result.failure(
+                    IllegalStateException(
+                        "تعذر العثور على المنتج \"${product.name}\" في السحابة (معرّف غير متطابق أو محذوف مسبقاً)"
+                    )
+                )
+            val resolvedPath = "shops/$shopId/products/$targetDocId"
             val batch = db.batch()
-            batch.delete(col("products").document(docId))
-            batch.delete(col("product_costs").document(docId))
-            batch.commit().awaitOrQueueOffline(OperationType.DELETE, path)
+            batch.delete(col("products").document(targetDocId))
+            batch.delete(col("product_costs").document(targetDocId))
+            batch.commit().await()
             productDocIds.remove(product.id)
-            latestCostsByDocId.remove(docId)
+            productDocIds.entries.removeAll { it.value == targetDocId }
+            latestCostsByDocId.remove(targetDocId)
             latestCostsByNumericId.remove(product.id)
-            imageStorage.deleteProductImage(shopId, docId)
+            imageStorage.deleteProductImage(shopId, targetDocId)
             imageStorage.deleteLocalImageIfOwned(product.imagePath)
+            Log.i("FirestoreStoreRepo", "Deleted product docId=$targetDocId name=${product.name} path=$resolvedPath")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path)
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, initialPath)
+            Result.failure(
+                IllegalStateException(
+                    "فشل حذف المنتج من السحابة: ${e.localizedMessage ?: "خطأ غير معروف"}",
+                    e
+                )
+            )
+        }
+    }
+
+    override suspend fun restoreDeletedProduct(product: ProductEntity): Result<Unit> {
+        try {
+            requireManager("استرجاع الأصناف")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val docId = generateNumericId().toString()
+        val path = "shops/$shopId/products/$docId"
+        return try {
+            val normalizedCategory = product.category.trim().take(60).ifBlank { "STATIONERY" }
+            val unifiedWholesale = maxOf(product.wholesalePrice, product.wholesaleSalePrice).coerceAtLeast(0.0)
+            val safeProduct = product.copy(
+                id = 0L,
+                category = normalizedCategory,
+                wholesalePrice = unifiedWholesale,
+                wholesaleSalePrice = unifiedWholesale,
+                imagePath = null,
+                imageUrl = product.resolvedImageUrl,
+                imageBase64 = product.resolvedImageBase64
+            )
+            val payload = productCreateMap(safeProduct).toMutableMap().apply {
+                this["wholesalePrice"] = unifiedWholesale
+            }
+            val batch = db.batch()
+            batch.set(col("products").document(docId), payload)
+            batch.set(col("product_costs").document(docId), productCostCreateMap(unifiedWholesale))
+            if (isOnlineProvider()) {
+                batch.commit().await()
+            } else {
+                batch.commit().awaitOrQueueOffline(OperationType.CREATE, path)
+            }
+            latestCostsByDocId[docId] = unifiedWholesale
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
+    }
+
+    private suspend fun resolveExistingProductDocIdOnServer(
+        product: ProductEntity,
+        cachedDocId: String
+    ): String? {
+        val candidates = linkedSetOf<String>()
+        if (cachedDocId.isNotBlank() && cachedDocId != "0") candidates.add(cachedDocId)
+        val numericCandidate = product.id.toString()
+        if (product.id > 0L && numericCandidate != cachedDocId) candidates.add(numericCandidate)
+
+        for (candidate in candidates) {
+            val exists = runCatching {
+                col("products").document(candidate).get(Source.SERVER).await().exists()
+            }.getOrDefault(false)
+            if (exists) return candidate
+        }
+
+        // Fallback scan for legacy docs with non-numeric/mismatched docIds or alternate name fields
+        val allDocs = col("products").get(Source.SERVER).await().documents
+        val targetBarcode = product.barcode.trim().lowercase(Locale.ROOT)
+        val targetName = product.name.trim().lowercase(Locale.ROOT)
+
+        if (targetBarcode.isNotEmpty()) {
+            allDocs.firstOrNull { doc ->
+                doc.getString("barcode").orEmpty().trim().lowercase(Locale.ROOT) == targetBarcode
+            }?.let { return it.id }
+        }
+        if (targetName.isNotEmpty()) {
+            allDocs.firstOrNull { doc ->
+                val docName = sequenceOf(
+                    doc.getString("name"),
+                    doc.getString("productName"),
+                    doc.getString("title")
+                ).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull().orEmpty()
+                docName.lowercase(Locale.ROOT) == targetName
+            }?.let { return it.id }
+        }
+        return null
     }
 
     // -------------------------------------------------------------------------
@@ -1483,39 +1593,77 @@ class FirestoreStoreRepository(
     }
 
     override suspend fun migrateLegacyProductsIfNeeded(legacyProducts: List<ProductEntity>): Result<Int> {
-        if (legacyProducts.isEmpty() || userRole != UserRole.MANAGER) return Result.success(0)
-        try {
+        if (userRole != UserRole.MANAGER) return Result.success(0)
+        val activeUid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
         val path = "shops/$shopId/products"
         return try {
-            val existing = refreshProductsFromServer().getOrElse {
-                parseProductSnapshots(col("products").get(Source.DEFAULT).await().documents, latestCostsByDocId)
+            // Check persistent cloud guard FIRST — never resurrect deleted or post-reset products from local Room!
+            val shopSnap = if (isOnlineProvider()) {
+                runCatching { shopRoot().get(Source.SERVER).await() }
+                    .getOrElse { shopRoot().get(Source.DEFAULT).await() }
+            } else {
+                return Result.success(0)
             }
-            val existingNames = existing.map { it.name.trim().lowercase(Locale.ROOT) }.toMutableSet()
-            val existingBarcodes = existing
-                .map { it.barcode.trim().lowercase(Locale.ROOT) }
-                .filter { it.isNotEmpty() }
-                .toMutableSet()
+            if (shopSnap.getBoolean("legacyMigrationDone") == true || shopSnap.getTimestamp("lastResetAt") != null) {
+                return Result.success(0)
+            }
 
-            var migratedImageCount = 0
-            for (legacy in legacyProducts) {
-                val normName = legacy.name.trim().lowercase(Locale.ROOT)
-                val normBarcode = legacy.barcode.trim().lowercase(Locale.ROOT)
-                if (normName.isEmpty()) continue
-                val matchingProduct = existing.firstOrNull { current ->
-                    (normBarcode.isNotEmpty() &&
-                        current.barcode.trim().lowercase(Locale.ROOT) == normBarcode) ||
-                        current.name.trim().lowercase(Locale.ROOT) == normName
+            // Safely backfill missing optional fields on existing cloud product docs (one-time)
+            val serverDocs = col("products").get(Source.SERVER).await().documents
+            var updatedCount = 0
+            for (doc in serverDocs) {
+                val updates = linkedMapOf<String, Any>()
+                val rawName = sequenceOf(
+                    doc.getString("name"),
+                    doc.getString("productName"),
+                    doc.getString("title")
+                ).mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }.firstOrNull()
+                if (doc.getString("name").isNullOrBlank() && rawName != null) {
+                    updates["name"] = rawName.take(150)
                 }
-                val localImageLocation = sequenceOf(legacy.imagePath, legacy.imageUrl)
-                    .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
-                    .firstOrNull { !ProductEntity.isCloudImageUrl(it) }
-                val legacyCloudUrl = legacy.resolvedImageUrl
+                if (!doc.contains("barcode") || doc.get("barcode") == null) updates["barcode"] = ""
+                if (!doc.contains("imagePath") || doc.get("imagePath") == null) updates["imagePath"] = ""
+                if (!doc.contains("imageUrl") || doc.get("imageUrl") == null) updates["imageUrl"] = ""
+                if (!doc.contains("imageBase64") || doc.get("imageBase64") == null) updates["imageBase64"] = ""
+                if (!doc.contains("unit") || doc.getString("unit").isNullOrBlank()) updates["unit"] = "حبة"
+                if (!doc.contains("description") || doc.get("description") == null) updates["description"] = ""
+                if (!doc.contains("isAvailableForSale") || doc.get("isAvailableForSale") == null) {
+                    updates["isAvailableForSale"] = true
+                }
+                if (!doc.contains("createdAtMillis") || doc.get("createdAtMillis") == null) {
+                    updates["createdAtMillis"] = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+                }
+                if (updates.isNotEmpty()) {
+                    updates["updatedAt"] = FieldValue.serverTimestamp()
+                    runCatching {
+                        col("products").document(doc.id).update(updates).await()
+                        updatedCount++
+                    }
+                }
+            }
 
-                if (matchingProduct != null) {
+            // Only backfill missing images onto EXISTING cloud docs — never re-create deleted products from Room.
+            if (legacyProducts.isNotEmpty()) {
+                val existing = parseProductSnapshots(serverDocs, latestCostsByDocId)
+                for (legacy in legacyProducts) {
+                    val normName = legacy.name.trim().lowercase(Locale.ROOT)
+                    val normBarcode = legacy.barcode.trim().lowercase(Locale.ROOT)
+                    if (normName.isEmpty()) continue
+                    val matchingProduct = existing.firstOrNull { current ->
+                        (normBarcode.isNotEmpty() &&
+                            current.barcode.trim().lowercase(Locale.ROOT) == normBarcode) ||
+                            current.name.trim().lowercase(Locale.ROOT) == normName
+                    } ?: continue
+
+                    val localImageLocation = sequenceOf(legacy.imagePath, legacy.imageUrl)
+                        .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+                        .firstOrNull { !ProductEntity.isCloudImageUrl(it) }
+                    val legacyCloudUrl = legacy.resolvedImageUrl
+
                     if (matchingProduct.resolvedImageBase64 == null &&
                         matchingProduct.resolvedImageUrl == null &&
                         (legacy.resolvedImageBase64 != null || legacyCloudUrl != null || localImageLocation != null)
@@ -1535,48 +1683,27 @@ class FirestoreStoreRepository(
                                 )
                             )
                             .await()
-                        migratedImageCount++
+                        updatedCount++
                         imageStorage.deleteLocalImageIfOwned(localImageLocation)
                     }
-                    continue
                 }
-                if (normName in existingNames ||
-                    (normBarcode.isNotEmpty() && normBarcode in existingBarcodes)
-                ) continue
-
-                val normalizedCategory = ProductCategory.fromStorageKey(legacy.category).storageKey
-                val docId = generateNumericId().toString()
-                val migratedBase64 = legacy.resolvedImageBase64 ?: localImageLocation?.let { imageLocation ->
-                    uploadLegacyImage(docId, imageLocation)
-                }?.takeIf { ProductEntity.isValidBase64Image(it) }
-                val migratedImageUrl = if (migratedBase64 != null) null else legacyCloudUrl
-                val batch = db.batch()
-                batch.set(
-                    col("products").document(docId),
-                    productCreateMap(
-                        legacy.copy(
-                            id = 0L,
-                            category = normalizedCategory,
-                            imagePath = null,
-                            imageUrl = migratedImageUrl,
-                            imageBase64 = migratedBase64
-                        )
-                    )
-                )
-                batch.set(col("product_costs").document(docId), productCostCreateMap(legacy.wholesalePrice))
-                batch.commit().awaitOrQueueOffline(OperationType.CREATE, "$path/$docId")
-                if (migratedBase64 != null || migratedImageUrl != null) {
-                    migratedImageCount++
-                    imageStorage.deleteLocalImageIfOwned(localImageLocation)
-                }
-
-                existingNames.add(normName)
-                if (normBarcode.isNotEmpty()) existingBarcodes.add(normBarcode)
             }
-            if (migratedImageCount > 0) {
+
+            // Persist completion flag on shops/{shopId} (owner only) so this never re-runs after restart.
+            if (activeUid == shopId) {
+                runCatching {
+                    shopRoot().update(
+                        mapOf(
+                            "legacyMigrationDone" to true,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            if (updatedCount > 0) {
                 refreshProductsFromServer()
             }
-            Result.success(migratedImageCount)
+            Result.success(updatedCount)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1662,6 +1789,161 @@ class FirestoreStoreRepository(
             productId = docId,
             localFilePath = imageLocation
         ).getOrElse { throw it }
+
+    override suspend fun exportBackupJson(): Result<String> {
+        try {
+            requireOwner("تصدير النسخة الاحتياطية")
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        return try {
+            val collections = listOf(
+                "products",
+                "product_costs",
+                "sales",
+                "invoices",
+                "cash_handovers",
+                "debts",
+                "debt_payments",
+                "suppliers",
+                "supplier_debts",
+                "supplier_payments",
+                "categories"
+            )
+            val root = JSONObject().apply {
+                put("shopId", shopId)
+                put("exportedAtMillis", System.currentTimeMillis())
+                put("formatVersion", 1)
+            }
+            val dataObj = JSONObject()
+            for (name in collections) {
+                val snap = if (isOnlineProvider()) {
+                    runCatching { col(name).get(Source.SERVER).await() }
+                        .getOrElse { col(name).get(Source.DEFAULT).await() }
+                } else {
+                    col(name).get(Source.DEFAULT).await()
+                }
+                val arr = JSONArray()
+                snap.documents.forEach { doc ->
+                    val docJson = JSONObject()
+                    docJson.put("_id", doc.id)
+                    doc.data?.forEach { (k, v) ->
+                        docJson.put(k, toJsonValue(v))
+                    }
+                    arr.put(docJson)
+                }
+                dataObj.put(name, arr)
+            }
+            root.put("collections", dataObj)
+            Result.success(root.toString(2))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("تعذر تصدير النسخة الاحتياطية: ${e.localizedMessage ?: "خطأ غير معروف"}", e))
+        }
+    }
+
+    private fun toJsonValue(value: Any?): Any = when (value) {
+        null -> JSONObject.NULL
+        is Timestamp -> value.toDate().time
+        is Map<*, *> -> JSONObject().apply {
+            value.forEach { (k, v) ->
+                if (k != null) put(k.toString(), toJsonValue(v))
+            }
+        }
+        is List<*> -> JSONArray().apply {
+            value.forEach { put(toJsonValue(it)) }
+        }
+        is Boolean, is Number, is String -> value
+        else -> value.toString()
+    }
+
+    override suspend fun resetAllShopData(
+        onProgress: (ResetProgress) -> Unit
+    ): Result<StoreDataCounts> {
+        try {
+            requireOwner("تصفير البيانات")
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (!isOnlineProvider()) {
+            return Result.failure(
+                IllegalStateException("يجب توفر اتصال بالإنترنت لتصفير البيانات من السحابة والجهاز معاً")
+            )
+        }
+        val targets = listOf(
+            "products" to "مسح المنتجات والمخزون",
+            "product_costs" to "مسح أسعار التكلفة",
+            "sales" to "مسح سجل المبيعات والأرباح",
+            "invoices" to "مسح الفواتير",
+            "cash_handovers" to "مسح الورديات وتسليمات النقدية",
+            "debts" to "مسح ديون العملاء",
+            "debt_payments" to "مسح دفعات العملاء",
+            "suppliers" to "مسح الموردين",
+            "supplier_debts" to "مسح المشتريات وديون الموردين",
+            "supplier_payments" to "مسح دفعات الموردين"
+        )
+        return try {
+            targets.forEachIndexed { index, (colName, label) ->
+                onProgress(
+                    ResetProgress(
+                        stepLabel = label,
+                        completedCollections = index,
+                        totalCollections = targets.size
+                    )
+                )
+                deleteCollectionInBatches(col(colName))
+            }
+
+            // Record reset marker on shop doc (preserves shop account, members, invites, and categories).
+            shopRoot().update(
+                mapOf(
+                    "legacyMigrationDone" to true,
+                    "lastResetAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            productDocIds.clear()
+            latestCostsByDocId.clear()
+            latestCostsByNumericId.clear()
+
+            onProgress(
+                ResetProgress(
+                    stepLabel = "التحقق من تصفير جميع السجلات",
+                    completedCollections = targets.size,
+                    totalCollections = targets.size
+                )
+            )
+            val remaining = StoreDataCounts(
+                products = col("products").get(Source.SERVER).await().size(),
+                invoices = col("invoices").get(Source.SERVER).await().size(),
+                sales = col("sales").get(Source.SERVER).await().size(),
+                purchases = col("supplier_debts").get(Source.SERVER).await().size() +
+                    col("suppliers").get(Source.SERVER).await().size(),
+                debts = col("debts").get(Source.SERVER).await().size(),
+                shifts = col("cash_handovers").get(Source.SERVER).await().size()
+            )
+            Result.success(remaining)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, "shops/$shopId")
+            Result.failure(
+                IllegalStateException("فشل تصفير البيانات: ${e.localizedMessage ?: "خطأ غير معروف"}", e)
+            )
+        }
+    }
+
+    private suspend fun deleteCollectionInBatches(collection: CollectionReference) {
+        while (true) {
+            val snap = collection.limit(400).get(Source.SERVER).await()
+            if (snap.isEmpty) break
+            val batch = db.batch()
+            snap.documents.forEach { doc -> batch.delete(doc.reference) }
+            batch.commit().await()
+        }
+    }
 
     private fun generateInvoiceNumber(timestampMillis: Long): String {
         val formatter = SimpleDateFormat("yyMMdd-HHmmss", Locale.US)

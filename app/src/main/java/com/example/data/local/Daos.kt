@@ -28,6 +28,9 @@ interface ProductDao {
     @Query("DELETE FROM products WHERE id = :id")
     suspend fun deleteProductById(id: Long)
 
+    @Query("DELETE FROM products WHERE (:barcode != '' AND barcode = :barcode) OR TRIM(LOWER(name)) = TRIM(LOWER(:name))")
+    suspend fun deleteProductByBarcodeOrName(barcode: String, name: String)
+
     @Query(
         "UPDATE products SET stockQuantity = stockQuantity - :quantitySold, updatedAt = :timestamp " +
             "WHERE id = :id AND stockQuantity >= :quantitySold"

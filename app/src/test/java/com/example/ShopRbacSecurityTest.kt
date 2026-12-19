@@ -812,7 +812,7 @@ class ShopRbacSecurityTest {
         )
 
         assertEquals(
-            "تم رفع وتحديث صور 2 منتج إلى التخزين السحابي بنجاح",
+            "تم تحديث بيانات وصور 2 منتج قديم بنجاح",
             managerVm.statusMessage.value
         )
         assertEquals(2, managerVm.uiState.value.allProducts.size)

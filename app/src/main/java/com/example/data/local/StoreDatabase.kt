@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Database(
     entities = [
@@ -31,6 +33,12 @@ abstract class StoreDatabase : RoomDatabase() {
     abstract fun supplierDao(): SupplierDao
     abstract fun supplierDebtDao(): SupplierDebtDao
     abstract fun supplierPaymentDao(): SupplierPaymentDao
+
+    suspend fun clearAllData() {
+        withContext(Dispatchers.IO) {
+            clearAllTables()
+        }
+    }
 
     companion object {
         @Volatile

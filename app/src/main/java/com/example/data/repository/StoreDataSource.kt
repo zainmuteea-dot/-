@@ -23,6 +23,24 @@ import kotlinx.coroutines.flow.flowOf
  * - Cashier: read products (no wholesalePrice), add products without cost, adjust stock of own added products only,
  *   deduct stock via sales/invoices, read own invoices & handovers only, submit cash handovers, and manage customer debts (no deletes).
  */
+data class StoreDataCounts(
+    val products: Int = 0,
+    val invoices: Int = 0,
+    val sales: Int = 0,
+    val purchases: Int = 0,
+    val debts: Int = 0,
+    val shifts: Int = 0
+) {
+    val totalCount: Int
+        get() = products + invoices + sales + purchases + debts + shifts
+}
+
+data class ResetProgress(
+    val stepLabel: String,
+    val completedCollections: Int,
+    val totalCollections: Int
+)
+
 interface StoreDataSource {
     val hasPendingWrites: StateFlow<Boolean>
 
@@ -56,6 +74,8 @@ interface StoreDataSource {
     suspend fun updateCashierOwnProductStock(productId: Long, newStockQuantity: Int): Result<Unit> =
         Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))
     suspend fun deleteProduct(product: ProductEntity): Result<Unit>
+    suspend fun restoreDeletedProduct(product: ProductEntity): Result<Unit> =
+        saveProduct(product = product)
 
     suspend fun sellProduct(
         productId: Long,
@@ -124,4 +144,12 @@ interface StoreDataSource {
     suspend fun migrateLegacyProductsIfNeeded(legacyProducts: List<ProductEntity>): Result<Int> = Result.success(0)
 
     suspend fun migrateLocalProductImagesToStorage(): Result<Int> = Result.success(0)
+
+    suspend fun exportBackupJson(): Result<String> =
+        Result.failure(UnsupportedOperationException("النسخ الاحتياطي غير مدعوم في هذا الوضع"))
+
+    suspend fun resetAllShopData(
+        onProgress: (ResetProgress) -> Unit = {}
+    ): Result<StoreDataCounts> =
+        Result.failure(UnsupportedOperationException("تصفير البيانات متاح لمالك المتجر فقط"))
 }

@@ -38,6 +38,8 @@ import com.example.data.model.UserRole
 import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.InvoiceResult
 import com.example.data.repository.ProductImageStorage
+import com.example.data.repository.ResetProgress
+import com.example.data.repository.StoreDataCounts
 import com.example.data.repository.SaleResult
 import com.example.data.repository.ShopMembershipRepository
 import com.example.data.repository.StoreDataSource
@@ -98,6 +100,12 @@ data class CartLineUi(
     val lineProfit: Double
         get() = (unitSellingPrice - unitCostPrice) * quantity
 }
+
+data class UndoSnackbarEvent(
+    val message: String,
+    val actionLabel: String = "تراجع",
+    val id: Long = System.nanoTime()
+)
 
 data class StoreUiState(
     val allProducts: List<ProductEntity> = emptyList(),
@@ -163,7 +171,9 @@ class StoreViewModel(
     private val devicePinLock: DevicePinLockGateway?,
     private val membershipRepository: ShopMembershipRepository? = null,
     private val onReleaseResources: () -> Unit = {},
-    private val legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null
+    private val legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null,
+    private val localProductDeleter: (suspend (ProductEntity) -> Unit)? = null,
+    private val localClearAllCallback: (suspend () -> Unit)? = null
 ) : ViewModel() {
 
     constructor(
@@ -173,7 +183,9 @@ class StoreViewModel(
         networkMonitor: NetworkSyncMonitor,
         devicePinLock: DevicePinLockGateway,
         membershipRepository: ShopMembershipRepository,
-        legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null
+        legacyLocalProductsProvider: (suspend () -> List<ProductEntity>)? = null,
+        localProductDeleter: (suspend (ProductEntity) -> Unit)? = null,
+        localClearAllCallback: (suspend () -> Unit)? = null
     ) : this(
         repository = repository,
         shopSession = shopSession,
@@ -182,12 +194,15 @@ class StoreViewModel(
         devicePinLock = devicePinLock,
         membershipRepository = membershipRepository,
         onReleaseResources = { networkMonitor.release() },
-        legacyLocalProductsProvider = legacyLocalProductsProvider
+        legacyLocalProductsProvider = legacyLocalProductsProvider,
+        localProductDeleter = localProductDeleter,
+        localClearAllCallback = localClearAllCallback
     )
 
     // Authoritative immutable role verified from Firestore shops/{shopId}/members/{uid}.
     // Can NEVER be escalated or switched via PIN.
     val activeRole: UserRole = shopSession.role
+    val isOwner: Boolean = shopSession.role == UserRole.MANAGER && shopSession.userId == shopSession.shopId
 
     private val _needsPinSetup = MutableStateFlow(
         devicePinLock?.let { !it.hasPin(shopSession.userId) } ?: false
@@ -221,6 +236,16 @@ class StoreViewModel(
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _undoEvent = MutableStateFlow<UndoSnackbarEvent?>(null)
+    val undoEvent: StateFlow<UndoSnackbarEvent?> = _undoEvent.asStateFlow()
+    private var lastDeletedProduct: ProductEntity? = null
+
+    private val _isResettingData = MutableStateFlow(false)
+    val isResettingData: StateFlow<Boolean> = _isResettingData.asStateFlow()
+
+    private val _resetProgress = MutableStateFlow<ResetProgress?>(null)
+    val resetProgress: StateFlow<ResetProgress?> = _resetProgress.asStateFlow()
 
     private val _syncError = MutableStateFlow<String?>(null)
 
@@ -641,26 +666,24 @@ class StoreViewModel(
                     migrationErrors += "تعذر قراءة صور المنتجات المحلية: ${e.message ?: "خطأ غير معروف"}"
                     emptyList()
                 }
-                if (legacyProducts.isNotEmpty()) {
-                    repository.migrateLegacyProductsIfNeeded(legacyProducts).fold(
-                        onSuccess = { migratedImageCount += it },
-                        onFailure = { error ->
-                            migrationErrors +=
-                                "تعذر ترحيل صور المنتجات القديمة: ${error.message ?: "خطأ غير معروف"}"
-                        }
-                    )
-                }
+                repository.migrateLegacyProductsIfNeeded(legacyProducts).fold(
+                    onSuccess = { migratedImageCount += it },
+                    onFailure = { error ->
+                        migrationErrors +=
+                            "تعذر فحص المنتجات القديمة: ${error.message ?: "خطأ غير معروف"}"
+                    }
+                )
                 repository.migrateLocalProductImagesToStorage().fold(
                     onSuccess = { migratedImageCount += it },
                     onFailure = { error ->
                         migrationErrors +=
-                            "تعذر ترحيل صور المنتجات إلى التخزين السحابي: ${error.message ?: "خطأ غير معروف"}"
+                            "تعذر تحديث صور المنتجات: ${error.message ?: "خطأ غير معروف"}"
                     }
                 )
                 _statusMessage.value = when {
                     migrationErrors.isNotEmpty() -> migrationErrors.joinToString("\n")
                     migratedImageCount > 0 ->
-                        "تم رفع وتحديث صور $migratedImageCount منتج إلى التخزين السحابي بنجاح"
+                        "تم تحديث بيانات وصور $migratedImageCount منتج قديم بنجاح"
                     else -> _statusMessage.value
                 }
             }
@@ -1148,6 +1171,10 @@ class StoreViewModel(
         }
     }
 
+    fun dismissUndoEvent() {
+        _undoEvent.value = null
+    }
+
     fun deleteProduct(product: ProductEntity) {
         if (!activeRole.canDeleteRecords) {
             _statusMessage.value = "الحذف متاح للمدير فقط"
@@ -1155,10 +1182,111 @@ class StoreViewModel(
         }
         viewModelScope.launch {
             val result = repository.deleteProduct(product)
-            _statusMessage.value = result.fold(
-                onSuccess = { "تم حذف الصنف: ${product.name}" },
-                onFailure = { it.message ?: "تعذر حذف الصنف" }
+            result.fold(
+                onSuccess = {
+                    // Delete from local Room ONLY after Firestore deletion succeeded.
+                    runCatching { localProductDeleter?.invoke(product) }
+                    lastDeletedProduct = product
+                    _undoEvent.value = UndoSnackbarEvent(
+                        message = "تم حذف المنتج",
+                        actionLabel = "تراجع"
+                    )
+                },
+                onFailure = { error ->
+                    _statusMessage.value = error.message ?: "فشل حذف المنتج من السحابة"
+                }
             )
+        }
+    }
+
+    fun undoDeleteProduct() {
+        val product = lastDeletedProduct ?: return
+        lastDeletedProduct = null
+        if (!activeRole.canManageInventory) {
+            _statusMessage.value = "استعادة الأصناف متاحة للمدير فقط"
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.restoreDeletedProduct(product)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تمت استعادة المنتج: ${product.name}" },
+                onFailure = { "تعذر استعادة المنتج: ${it.message ?: "خطأ غير معروف"}" }
+            )
+        }
+    }
+
+    fun currentDataCounts(): StoreDataCounts {
+        val state = uiState.value
+        return StoreDataCounts(
+            products = state.allProducts.size,
+            invoices = state.invoices.size,
+            sales = state.allSales.size,
+            purchases = state.supplierDebtsWithPayments.size + state.suppliersWithDebts.size,
+            debts = state.debts.size,
+            shifts = state.cashHandovers.size
+        )
+    }
+
+    fun exportBackupJson(onResult: (Result<String>) -> Unit) {
+        if (!isOwner) {
+            val err = SecurityException("تصدير النسخة الاحتياطية متاح لمالك المتجر فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            onResult(repository.exportBackupJson())
+        }
+    }
+
+    fun resetAllShopData(onResult: (Result<StoreDataCounts>) -> Unit) {
+        if (!isOwner) {
+            val err = SecurityException("تصفير البيانات متاح لمالك المتجر فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        if (_isResettingData.value) return
+        viewModelScope.launch {
+            _isResettingData.value = true
+            _resetProgress.value = ResetProgress(
+                stepLabel = "جاري تجهيز عملية التصفير...",
+                completedCollections = 0,
+                totalCollections = 10
+            )
+            try {
+                val result = repository.resetAllShopData { progress ->
+                    _resetProgress.value = progress
+                }
+                result.fold(
+                    onSuccess = { remaining ->
+                        // Wipe local Room database ONLY after Firestore wipe succeeded.
+                        runCatching { localClearAllCallback?.invoke() }
+                        _cartSelections.value = emptyMap()
+                        _cartDiscount.value = 0.0
+                        _lastSaleResult.value = null
+                        _lastInvoiceResult.value = null
+                        _activeReceipt.value = null
+                        lastDeletedProduct = null
+                        _undoEvent.value = null
+                        repository.refreshProductsFromServer()
+                        if (remaining.totalCount == 0) {
+                            _statusMessage.value = "تم تصفير البيانات، بداية موفقة"
+                        } else {
+                            _statusMessage.value =
+                                "اكتمل التصفير مع بقاء ${remaining.totalCount} سجل — يرجى المحاولة مرة أخرى"
+                        }
+                        onResult(Result.success(remaining))
+                    },
+                    onFailure = { error ->
+                        _statusMessage.value = error.message ?: "فشل تصفير البيانات"
+                        onResult(Result.failure(error))
+                    }
+                )
+            } finally {
+                _isResettingData.value = false
+                _resetProgress.value = null
+            }
         }
     }
 

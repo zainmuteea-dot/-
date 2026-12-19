@@ -341,4 +341,80 @@ class StoreDatabaseTest {
         val savedInvoice = repository.invoicesWithItems.first().single().invoice
         assertEquals("كاشير 2", savedInvoice.cashierName)
     }
+
+    @Test
+    fun `deleteProductByBarcodeOrName cleans up legacy local product row`() = runBlocking {
+        database.productDao().insertProduct(
+            ProductEntity(
+                name = "كيبورد ألعاب",
+                category = ProductCategory.ELECTRONICS.storageKey,
+                wholesalePrice = 2500.0,
+                retailPrice = 3500.0,
+                stockQuantity = 4,
+                barcode = "6299990001112"
+            )
+        )
+        database.productDao().insertProduct(
+            ProductEntity(
+                name = "ماوس قديم",
+                category = ProductCategory.ELECTRONICS.storageKey,
+                wholesalePrice = 800.0,
+                retailPrice = 1200.0,
+                stockQuantity = 2,
+                barcode = ""
+            )
+        )
+        assertEquals(2, repository.products.first().size)
+
+        database.productDao().deleteProductByBarcodeOrName(barcode = "6299990001112", name = "كيبورد ألعاب")
+        assertEquals(1, repository.products.first().size)
+
+        database.productDao().deleteProductByBarcodeOrName(barcode = "", name = "  ماوس قديم  ")
+        assertTrue(repository.products.first().isEmpty())
+    }
+
+    @Test
+    fun `clearAllData removes all local rows across all tables`() = runBlocking {
+        val productId = database.productDao().insertProduct(
+            ProductEntity(
+                name = "دفتر عربي",
+                category = ProductCategory.STATIONERY.storageKey,
+                wholesalePrice = 100.0,
+                retailPrice = 150.0,
+                stockQuantity = 20
+            )
+        )
+        assertTrue(
+            repository.recordInvoice(
+                items = listOf(InvoiceCartRequestItem(productId = productId, quantity = 2)),
+                customerName = "عميل تجربة",
+                recordAsDebt = true,
+                cashierName = "المدير"
+            ).isSuccess
+        )
+        val supplierId = database.supplierDao().insertSupplier(
+            SupplierEntity(name = "مورد تجربة", phone = "770000000", category = "عام")
+        )
+        database.supplierDebtDao().insertSupplierDebt(
+            SupplierDebtEntity(
+                supplierId = supplierId,
+                supplierName = "مورد تجربة",
+                description = "مشتريات",
+                totalAmount = 5000.0,
+                paidAmount = 0.0,
+                dueDateMillis = System.currentTimeMillis() + 86_400_000L
+            )
+        )
+
+        database.clearAllData()
+
+        assertTrue(database.productDao().getAllProducts().first().isEmpty())
+        assertTrue(database.saleDao().getAllSales().first().isEmpty())
+        assertTrue(database.invoiceDao().getAllInvoicesWithItems().first().isEmpty())
+        assertTrue(database.debtDao().getAllDebts().first().isEmpty())
+        assertTrue(database.debtPaymentDao().getAllPayments().first().isEmpty())
+        assertTrue(database.supplierDao().getAllSuppliers().first().isEmpty())
+        assertTrue(database.supplierDebtDao().getAllSupplierDebtsWithPayments().first().isEmpty())
+        assertTrue(database.supplierPaymentDao().getAllSupplierPayments().first().isEmpty())
+    }
 }

@@ -47,8 +47,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -488,6 +490,19 @@ private fun ShopWorkspaceHost(
                                 StoreDatabase.getInstance(appContext).productDao().getAllProducts().first()
                             }.getOrDefault(emptyList())
                         }
+                    },
+                    localProductDeleter = { deleted ->
+                        withContext(Dispatchers.IO) {
+                            val dao = StoreDatabase.getInstance(appContext).productDao()
+                            dao.deleteProductById(deleted.id)
+                            dao.deleteProductByBarcodeOrName(
+                                barcode = deleted.barcode.trim(),
+                                name = deleted.name.trim()
+                            )
+                        }
+                    },
+                    localClearAllCallback = {
+                        StoreDatabase.getInstance(appContext).clearAllData()
                     }
                 )
             }
@@ -543,6 +558,9 @@ fun AlmasnaaStoreApp(
     val lastInvoiceResult by viewModel.lastInvoiceResult.collectAsStateWithLifecycle()
     val activeReceipt by viewModel.activeReceipt.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val undoEvent by viewModel.undoEvent.collectAsStateWithLifecycle()
+    val isResettingData by viewModel.isResettingData.collectAsStateWithLifecycle()
+    val resetProgress by viewModel.resetProgress.collectAsStateWithLifecycle()
     val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
 
@@ -560,6 +578,19 @@ fun AlmasnaaStoreApp(
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissStatusMessage()
         }
+    }
+
+    LaunchedEffect(undoEvent?.id) {
+        val event = undoEvent ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = event.message,
+            actionLabel = event.actionLabel,
+            duration = SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoDeleteProduct()
+        }
+        viewModel.dismissUndoEvent()
     }
 
     var showSettingsScreen by remember { mutableStateOf(false) }
@@ -680,7 +711,14 @@ fun AlmasnaaStoreApp(
                     onSignOutAccountClick = {
                         showSettingsScreen = false
                         onSignOutAccount()
-                    }
+                    },
+                    isOwner = viewModel.isOwner,
+                    dataCounts = viewModel.currentDataCounts(),
+                    isResettingData = isResettingData,
+                    resetProgress = resetProgress,
+                    onExportBackupJson = viewModel::exportBackupJson,
+                    onResetAllData = viewModel::resetAllShopData,
+                    onShowMessage = viewModel::showStatusMessage
                 )
             }
 
@@ -1096,8 +1134,8 @@ fun AlmasnaaStoreApp(
 
     deletingProduct?.let { product ->
         ConfirmDeleteDialog(
-            title = "حذف الصنف",
-            message = "هل أنت متأكد من حذف \"${product.name}\" من المخزون؟",
+            title = "حذف المنتج",
+            message = "هل أنت متأكد من حذف هذا المنتج؟\n\"${product.name}\"",
             onDismiss = { deletingProduct = null },
             onConfirm = { viewModel.deleteProduct(product); deletingProduct = null }
         )
