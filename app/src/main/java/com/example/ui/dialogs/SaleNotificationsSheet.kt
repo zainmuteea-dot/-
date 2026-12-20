@@ -66,6 +66,9 @@ import com.example.ui.theme.BrandNavy
 import com.example.ui.theme.BrandOrange
 import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.BrandSurface
+import com.example.ui.theme.InvoiceMismatchRedBg
+import com.example.ui.theme.InvoiceMismatchRedBorder
+import com.example.ui.theme.InvoiceMismatchRedInk
 import com.example.ui.theme.SoftBorder
 import com.example.ui.util.FormatUtils
 
@@ -243,8 +246,16 @@ private fun SaleNotificationCard(
     onClick: () -> Unit
 ) {
     val isProfitNeg = item.totalProfit < 0.0
-    val cardBg = if (isJustReadUnread) BrandOrangeTint.copy(alpha = 0.55f) else BrandBackground
-    val cardBorder = if (isJustReadUnread) BrandOrange.copy(alpha = 0.45f) else SoftBorder
+    val cardBg = when {
+        item.isReturn && !item.isVoidedReturn -> InvoiceMismatchRedBg.copy(alpha = if (isJustReadUnread) 0.95f else 0.7f)
+        isJustReadUnread -> BrandOrangeTint.copy(alpha = 0.55f)
+        else -> BrandBackground
+    }
+    val cardBorder = when {
+        item.isReturn && !item.isVoidedReturn -> InvoiceMismatchRedBorder.copy(alpha = 0.7f)
+        isJustReadUnread -> BrandOrange.copy(alpha = 0.45f)
+        else -> SoftBorder
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -254,7 +265,7 @@ private fun SaleNotificationCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .testTag("sale_notification_item_${item.saleId}")
+            .testTag(if (item.isReturn) "return_notification_item_${item.returnNumber}" else "sale_notification_item_${item.saleId}")
     ) {
         Row(
             modifier = Modifier
@@ -342,42 +353,80 @@ private fun SaleNotificationCard(
                     }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = BrandBlueTint
+                        color = if (item.isReturn) InvoiceMismatchRedBg else BrandBlueTint
                     ) {
                         Text(
-                            text = "الكمية: ${item.quantitySold}",
+                            text = if (item.isReturn) {
+                                if (item.isVoidedReturn) "مرتجع ملغي" else item.returnMethodLabel.ifBlank { "مرتجع" }
+                            } else {
+                                "الكمية: ${item.quantitySold}"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                            color = BrandBlue,
+                            color = if (item.isReturn) InvoiceMismatchRedInk else BrandBlue,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             maxLines = 1
                         )
                     }
                 }
 
-                // Line 3: Unit Price, Total, Profit
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "السعر: ${FormatUtils.formatNumber(item.unitRetailPrice)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = BrandMutedText,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "الإجمالي: ${FormatUtils.formatCurrency(item.totalAmount)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = BrandOrange,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "الربح: ${FormatUtils.formatNumber(item.totalProfit)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
-                        color = if (isProfitNeg) AlertError else BrandBlue,
-                        maxLines = 1
-                    )
+                // Line 3: Unit Price/Reason, Total, Profit
+                if (item.isReturn) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = buildString {
+                                if (item.returnNumber.isNotBlank()) append(item.returnNumber)
+                                if (item.returnReasonLabel.isNotBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(item.returnReasonLabel)
+                                }
+                                if (item.customerName.isNotBlank()) {
+                                    if (isNotEmpty()) append(" • ")
+                                    append(item.customerName)
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = BrandMutedText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "-${FormatUtils.formatCurrency(item.totalAmount)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = InvoiceMismatchRedInk,
+                            maxLines = 1
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "السعر: ${FormatUtils.formatNumber(item.unitRetailPrice)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = BrandMutedText,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "الإجمالي: ${FormatUtils.formatCurrency(item.totalAmount)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = BrandOrange,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "الربح: ${FormatUtils.formatNumber(item.totalProfit)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = if (isProfitNeg) AlertError else BrandBlue,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -395,9 +444,13 @@ private fun SaleNotificationDetailsDialog(
         containerColor = BrandSurface,
         title = {
             Text(
-                text = "تفاصيل عملية البيع",
+                text = if (item.isReturn) {
+                    if (item.isVoidedReturn) "تفاصيل مرتجع (ملغي)" else "تفاصيل عملية المرتجع"
+                } else {
+                    "تفاصيل عملية البيع"
+                },
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                color = BrandNavy
+                color = if (item.isReturn) InvoiceMismatchRedInk else BrandNavy
             )
         },
         text = {
@@ -437,16 +490,32 @@ private fun SaleNotificationDetailsDialog(
 
                 HorizontalDivider(color = SoftBorder)
 
-                DetailInfoRow(label = "الكاشير", value = item.cashierName, valueColor = BrandNavy, leadingIcon = Icons.Filled.Person)
-                DetailInfoRow(label = "الوقت والتاريخ", value = FormatUtils.formatDateTime(item.soldAt), valueColor = BrandMutedText, leadingIcon = Icons.Filled.Schedule)
-                DetailInfoRow(label = "الكمية المباعة", value = "${item.quantitySold}", valueColor = BrandOrange)
-                DetailInfoRow(label = "سعر البيع للحبة", value = FormatUtils.formatCurrency(item.unitRetailPrice), valueColor = BrandNavy)
-                DetailInfoRow(label = "الإجمالي", value = FormatUtils.formatCurrency(item.totalAmount), valueColor = BrandOrange)
-                DetailInfoRow(
-                    label = "الربح",
-                    value = FormatUtils.formatCurrency(item.totalProfit),
-                    valueColor = if (isProfitNeg) AlertError else BrandBlue
-                )
+                if (item.isReturn) {
+                    if (item.returnNumber.isNotBlank()) {
+                        DetailInfoRow(label = "رقم المرتجع", value = item.returnNumber, valueColor = InvoiceMismatchRedInk)
+                    }
+                    DetailInfoRow(label = "المنفذ", value = item.cashierName, valueColor = BrandNavy, leadingIcon = Icons.Filled.Person)
+                    if (item.customerName.isNotBlank()) {
+                        DetailInfoRow(label = "العميل", value = item.customerName, valueColor = BrandNavy)
+                    }
+                    DetailInfoRow(label = "الوقت والتاريخ", value = FormatUtils.formatDateTime(item.soldAt), valueColor = BrandMutedText, leadingIcon = Icons.Filled.Schedule)
+                    DetailInfoRow(label = "طريقة الرد", value = item.returnMethodLabel.ifBlank { "—" }, valueColor = BrandOrange)
+                    DetailInfoRow(label = "السبب", value = item.returnReasonLabel.ifBlank { "—" }, valueColor = BrandNavy)
+                    DetailInfoRow(label = "الكمية المرتجعة", value = "${item.quantitySold}", valueColor = InvoiceMismatchRedInk)
+                    DetailInfoRow(label = "مبلغ المرتجع", value = "-${FormatUtils.formatCurrency(item.totalAmount)}", valueColor = InvoiceMismatchRedInk)
+                    DetailInfoRow(label = "الأثر على الربح", value = FormatUtils.formatCurrency(item.totalProfit), valueColor = InvoiceMismatchRedInk)
+                } else {
+                    DetailInfoRow(label = "الكاشير", value = item.cashierName, valueColor = BrandNavy, leadingIcon = Icons.Filled.Person)
+                    DetailInfoRow(label = "الوقت والتاريخ", value = FormatUtils.formatDateTime(item.soldAt), valueColor = BrandMutedText, leadingIcon = Icons.Filled.Schedule)
+                    DetailInfoRow(label = "الكمية المباعة", value = "${item.quantitySold}", valueColor = BrandOrange)
+                    DetailInfoRow(label = "سعر البيع للحبة", value = FormatUtils.formatCurrency(item.unitRetailPrice), valueColor = BrandNavy)
+                    DetailInfoRow(label = "الإجمالي", value = FormatUtils.formatCurrency(item.totalAmount), valueColor = BrandOrange)
+                    DetailInfoRow(
+                        label = "الربح",
+                        value = FormatUtils.formatCurrency(item.totalProfit),
+                        valueColor = if (isProfitNeg) AlertError else BrandBlue
+                    )
+                }
             }
         },
         confirmButton = {

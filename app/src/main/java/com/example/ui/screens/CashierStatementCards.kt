@@ -392,8 +392,10 @@ internal fun StatementOperationSaleRow(
 
 @Composable
 internal fun StatementDebtCollectionRow(payment: DebtPaymentEntity) {
+    val isReturnCredit = payment.paymentMethod.equals("RETURN", ignoreCase = true)
     val method = DebtPaymentMethod.fromStorageKey(payment.paymentMethod)
-    val isCash = method == DebtPaymentMethod.CASH
+    val isCash = !isReturnCredit && method == DebtPaymentMethod.CASH
+    val methodLabel = if (isReturnCredit) "خصم مرتجع" else method.arabicLabel
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = BrandSurface,
@@ -423,14 +425,14 @@ internal fun StatementDebtCollectionRow(payment: DebtPaymentEntity) {
                 }
                 Column {
                     Text(
-                        text = "تحصيل دين: ${payment.customerName}",
+                        text = if (isReturnCredit) "خصم مرتجع من دين: ${payment.customerName}" else "تحصيل دين: ${payment.customerName}",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = BrandNavy,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${FormatUtils.formatDateTime(payment.paidAt)} • ${method.arabicLabel}" +
+                        text = "${FormatUtils.formatDateTime(payment.paidAt)} • $methodLabel" +
                             if (!isCash) " (خارج الكاش)" else " (يدخل في التسليم)",
                         style = MaterialTheme.typography.labelSmall,
                         color = BrandMutedText
@@ -441,6 +443,75 @@ internal fun StatementDebtCollectionRow(payment: DebtPaymentEntity) {
                 text = "+${FormatUtils.formatCurrency(payment.amountPaid)}",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
                 color = BrandBlue
+            )
+        }
+    }
+}
+
+@Composable
+internal fun StatementSaleReturnRow(record: com.example.data.model.SaleReturnRecord) {
+    val isCashEffect = record.refundMethodEnum == com.example.data.model.ReturnRefundMethod.CASH ||
+        (record.refundMethodEnum == com.example.data.model.ReturnRefundMethod.EXCHANGE && record.cashRefundAmount > 0.01)
+    val badgeLabel = when (record.refundMethodEnum) {
+        com.example.data.model.ReturnRefundMethod.CASH -> "مرتجع نقدي"
+        com.example.data.model.ReturnRefundMethod.DEBT_DEDUCTION -> "مرتجع (خصم دين)"
+        com.example.data.model.ReturnRefundMethod.EXCHANGE -> "مرتجع استبدال"
+    }
+    val displayAmount = when (record.refundMethodEnum) {
+        com.example.data.model.ReturnRefundMethod.CASH -> record.cashRefundAmount
+        else -> record.totalReturnAmount
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = com.example.ui.theme.InvoiceMismatchRedBg.copy(alpha = 0.65f),
+        border = BorderStroke(1.dp, com.example.ui.theme.InvoiceMismatchRedBorder.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("statement_return_row_${record.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "$badgeLabel • ${record.returnNumber}",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = com.example.ui.theme.InvoiceMismatchRedInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${FormatUtils.formatDateTime(record.createdAtMillis)} • ${record.itemsSummary}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrandMutedText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "-${FormatUtils.formatCurrency(displayAmount)}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = com.example.ui.theme.InvoiceMismatchRedInk
+                )
+            }
+            Text(
+                text = buildString {
+                    append("السبب: ${record.reasonEnum.arabicLabel}")
+                    if (record.customerName.isNotBlank()) append(" • العميل: ${record.customerName}")
+                    append(if (isCashEffect) " (يُنقص التسليم)" else " (بدون نقد)")
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = BrandMutedText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

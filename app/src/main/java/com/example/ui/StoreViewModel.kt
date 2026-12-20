@@ -41,6 +41,8 @@ import com.example.data.model.PurchaseInvoiceEntryMode
 import com.example.data.model.PurchaseInvoiceImportResult
 import com.example.data.model.PurchaseInvoiceLineDraft
 import com.example.data.model.PurchaseInvoiceRecord
+import com.example.data.model.ReturnRefundMethod
+import com.example.data.model.SaleReturnRecord
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopCategoryMatcher
 import com.example.data.model.ShopInvite
@@ -188,6 +190,7 @@ data class StoreUiState(
     val stockAdjustments: List<StockAdjustment> = emptyList(),
     val purchaseInvoices: List<PurchaseInvoiceRecord> = emptyList(),
     val inventoryReconciliations: List<InventoryReconciliationRecord> = emptyList(),
+    val saleReturns: List<SaleReturnRecord> = emptyList(),
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
     val syncErrorMessage: String? = null
 )
@@ -348,6 +351,9 @@ class StoreViewModel(
             MutableStateFlow(emptyList())
         }
 
+    private val sharedSaleReturnsFlow: StateFlow<List<SaleReturnRecord>> =
+        repository.saleReturns.resilientState("sale_returns", emptyList())
+
     private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
         repository.invoicesWithItems.resilientState("invoices", emptyList())
 
@@ -429,7 +435,8 @@ class StoreViewModel(
         val closedStatements: List<ClosedCashierStatement>,
         val members: List<ShopMember>,
         val purchaseInvoices: List<PurchaseInvoiceRecord>,
-        val inventoryReconciliations: List<InventoryReconciliationRecord>
+        val inventoryReconciliations: List<InventoryReconciliationRecord>,
+        val saleReturns: List<SaleReturnRecord>
     )
 
     private data class AccountsSummary(
@@ -528,9 +535,10 @@ class StoreViewModel(
 
     private val managerDocsPairFlow = combine(
         sharedPurchaseInvoicesFlow,
-        sharedReconciliationsFlow
-    ) { purchaseInvoices, reconciliations ->
-        purchaseInvoices to reconciliations
+        sharedReconciliationsFlow,
+        sharedSaleReturnsFlow
+    ) { purchaseInvoices, reconciliations, saleReturns ->
+        Triple(purchaseInvoices, reconciliations, saleReturns)
     }
 
     private val salesBundleFlow = combine(
@@ -539,14 +547,15 @@ class StoreViewModel(
         sharedClosedStatementsFlow,
         shopMembers,
         managerDocsPairFlow
-    ) { activeSales, allWithReturns, closedStatements, members, managerDocs ->
+    ) { activeSales, allWithReturns, closedStatements, members, docsTriple ->
         SalesBundle(
             activeSales = activeSales,
             allSalesWithReturns = allWithReturns,
             closedStatements = closedStatements,
             members = members,
-            purchaseInvoices = managerDocs.first,
-            inventoryReconciliations = managerDocs.second
+            purchaseInvoices = docsTriple.first,
+            inventoryReconciliations = docsTriple.second,
+            saleReturns = docsTriple.third
         )
     }
 
@@ -658,7 +667,8 @@ class StoreViewModel(
             sales = allSales,
             products = products,
             invoices = invoiceSummary.invoices,
-            debtPayments = debtSummary.debtPayments
+            debtPayments = debtSummary.debtPayments,
+            saleReturns = salesBundle.saleReturns
         )
 
         val myCashierInvoices = if (activeRole == UserRole.CASHIER) {
@@ -677,6 +687,23 @@ class StoreViewModel(
             cashierUid = shopSession.userId,
             cashierName = sellerLabelNow
         )
+        val cashierCashReturnsTotal = salesBundle.saleReturns
+            .filter { ret ->
+                ret.isActive &&
+                    CashierStatementCalculator.matchesCashier(
+                        entryUid = ret.createdByUid,
+                        entryName = ret.createdByName,
+                        targetUid = shopSession.userId,
+                        targetName = sellerLabelNow
+                    )
+            }
+            .sumOf { ret ->
+                when (ret.refundMethodEnum) {
+                    ReturnRefundMethod.CASH -> ret.cashRefundAmount
+                    ReturnRefundMethod.EXCHANGE -> ret.totalReturnAmount
+                    ReturnRefundMethod.DEBT_DEDUCTION -> 0.0
+                }
+            }
 
         val myHandovers = if (activeRole == UserRole.CASHIER) {
             allHandovers.filter { it.cashierUid == shopSession.userId }
@@ -689,7 +716,7 @@ class StoreViewModel(
         val pendingHandoversTotal = myHandovers
             .filter { it.status == CashHandoverStatus.PENDING }
             .sumOf { it.amount }
-        val cashierRemainingCash = (cashierCashSales + cashierCollectedDebtCash - confirmedHandoversTotal)
+        val cashierRemainingCash = (cashierCashSales + cashierCollectedDebtCash - cashierCashReturnsTotal - confirmedHandoversTotal)
             .coerceAtLeast(0.0)
         val pendingHandoversCount = allHandovers.count { it.status == CashHandoverStatus.PENDING }
         val cashierAddedProducts = products.filter { it.addedBy == shopSession.userId }
@@ -765,6 +792,7 @@ class StoreViewModel(
             stockAdjustments = if (activeRole.canManageInventory) accountsSummary.stockAdjustments else emptyList(),
             purchaseInvoices = if (activeRole.canManageInventory) salesBundle.purchaseInvoices else emptyList(),
             inventoryReconciliations = if (activeRole.canManageInventory) salesBundle.inventoryReconciliations else emptyList(),
+            saleReturns = salesBundle.saleReturns,
             syncStatus = filters.syncStatus,
             syncErrorMessage = filters.syncError
         )
@@ -2181,6 +2209,50 @@ class StoreViewModel(
             _statusMessage.value = result.fold(
                 onSuccess = { "تم اعتماد الجرد وتحديث كميات المخزون وتسجيل الفروقات" },
                 onFailure = { it.message ?: "تعذر اعتماد الجرد" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun createSaleReturn(
+        record: SaleReturnRecord,
+        onResult: (Result<SaleReturnRecord>) -> Unit = {}
+    ) {
+        val actorLabel = currentSellerLabel()
+        viewModelScope.launch {
+            val result = repository.createSaleReturn(
+                record = record,
+                actorName = actorLabel
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { saved -> "تم حفظ المرتجع رقم ${saved.returnNumber} بنجاح" },
+                onFailure = { it.message ?: "تعذر حفظ المرتجع" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun voidSaleReturn(
+        returnId: String,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        if (activeRole != UserRole.MANAGER) {
+            val err = SecurityException("إلغاء المرتجع متاح للمدير فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val managerLabel = currentSellerLabel()
+        viewModelScope.launch {
+            val result = repository.voidSaleReturn(
+                returnId = returnId,
+                reason = reason,
+                managerName = managerLabel
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم إلغاء المرتجع وتسجيل ذلك في السجل" },
+                onFailure = { it.message ?: "تعذر إلغاء المرتجع" }
             )
             onResult(result)
         }

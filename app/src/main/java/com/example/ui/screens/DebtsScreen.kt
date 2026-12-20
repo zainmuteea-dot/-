@@ -128,8 +128,9 @@ fun DebtsScreen(
 
     val filteredPayments = remember(uiState.debtPayments, normalizedQuery, selectedMethodFilter) {
         uiState.debtPayments.filter { payment ->
+            val isReturnCredit = payment.paymentMethod.equals("RETURN", ignoreCase = true)
             val matchesMethod = selectedMethodFilter == null ||
-                DebtPaymentMethod.fromStorageKey(payment.paymentMethod) == selectedMethodFilter
+                (!isReturnCredit && DebtPaymentMethod.fromStorageKey(payment.paymentMethod) == selectedMethodFilter)
             val matchesQuery = normalizedQuery.isBlank() ||
                 payment.customerName.contains(normalizedQuery, ignoreCase = true) ||
                 payment.referenceNumber.contains(normalizedQuery, ignoreCase = true) ||

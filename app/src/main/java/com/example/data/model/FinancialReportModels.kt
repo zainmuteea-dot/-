@@ -125,7 +125,8 @@ object FinancialReportCalculator {
         products: List<ProductEntity>,
         invoices: List<InvoiceWithItems>,
         debtPayments: List<DebtPaymentEntity>,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        saleReturns: List<SaleReturnRecord> = emptyList()
     ): FinancialReportSnapshot {
         val productsById = products.associateBy { it.id }
 
@@ -151,11 +152,22 @@ object FinancialReportCalculator {
         val todaySales = sales.filter { it.soldAt >= startOfToday }
         val thisMonthSales = sales.filter { it.soldAt >= startOfMonth }
 
-        val allTimeRevenue = sales.sumOf { it.totalAmount }
+        val activeReturns = saleReturns.filter { it.isActive }
+        val todayReturns = activeReturns.filter { it.createdAtMillis >= startOfToday }
+        val thisMonthReturns = activeReturns.filter { it.createdAtMillis >= startOfMonth }
+
+        val allTimeReturnedRev = activeReturns.sumOf { it.totalReturnAmount }
+        val allTimeReturnedProfit = activeReturns.sumOf { it.totalProfitImpact }
+        val todayReturnedRev = todayReturns.sumOf { it.totalReturnAmount }
+        val todayReturnedProfit = todayReturns.sumOf { it.totalProfitImpact }
+        val monthReturnedRev = thisMonthReturns.sumOf { it.totalReturnAmount }
+        val monthReturnedProfit = thisMonthReturns.sumOf { it.totalProfitImpact }
+
+        val allTimeRevenue = (sales.sumOf { it.totalAmount } - allTimeReturnedRev).coerceAtLeast(0.0)
         val allTimeCost = sales.sumOf { it.unitWholesalePrice * it.quantitySold }
         val allTimeGrossRetail = sales.sumOf { it.unitRetailPrice * it.quantitySold }
-        val allTimeDiscounts = (allTimeGrossRetail - allTimeRevenue).coerceAtLeast(0.0)
-        val allTimeProfit = sales.sumOf { it.totalProfit }
+        val allTimeDiscounts = (allTimeGrossRetail - sales.sumOf { it.totalAmount }).coerceAtLeast(0.0)
+        val allTimeProfit = sales.sumOf { it.totalProfit } - allTimeReturnedProfit
 
         val profitMarginPercent = if (allTimeRevenue > 0.0) {
             (allTimeProfit / allTimeRevenue) * 100.0
@@ -189,14 +201,14 @@ object FinancialReportCalculator {
             .sumOf { it.invoice.totalAmount }
 
         return FinancialReportSnapshot(
-            todayRevenue = todaySales.sumOf { it.totalAmount },
+            todayRevenue = (todaySales.sumOf { it.totalAmount } - todayReturnedRev).coerceAtLeast(0.0),
             todayCost = todaySales.sumOf { it.unitWholesalePrice * it.quantitySold },
-            todayProfit = todaySales.sumOf { it.totalProfit },
+            todayProfit = todaySales.sumOf { it.totalProfit } - todayReturnedProfit,
             todaySalesCount = todaySales.size,
             todayUnitsSold = todaySales.sumOf { it.quantitySold },
-            thisMonthRevenue = thisMonthSales.sumOf { it.totalAmount },
+            thisMonthRevenue = (thisMonthSales.sumOf { it.totalAmount } - monthReturnedRev).coerceAtLeast(0.0),
             thisMonthCost = thisMonthSales.sumOf { it.unitWholesalePrice * it.quantitySold },
-            thisMonthProfit = thisMonthSales.sumOf { it.totalProfit },
+            thisMonthProfit = thisMonthSales.sumOf { it.totalProfit } - monthReturnedProfit,
             thisMonthSalesCount = thisMonthSales.size,
             thisMonthUnitsSold = thisMonthSales.sumOf { it.quantitySold },
             allTimeRevenue = allTimeRevenue,

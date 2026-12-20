@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.AssignmentReturn
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.CheckCircleOutline
@@ -137,6 +138,7 @@ fun SalesScreen(
     onDeleteInvoice: (Long) -> Unit,
     canDeleteRecords: Boolean = true,
     onOpenSoldProductsClick: () -> Unit = {},
+    onOpenReturnScreen: (InvoiceWithItems?) -> Unit = {},
     onDirectSellProduct: (ProductEntity, (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) },
     onDirectSellProductWithPayment: (
         product: ProductEntity,
@@ -331,6 +333,34 @@ fun SalesScreen(
                             text = "المباعة",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { onOpenReturnScreen(null) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = InvoiceMismatchRedBg,
+                    border = BorderStroke(1.dp, InvoiceMismatchRedBorder),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("sales_open_return_button_expanded")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.AssignmentReturn,
+                            contentDescription = "مرتجع",
+                            tint = InvoiceMismatchRedInk,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "مرتجع",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = InvoiceMismatchRedInk,
                             maxLines = 1
                         )
                     }
@@ -660,6 +690,41 @@ fun SalesScreen(
             animationSpec = tween(durationMillis = 220),
             label = "sales_toggle_elevation"
         )
+
+        if (isSalesCollapsed) {
+            Surface(
+                onClick = { onOpenReturnScreen(null) },
+                shape = RoundedCornerShape(20.dp),
+                color = InvoiceMismatchRedBg,
+                border = BorderStroke(1.dp, InvoiceMismatchRedBorder),
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 12.dp, end = 64.dp)
+                    .zIndex(2f)
+                    .minimumInteractiveComponentSize()
+                    .testTag("sales_open_return_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.AssignmentReturn,
+                        contentDescription = "مرتجع",
+                        tint = InvoiceMismatchRedInk,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "مرتجع",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = InvoiceMismatchRedInk,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
 
         Box(
             modifier = Modifier
@@ -1025,11 +1090,16 @@ fun SalesScreen(
     if (showHistoryDialog) {
         CashierInvoiceHistoryDialog(
             invoices = uiState.invoices,
+            saleReturns = uiState.saleReturns,
             canDeleteRecords = canDeleteRecords,
             onDismiss = { showHistoryDialog = false },
             onOpenReceipt = { invoice ->
                 showHistoryDialog = false
                 onOpenReceipt(invoice)
+            },
+            onReturnInvoice = { invoice ->
+                showHistoryDialog = false
+                onOpenReturnScreen(invoice)
             },
             onDeleteInvoice = onDeleteInvoice
         )

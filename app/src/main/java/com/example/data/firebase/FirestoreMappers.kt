@@ -24,6 +24,13 @@ import com.example.data.model.ReconciliationLineItem
 import com.example.data.model.ReconciliationPeriodType
 import com.example.data.model.ReconciliationStatus
 import com.example.data.model.ReconciliationSummary
+import com.example.data.model.ReturnItemCondition
+import com.example.data.model.ReturnReason
+import com.example.data.model.ReturnRefundMethod
+import com.example.data.model.SaleReturnLineItem
+import com.example.data.model.SaleReturnRecord
+import com.example.data.model.SaleReturnReplacementItem
+import com.example.data.model.SaleReturnStatus
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
@@ -1068,4 +1075,144 @@ object FirestoreMappers {
         }
         return map
     }
+
+    // -------------------------------------------------------------------------
+    // Sale Returns (Both Manager & Cashier Create; Manager-Only Void)
+    // -------------------------------------------------------------------------
+    fun DocumentSnapshot.toSaleReturnRecord(): SaleReturnRecord? {
+        if (!exists()) return null
+        val returnNumber = strVal("returnNumber").trim()
+        if (returnNumber.isBlank()) return null
+
+        val rawItems = get("items") as? List<*> ?: emptyList<Any>()
+        val items = rawItems.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val name = (m["productName"] as? String).orEmpty().trim()
+            if (name.isBlank()) return@mapNotNull null
+            SaleReturnLineItem(
+                productId = (m["productId"] as? Number)?.toLong() ?: 0L,
+                productDocId = (m["productDocId"] as? String).orEmpty(),
+                productName = name,
+                quantity = ((m["quantity"] as? Number)?.toInt() ?: 1).coerceAtLeast(1),
+                maxReturnableQty = ((m["maxReturnableQty"] as? Number)?.toInt() ?: ((m["quantity"] as? Number)?.toInt() ?: 1)).coerceAtLeast(1),
+                unitPrice = ((m["unitPrice"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                unitCost = ((m["unitCost"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                condition = ReturnItemCondition.fromStorageKey(m["condition"] as? String).storageKey
+            )
+        }
+        val rawReplacements = get("replacementItems") as? List<*> ?: emptyList<Any>()
+        val replacements = rawReplacements.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val name = (m["productName"] as? String).orEmpty().trim()
+            if (name.isBlank()) return@mapNotNull null
+            SaleReturnReplacementItem(
+                productId = (m["productId"] as? Number)?.toLong() ?: 0L,
+                productDocId = (m["productDocId"] as? String).orEmpty(),
+                productName = name,
+                quantity = ((m["quantity"] as? Number)?.toInt() ?: 1).coerceAtLeast(1),
+                unitPrice = ((m["unitPrice"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0),
+                unitCost = ((m["unitCost"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
+            )
+        }
+
+        return SaleReturnRecord(
+            id = id,
+            returnNumber = returnNumber,
+            invoiceId = longVal("invoiceId", 0L),
+            invoiceNumber = strVal("invoiceNumber"),
+            customerName = strVal("customerName"),
+            customerPhone = strVal("customerPhone"),
+            reason = ReturnReason.fromStorageKey(strVal("reason")).storageKey,
+            notes = strVal("notes"),
+            refundMethod = ReturnRefundMethod.fromStorageKey(strVal("refundMethod")).storageKey,
+            items = items,
+            replacementItems = replacements,
+            totalReturnAmount = doubleVal("totalReturnAmount", 0.0).coerceAtLeast(0.0),
+            replacementTotalAmount = doubleVal("replacementTotalAmount", 0.0).coerceAtLeast(0.0),
+            totalCostLoss = doubleVal("totalCostLoss", 0.0).coerceAtLeast(0.0),
+            totalProfitImpact = doubleVal("totalProfitImpact", 0.0),
+            cashRefundAmount = doubleVal("cashRefundAmount", 0.0).coerceAtLeast(0.0),
+            exchangeCashPaidByCustomer = doubleVal("exchangeCashPaidByCustomer", 0.0).coerceAtLeast(0.0),
+            debtId = longVal("debtId", 0L),
+            debtDeductedAmount = doubleVal("debtDeductedAmount", 0.0).coerceAtLeast(0.0),
+            status = SaleReturnStatus.fromStorageKey(strVal("status")).storageKey,
+            createdByUid = strVal("createdByUid"),
+            createdByName = strVal("createdByName", "الكاشير"),
+            createdAtMillis = longVal("createdAtMillis", timestampMillis("createdAt")),
+            voidedByUid = strVal("voidedByUid"),
+            voidedByName = strVal("voidedByName"),
+            voidedReason = strVal("voidedReason"),
+            voidedAtMillis = longVal("voidedAtMillis", 0L)
+        )
+    }
+
+    fun saleReturnCreateMap(
+        record: SaleReturnRecord,
+        actorUid: String,
+        actorName: String,
+        nowMillis: Long
+    ): Map<String, Any> {
+        val safeItems = record.items.take(100).map { line ->
+            mapOf(
+                "productId" to line.productId.coerceAtLeast(0L),
+                "productDocId" to line.productDocId.trim().take(128),
+                "productName" to line.productName.trim().take(150).ifBlank { "منتج" },
+                "quantity" to line.quantity.coerceAtLeast(1),
+                "maxReturnableQty" to line.maxReturnableQty.coerceAtLeast(line.quantity.coerceAtLeast(1)),
+                "unitPrice" to line.unitPrice.coerceAtLeast(0.0),
+                "unitCost" to line.unitCost.coerceAtLeast(0.0),
+                "condition" to line.conditionEnum.storageKey
+            )
+        }
+        val safeReplacements = record.replacementItems.take(100).map { rep ->
+            mapOf(
+                "productId" to rep.productId.coerceAtLeast(0L),
+                "productDocId" to rep.productDocId.trim().take(128),
+                "productName" to rep.productName.trim().take(150).ifBlank { "منتج" },
+                "quantity" to rep.quantity.coerceAtLeast(1),
+                "unitPrice" to rep.unitPrice.coerceAtLeast(0.0),
+                "unitCost" to rep.unitCost.coerceAtLeast(0.0)
+            )
+        }
+        return mapOf(
+            "returnNumber" to record.returnNumber.trim().take(60),
+            "invoiceId" to record.invoiceId.coerceAtLeast(0L),
+            "invoiceNumber" to record.invoiceNumber.trim().take(60),
+            "customerName" to record.customerName.trim().take(120),
+            "customerPhone" to record.customerPhone.trim().take(40),
+            "reason" to record.reasonEnum.storageKey,
+            "notes" to record.notes.trim().take(500),
+            "refundMethod" to record.refundMethodEnum.storageKey,
+            "items" to safeItems,
+            "replacementItems" to safeReplacements,
+            "totalReturnAmount" to record.totalReturnAmount.coerceAtLeast(0.0),
+            "replacementTotalAmount" to record.replacementTotalAmount.coerceAtLeast(0.0),
+            "totalCostLoss" to record.totalCostLoss.coerceAtLeast(0.0),
+            "totalProfitImpact" to record.totalProfitImpact,
+            "cashRefundAmount" to record.cashRefundAmount.coerceAtLeast(0.0),
+            "exchangeCashPaidByCustomer" to record.exchangeCashPaidByCustomer.coerceAtLeast(0.0),
+            "debtId" to record.debtId.coerceAtLeast(0L),
+            "debtDeductedAmount" to record.debtDeductedAmount.coerceAtLeast(0.0),
+            "status" to SaleReturnStatus.ACTIVE.storageKey,
+            "createdByUid" to actorUid,
+            "createdByName" to actorName.trim().take(120).ifBlank { "الكاشير" },
+            "createdAtMillis" to nowMillis.coerceAtLeast(1L),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    fun saleReturnVoidMap(
+        voidedByUid: String,
+        voidedByName: String,
+        reason: String,
+        voidedAtMillis: Long
+    ): Map<String, Any> = mapOf(
+        "status" to SaleReturnStatus.VOIDED.storageKey,
+        "voidedByUid" to voidedByUid.trim().take(128),
+        "voidedByName" to voidedByName.trim().take(120).ifBlank { "المدير" },
+        "voidedReason" to reason.trim().take(300),
+        "voidedAtMillis" to voidedAtMillis.coerceAtLeast(1L),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
 }

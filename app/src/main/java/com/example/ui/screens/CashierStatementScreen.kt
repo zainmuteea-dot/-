@@ -163,6 +163,7 @@ fun CashierStatementScreen(
         salesSource,
         uiState.debtPayments,
         uiState.closedCashierStatements,
+        uiState.saleReturns,
         customStartMillis,
         customEndMillis
     ) {
@@ -174,7 +175,8 @@ fun CashierStatementScreen(
             allDebtPayments = uiState.debtPayments,
             closedStatements = uiState.closedCashierStatements,
             customStartMillis = customStartMillis,
-            customEndMillis = customEndMillis
+            customEndMillis = customEndMillis,
+            saleReturns = uiState.saleReturns
         )
     }
 
@@ -596,6 +598,25 @@ fun CashierStatementScreen(
                                     StatementMetricTile("صافي المبيعات", FormatUtils.formatCurrency(snapshot.netSalesAmount), modifier = Modifier.weight(1f))
                                     StatementMetricTile("تحصيل ديون كاش", FormatUtils.formatCurrency(snapshot.collectedDebtPaymentsTotal), modifier = Modifier.weight(1f))
                                 }
+                                if (snapshot.cashRefundsFromReturns > 0.01) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        StatementMetricTile(
+                                            "مرتجع نقدي (${snapshot.activeSaleReturns.size})",
+                                            "- ${FormatUtils.formatCurrency(snapshot.cashRefundsFromReturns)}",
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (snapshot.exchangeCashPaidByCustomers > 0.01) {
+                                            StatementMetricTile(
+                                                "فرق استبدال مستلم",
+                                                FormatUtils.formatCurrency(snapshot.exchangeCashPaidByCustomers),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -728,14 +749,14 @@ fun CashierStatementScreen(
                 // Detailed Operations Header
                 item {
                     Text(
-                        text = "العمليات التفصيلية (${snapshot.completedSales.size + snapshot.collectedDebtPayments.size + snapshot.returnedSales.size})",
+                        text = "العمليات التفصيلية (${snapshot.completedSales.size + snapshot.collectedDebtPayments.size + snapshot.returnedSales.size + snapshot.activeSaleReturns.size})",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = BrandNavy,
                         modifier = Modifier.fillMaxWidth().widthIn(max = 680.dp)
                     )
                 }
 
-                if (snapshot.completedSales.isEmpty() && snapshot.collectedDebtPayments.isEmpty() && snapshot.returnedSales.isEmpty()) {
+                if (snapshot.completedSales.isEmpty() && snapshot.collectedDebtPayments.isEmpty() && snapshot.returnedSales.isEmpty() && snapshot.activeSaleReturns.isEmpty()) {
                     item {
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -761,6 +782,11 @@ fun CashierStatementScreen(
                     items(snapshot.collectedDebtPayments, key = { "pay_${it.id}_${it.paidAt}" }) { pay ->
                         Box(modifier = Modifier.widthIn(max = 680.dp)) {
                             StatementDebtCollectionRow(payment = pay)
+                        }
+                    }
+                    items(snapshot.activeSaleReturns, key = { "sret_${it.id}_${it.createdAtMillis}" }) { ret ->
+                        Box(modifier = Modifier.widthIn(max = 680.dp)) {
+                            StatementSaleReturnRow(record = ret)
                         }
                     }
                     items(snapshot.returnedSales, key = { "ret_${it.id}_${it.soldAt}" }) { sale ->

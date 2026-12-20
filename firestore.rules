@@ -178,7 +178,7 @@ service cloud.firestore {
           'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
           'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel', 'categoryId',
           'unit', 'description', 'isAvailableForSale',
-          'addedBy', 'addedByName', 'lastSaleId', 'createdAtMillis', 'createdAt', 'updatedAt'
+          'addedBy', 'addedByName', 'lastSaleId', 'lastReturnId', 'createdAtMillis', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
@@ -201,6 +201,7 @@ service cloud.firestore {
         && (!('addedBy' in data) || (data.addedBy is string && data.addedBy.size() <= 128))
         && (!('addedByName' in data) || (data.addedByName is string && data.addedByName.size() <= 120))
         && (!('lastSaleId' in data) || (data.lastSaleId is string && data.lastSaleId.size() <= 128))
+        && (!('lastReturnId' in data) || (data.lastReturnId is string && data.lastReturnId.size() <= 128))
         && (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0))
         && isValidTimestamp(data.createdAt)
         && isValidTimestamp(data.updatedAt);
@@ -295,7 +296,7 @@ service cloud.firestore {
           'invoiceNumber', 'customerName', 'customerPhone', 'paymentMethod',
           'cashPaidAmount', 'debtAmount', 'subtotal',
           'discount', 'totalAmount', 'itemCount', 'cashierName',
-          'cashierUid', 'cashierId', 'notes', 'items', 'createdAtMillis', 'createdAt'
+          'cashierUid', 'cashierId', 'notes', 'items', 'hasReturn', 'returnedTotal', 'lastReturnId', 'createdAtMillis', 'createdAt'
         ])
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 60
         && data.customerName is string && data.customerName.size() <= 120
@@ -313,6 +314,9 @@ service cloud.firestore {
         && data.notes is string && data.notes.size() <= 500
         && data.items is list && data.items.size() >= 1 && data.items.size() <= 50
         && data.items[0] is map
+        && (!('hasReturn' in data) || data.hasReturn is bool)
+        && (!('returnedTotal' in data) || (data.returnedTotal is number && data.returnedTotal >= 0))
+        && (!('lastReturnId' in data) || (data.lastReturnId is string && data.lastReturnId.size() <= 128))
         && data.createdAtMillis is int && data.createdAtMillis > 0
         && isValidTimestamp(data.createdAt);
     }
@@ -578,6 +582,52 @@ service cloud.firestore {
         && (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() <= 128))
         && (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120))
         && (!('approvedAtMillis' in data) || (data.approvedAtMillis is int && data.approvedAtMillis >= 0));
+    }
+
+    function isValidSaleReturn(data) {
+      return data.keys().hasAll([
+          'returnNumber', 'invoiceId', 'invoiceNumber', 'customerName', 'customerPhone',
+          'reason', 'notes', 'refundMethod', 'items', 'replacementItems',
+          'totalReturnAmount', 'replacementTotalAmount', 'totalCostLoss', 'totalProfitImpact',
+          'cashRefundAmount', 'exchangeCashPaidByCustomer', 'debtId', 'debtDeductedAmount',
+          'status', 'createdByUid', 'createdByName', 'createdAtMillis', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'returnNumber', 'invoiceId', 'invoiceNumber', 'customerName', 'customerPhone',
+          'reason', 'notes', 'refundMethod', 'items', 'replacementItems',
+          'totalReturnAmount', 'replacementTotalAmount', 'totalCostLoss', 'totalProfitImpact',
+          'cashRefundAmount', 'exchangeCashPaidByCustomer', 'debtId', 'debtDeductedAmount',
+          'status', 'createdByUid', 'createdByName', 'createdAtMillis', 'createdAt', 'updatedAt',
+          'voidedByUid', 'voidedByName', 'voidedReason', 'voidedAtMillis'
+        ])
+        && data.returnNumber is string && data.returnNumber.size() >= 1 && data.returnNumber.size() <= 60
+        && data.invoiceId is int && data.invoiceId >= 0
+        && data.invoiceNumber is string && data.invoiceNumber.size() <= 60
+        && data.customerName is string && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() <= 40
+        && data.reason is string && data.reason in ['damaged', 'wrong_variant', 'changed_mind', 'other']
+        && data.notes is string && data.notes.size() <= 500
+        && data.refundMethod is string && data.refundMethod in ['CASH', 'DEBT_DEDUCTION', 'EXCHANGE']
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 100
+        && data.replacementItems is list && data.replacementItems.size() <= 100
+        && data.totalReturnAmount is number && data.totalReturnAmount >= 0
+        && data.replacementTotalAmount is number && data.replacementTotalAmount >= 0
+        && data.totalCostLoss is number && data.totalCostLoss >= 0
+        && data.totalProfitImpact is number
+        && data.cashRefundAmount is number && data.cashRefundAmount >= 0
+        && data.exchangeCashPaidByCustomer is number && data.exchangeCashPaidByCustomer >= 0
+        && data.debtId is int && data.debtId >= 0
+        && data.debtDeductedAmount is number && data.debtDeductedAmount >= 0
+        && data.status is string && data.status in ['active', 'voided']
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAtMillis is int && data.createdAtMillis > 0
+        && isValidTimestamp(data.createdAt)
+        && isValidTimestamp(data.updatedAt)
+        && (!('voidedByUid' in data) || (data.voidedByUid is string && data.voidedByUid.size() <= 128))
+        && (!('voidedByName' in data) || (data.voidedByName is string && data.voidedByName.size() <= 120))
+        && (!('voidedReason' in data) || (data.voidedReason is string && data.voidedReason.size() <= 300))
+        && (!('voidedAtMillis' in data) || (data.voidedAtMillis is int && data.voidedAtMillis >= 0));
     }
 
     // =========================================================================
@@ -853,7 +903,7 @@ service cloud.firestore {
                 'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
                 'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
                 'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel', 'categoryId',
-                'unit', 'description', 'isAvailableForSale', 'lastSaleId', 'updatedAt'
+                'unit', 'description', 'isAvailableForSale', 'lastSaleId', 'lastReturnId', 'updatedAt'
               ])
             ) ||
             // Tier 2A: Cashier can deduct stockQuantity ONLY atomically with a newly recorded sale doc.
@@ -870,6 +920,19 @@ service cloud.firestore {
               && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
               && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.cashierUid == request.auth.uid
               && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.quantitySold == (existing().stockQuantity - incoming().stockQuantity)
+            ) ||
+            // Tier 2B: Cashier can increment stockQuantity ONLY atomically with a newly recorded active sale_returns doc.
+            (
+              isShopCashier(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lastReturnId', 'updatedAt'])
+              && incoming().stockQuantity > existing().stockQuantity
+              && ('lastReturnId' in incoming())
+              && incoming().lastReturnId is string
+              && isValidId(incoming().lastReturnId)
+              && !exists(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
+              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.createdByUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.status == 'active'
             )
           );
 
@@ -962,12 +1025,55 @@ service cloud.firestore {
           && incoming().cashierUid == request.auth.uid
           && isShopMember(shopId);
 
-        allow update: if false;
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(invoiceId)
+          && (
+            isShopManager(shopId) ||
+            (isShopCashier(shopId) && existing().cashierUid == request.auth.uid)
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly(['hasReturn', 'returnedTotal', 'lastReturnId'])
+          && incoming().hasReturn == true
+          && incoming().returnedTotal is number && incoming().returnedTotal >= 0
+          && incoming().lastReturnId is string && isValidId(incoming().lastReturnId)
+          && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId));
 
         allow delete: if isSignedIn()
           && isValidId(shopId)
           && isValidId(invoiceId)
           && isShopManager(shopId);
+      }
+
+      // Sale Returns (Both Manager & Cashier can create/read; ONLY Manager can void/cancel; Owner deletes on reset)
+      match /sale_returns/{returnId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(returnId) && isShopMember(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopMember(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(returnId)
+          && isShopMember(shopId)
+          && isValidSaleReturn(incoming())
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status == 'active';
+
+        // Only Manager can void/cancel a saved return, preserving full audit trail.
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(returnId)
+          && isShopManager(shopId)
+          && existing().status == 'active'
+          && incoming().status == 'voided'
+          && isValidSaleReturn(incoming())
+          && incoming().createdAt == existing().createdAt
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().voidedByUid == request.auth.uid
+          && ('voidedReason' in incoming()) && incoming().voidedReason.size() >= 1
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'voidedByUid', 'voidedByName', 'voidedReason', 'voidedAtMillis', 'updatedAt'
+          ]);
+
+        allow delete: if isShopOwner(shopId);
       }
 
       // Cash Handovers (Cashier creates/reads own pending; Manager reads all & confirms/rejects pending ONLY; immutable once reviewed)

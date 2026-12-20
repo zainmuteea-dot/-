@@ -93,8 +93,20 @@ object CashierStatementExporter {
                 )
             }
             snapshot.collectedDebtPayments.take(20).forEach { pay ->
-                val methodLabel = DebtPaymentMethod.fromStorageKey(pay.paymentMethod).arabicLabel
+                val methodLabel = if (pay.paymentMethod.equals("RETURN", ignoreCase = true)) {
+                    "خصم مرتجع"
+                } else {
+                    DebtPaymentMethod.fromStorageKey(pay.paymentMethod).arabicLabel
+                }
                 add("تحصيل دين [$methodLabel]: ${pay.customerName} • ${FormatUtils.formatCurrency(pay.amountPaid)}")
+            }
+            snapshot.activeSaleReturns.take(20).forEach { ret ->
+                val label = when (ret.refundMethodEnum) {
+                    com.example.data.model.ReturnRefundMethod.CASH -> "مرتجع نقدي"
+                    com.example.data.model.ReturnRefundMethod.DEBT_DEDUCTION -> "مرتجع خصم دين"
+                    com.example.data.model.ReturnRefundMethod.EXCHANGE -> "مرتجع استبدال"
+                }
+                add("$label (${ret.returnNumber}): ${ret.itemsSummary} • -${FormatUtils.formatCurrency(ret.totalReturnAmount)}")
             }
             snapshot.returnedSales.take(15).forEach { ret ->
                 add("مرتجع/ملغي: ${ret.productName} ×${ret.quantitySold} • -${FormatUtils.formatCurrency(ret.totalAmount)}")

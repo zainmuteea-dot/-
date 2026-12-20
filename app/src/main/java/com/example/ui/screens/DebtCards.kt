@@ -305,16 +305,17 @@ internal fun DebtCard(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     payments.take(4).forEach { payment ->
-                        val method = DebtPaymentMethod.fromStorageKey(payment.paymentMethod)
+                        val isReturnCredit = payment.paymentMethod.equals("RETURN", ignoreCase = true)
+                        val methodLabel = if (isReturnCredit) "خصم مرتجع" else DebtPaymentMethod.fromStorageKey(payment.paymentMethod).paidLabel
                         val receiverSuffix = if (payment.receivedByName.isNotBlank()) " • ${payment.receivedByName}" else ""
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            color = if (isReturnCredit) com.example.ui.theme.InvoiceMismatchRedBg else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "${method.paidLabel} • ${FormatUtils.formatCurrency(payment.amountPaid)}$receiverSuffix (${FormatUtils.formatDate(payment.paidAt)})",
+                                text = "$methodLabel • ${FormatUtils.formatCurrency(payment.amountPaid)}$receiverSuffix (${FormatUtils.formatDate(payment.paidAt)})",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (isReturnCredit) com.example.ui.theme.InvoiceMismatchRedInk else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -428,7 +429,9 @@ internal fun DebtPaymentCard(
     onDeleteClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isReturnCredit = payment.paymentMethod.equals("RETURN", ignoreCase = true)
     val method = DebtPaymentMethod.fromStorageKey(payment.paymentMethod)
+    val paidLabel = if (isReturnCredit) "خصم مرتجع من الدين" else method.paidLabel
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -494,7 +497,7 @@ internal fun DebtPaymentCard(
             }
 
             Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = if (isReturnCredit) com.example.ui.theme.InvoiceMismatchRedBg else MaterialTheme.colorScheme.secondaryContainer,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -506,13 +509,13 @@ internal fun DebtPaymentCard(
                     Icon(
                         imageVector = Icons.Filled.CheckCircle,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isReturnCredit) com.example.ui.theme.InvoiceMismatchRedInk else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = method.paidLabel,
+                        text = paidLabel,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        color = if (isReturnCredit) com.example.ui.theme.InvoiceMismatchRedInk else MaterialTheme.colorScheme.onSecondaryContainer
                     )
                 }
             }

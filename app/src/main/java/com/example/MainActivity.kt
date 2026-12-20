@@ -83,6 +83,7 @@ import com.example.data.firebase.NetworkSyncMonitor
 import com.example.data.firebase.authStateFlow
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
+import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.local.StoreDatabase
 import com.example.data.local.SupplierDebtEntity
@@ -133,6 +134,7 @@ import com.example.ui.screens.PinLoginScreen
 import com.example.ui.screens.ProfitTableScreen
 import com.example.ui.screens.PurchaseInvoiceScreen
 import com.example.ui.screens.SaleReceiptScreen
+import com.example.ui.screens.SaleReturnScreen
 import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SuppliersScreen
@@ -622,20 +624,25 @@ fun AlmasnaaStoreApp(
     var showNotificationsSheet by remember { mutableStateOf(false) }
     var highlightedUnreadKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    val saleNotifications = remember(uiState.shopSales, uiState.allProducts, clearedNotificationKeys) {
+    val visibleReturnNotifications = if (activeRole == UserRole.MANAGER) uiState.saleReturns else emptyList()
+    val saleNotifications = remember(uiState.shopSales, uiState.allProducts, clearedNotificationKeys, visibleReturnNotifications) {
         SaleNotificationsMapper.buildNotifications(
             sales = uiState.shopSales,
             products = uiState.allProducts,
-            clearedKeys = clearedNotificationKeys
+            clearedKeys = clearedNotificationKeys,
+            saleReturns = visibleReturnNotifications
         )
     }
 
-    LaunchedEffect(uiState.shopSales, notificationsInitialized, uiState.syncStatus) {
-        if (!notificationsInitialized && (uiState.shopSales.isNotEmpty() || uiState.syncStatus == CloudSyncStatus.SYNCED)) {
+    LaunchedEffect(uiState.shopSales, uiState.saleReturns, notificationsInitialized, uiState.syncStatus) {
+        if (!notificationsInitialized && (uiState.shopSales.isNotEmpty() || uiState.saleReturns.isNotEmpty() || uiState.syncStatus == CloudSyncStatus.SYNCED)) {
             val initialRead = uiState.shopSales
                 .asSequence()
                 .filter { it.quantitySold > 0 }
                 .map { SaleNotificationsMapper.notificationKey(it) }
+                .toSet() + uiState.saleReturns
+                .asSequence()
+                .map { SaleNotificationsMapper.returnNotificationKey(it) }
                 .toSet()
             readNotificationKeys = readNotificationKeys + initialRead
             notificationsInitialized = true
@@ -673,6 +680,8 @@ fun AlmasnaaStoreApp(
     var showSoldProductsScreen by remember { mutableStateOf(false) }
     var showPurchaseInvoiceScreen by remember { mutableStateOf(false) }
     var showReconciliationScreen by remember { mutableStateOf(false) }
+    var showSaleReturnScreen by remember { mutableStateOf(false) }
+    var preselectedReturnInvoice by remember { mutableStateOf<InvoiceWithItems?>(null) }
     var showProductForm by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -695,32 +704,37 @@ fun AlmasnaaStoreApp(
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
 
-    BackHandler(enabled = showReconciliationScreen && !showSettingsScreen) {
+    BackHandler(enabled = showSaleReturnScreen && !showSettingsScreen) {
+        showSaleReturnScreen = false
+        preselectedReturnInvoice = null
+    }
+
+    BackHandler(enabled = showReconciliationScreen && !showSettingsScreen && !showSaleReturnScreen) {
         showReconciliationScreen = false
     }
 
-    BackHandler(enabled = showPurchaseInvoiceScreen && !showSettingsScreen && !showReconciliationScreen) {
+    BackHandler(enabled = showPurchaseInvoiceScreen && !showSettingsScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showPurchaseInvoiceScreen = false
     }
 
-    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
+    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showCashierStatementScreen = false
     }
 
-    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
+    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showSoldProductsScreen = false
     }
 
-    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
+    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showManagerHandoversScreen = false
     }
 
-    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showSuppliersScreen = false
     }
 
     BackHandler(
-        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen &&
+        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -809,6 +823,23 @@ fun AlmasnaaStoreApp(
                     onApprove = viewModel::approveReconciliation,
                     onShowMessage = viewModel::showStatusMessage,
                     onBackClick = { showReconciliationScreen = false }
+                )
+            }
+
+            showSaleReturnScreen -> {
+                SaleReturnScreen(
+                    uiState = uiState,
+                    actorName = shopSession.displayName.ifBlank { shopSession.email },
+                    isManager = activeRole == UserRole.MANAGER,
+                    initialInvoice = preselectedReturnInvoice,
+                    snackbarHostState = snackbarHostState,
+                    onCreateReturn = viewModel::createSaleReturn,
+                    onVoidReturn = viewModel::voidSaleReturn,
+                    onShowMessage = viewModel::showStatusMessage,
+                    onBackClick = {
+                        showSaleReturnScreen = false
+                        preselectedReturnInvoice = null
+                    }
                 )
             }
 
@@ -1140,6 +1171,10 @@ fun AlmasnaaStoreApp(
                                             canDeleteRecords = activeRole.canDeleteRecords,
                                             onOpenSoldProductsClick = {
                                                 showSoldProductsScreen = true
+                                            },
+                                            onOpenReturnScreen = { invoice ->
+                                                preselectedReturnInvoice = invoice
+                                                showSaleReturnScreen = true
                                             },
                                             onDirectSellProduct = { product, cb ->
                                                 viewModel.directSellOneUnit(product = product, onResult = cb)

@@ -19,6 +19,7 @@ import com.example.data.model.PurchaseInvoiceLineDraft
 import com.example.data.model.PurchaseInvoiceRecord
 import com.example.data.model.ReconciliationLineItem
 import com.example.data.model.ReconciliationPeriodType
+import com.example.data.model.SaleReturnRecord
 import com.example.data.model.ShopCategory
 import com.example.data.model.StockAdjustment
 import kotlinx.coroutines.flow.Flow
@@ -69,6 +70,8 @@ interface StoreDataSource {
     val purchaseInvoices: Flow<List<PurchaseInvoiceRecord>>
         get() = flowOf(emptyList())
     val inventoryReconciliations: Flow<List<InventoryReconciliationRecord>>
+        get() = flowOf(emptyList())
+    val saleReturns: Flow<List<SaleReturnRecord>>
         get() = flowOf(emptyList())
     val debts: Flow<List<DebtEntity>>
     val debtPayments: Flow<List<DebtPaymentEntity>>
@@ -183,6 +186,19 @@ interface StoreDataSource {
         managerName: String
     ): Result<InventoryReconciliationRecord> =
         Result.failure(UnsupportedOperationException("اعتماد الجرد متاح للمدير فقط"))
+
+    suspend fun createSaleReturn(
+        record: SaleReturnRecord,
+        actorName: String
+    ): Result<SaleReturnRecord> =
+        Result.failure(UnsupportedOperationException("المرتجعات متاحة في وضع المزامنة السحابية فقط"))
+
+    suspend fun voidSaleReturn(
+        returnId: String,
+        reason: String,
+        managerName: String
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("إلغاء المرتجع متاح للمدير فقط"))
 
     suspend fun saveDebt(debt: DebtEntity): Result<Unit>
     suspend fun recordDebtPayment(

@@ -140,6 +140,7 @@ object AccountStatementBuilder {
         // 3. Customer Debt Collections = Inflow (Credit to store treasury)
         debtPayments.forEach { payment ->
             if (payment.paidAt < minTime) return@forEach
+            if (payment.paymentMethod.equals("RETURN", ignoreCase = true)) return@forEach
             val method = DebtPaymentMethod.fromStorageKey(payment.paymentMethod)
             rawEntries += AccountStatementEntry(
                 id = "dpay_${payment.id}",
@@ -225,16 +226,19 @@ object AccountStatementBuilder {
             }
             dwp.payments.forEach { payment ->
                 if (payment.paidAt >= minTime) {
+                    val isReturnCredit = payment.paymentMethod.equals("RETURN", ignoreCase = true)
                     val method = DebtPaymentMethod.fromStorageKey(payment.paymentMethod)
+                    val methodLabel = if (isReturnCredit) "خصم مرتجع" else method.arabicLabel
+                    val paidLabel = if (isReturnCredit) "خصم مرتجع من الدين" else method.paidLabel
                     rawEntries += AccountStatementEntry(
                         id = "cpay_${payment.id}",
                         timestampMillis = payment.paidAt,
-                        title = "سداد من ${payment.customerName}",
-                        subtitle = payment.notes.ifBlank { method.paidLabel },
+                        title = if (isReturnCredit) "مرتجع مخصوم من ${payment.customerName}" else "سداد من ${payment.customerName}",
+                        subtitle = payment.notes.ifBlank { paidLabel },
                         counterparty = payment.customerName,
                         direction = LedgerDirection.CREDIT, // Reduces customer debt
                         amount = payment.amountPaid,
-                        paymentMethodLabel = method.arabicLabel,
+                        paymentMethodLabel = methodLabel,
                         referenceNumber = payment.referenceNumber
                     )
                 }

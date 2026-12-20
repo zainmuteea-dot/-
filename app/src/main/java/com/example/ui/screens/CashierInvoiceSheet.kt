@@ -895,9 +895,11 @@ private fun PaymentModeChipButton(
 @Composable
 fun CashierInvoiceHistoryDialog(
     invoices: List<InvoiceWithItems>,
+    saleReturns: List<com.example.data.model.SaleReturnRecord> = emptyList(),
     canDeleteRecords: Boolean = true,
     onDismiss: () -> Unit,
     onOpenReceipt: (InvoiceWithItems) -> Unit = {},
+    onReturnInvoice: ((InvoiceWithItems) -> Unit)? = null,
     onDeleteInvoice: (Long) -> Unit
 ) {
     Dialog(
@@ -946,11 +948,15 @@ fun CashierInvoiceHistoryDialog(
                         items(invoices, key = { it.invoice.id }) { entry ->
                             val inv = entry.invoice
                             val isDebt = inv.paymentMethod == "DEBT"
+                            val hasActiveReturn = com.example.data.model.SaleReturnCalculator.invoiceHasActiveReturn(inv.id, saleReturns)
                             Surface(
                                 onClick = { onOpenReceipt(entry) },
                                 shape = RoundedCornerShape(14.dp),
-                                color = BrandBlueTint.copy(alpha = 0.35f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                                color = if (hasActiveReturn) com.example.ui.theme.InvoiceMismatchRedBg.copy(alpha = 0.4f) else BrandBlueTint.copy(alpha = 0.35f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (hasActiveReturn) com.example.ui.theme.InvoiceMismatchRedBorder else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                                ),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -963,10 +969,29 @@ fun CashierInvoiceHistoryDialog(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = inv.invoiceNumber,
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = inv.invoiceNumber,
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                                if (hasActiveReturn) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = com.example.ui.theme.InvoiceMismatchRedBg,
+                                                        border = BorderStroke(1.dp, com.example.ui.theme.InvoiceMismatchRedBorder)
+                                                    ) {
+                                                        Text(
+                                                            text = "فيها مرتجع",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = com.example.ui.theme.InvoiceMismatchRedInk,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             Text(
                                                 text = "${FormatUtils.formatDateTime(inv.createdAt)} • ${inv.cashierName}",
                                                 style = MaterialTheme.typography.labelSmall,
@@ -1015,11 +1040,29 @@ fun CashierInvoiceHistoryDialog(
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = if (isDebt) WarningAmber else MaterialTheme.colorScheme.primary
                                         )
-                                        Text(
-                                            text = "الإجمالي: ${FormatUtils.formatCurrency(inv.totalAmount)}",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (onReturnInvoice != null) {
+                                                TextButton(
+                                                    onClick = { onReturnInvoice(entry) },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                    modifier = Modifier.testTag("history_return_invoice_${inv.id}")
+                                                ) {
+                                                    Text(
+                                                        text = "مرتجع",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                        color = com.example.ui.theme.InvoiceMismatchRedInk
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = "الإجمالي: ${FormatUtils.formatCurrency(inv.totalAmount)}",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }

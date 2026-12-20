@@ -20,20 +20,29 @@ data class SaleNotificationItem(
     val totalProfit: Double,
     val cashierName: String,
     val soldAt: Long,
-    val remainingStock: Int? = null
+    val remainingStock: Int? = null,
+    val isReturn: Boolean = false,
+    val returnNumber: String = "",
+    val returnMethodLabel: String = "",
+    val returnReasonLabel: String = "",
+    val customerName: String = "",
+    val isVoidedReturn: Boolean = false
 )
 
 object SaleNotificationsMapper {
 
     fun notificationKey(sale: SaleEntity): String = "${sale.id}_${sale.soldAt}"
 
+    fun returnNotificationKey(ret: SaleReturnRecord): String = "ret_${ret.id}_${ret.createdAtMillis}"
+
     fun buildNotifications(
         sales: List<SaleEntity>,
         products: List<ProductEntity>,
-        clearedKeys: Set<String>
+        clearedKeys: Set<String>,
+        saleReturns: List<SaleReturnRecord> = emptyList()
     ): List<SaleNotificationItem> {
         val productsById = products.associateBy { it.id }
-        return sales
+        val saleItems = sales
             .asSequence()
             .filter { it.quantitySold > 0 }
             .map { sale ->
@@ -73,8 +82,47 @@ object SaleNotificationsMapper {
                 )
             }
             .filter { it.key !in clearedKeys }
-            .sortedByDescending { it.soldAt }
             .toList()
+
+        val returnItems = saleReturns
+            .asSequence()
+            .map { ret ->
+                val firstItem = ret.items.firstOrNull()
+                val product = firstItem?.productId?.takeIf { it > 0L }?.let { productsById[it] }
+                val title = if (ret.items.size <= 1 && firstItem != null) {
+                    "مرتجع: ${firstItem.productName}"
+                } else {
+                    "مرتجع ${ret.returnNumber} (${ret.items.size} أصناف)"
+                }
+                SaleNotificationItem(
+                    key = returnNotificationKey(ret),
+                    saleId = -kotlin.math.abs(ret.createdAtMillis % 1_000_000_000L).coerceAtLeast(1L),
+                    productId = firstItem?.productId ?: 0L,
+                    productName = title,
+                    category = product?.category ?: ProductCategory.STATIONERY.storageKey,
+                    categoryLabel = if (ret.isVoided) "مرتجع ملغي" else "مرتجع",
+                    imageSource = product?.resolvedDisplayImage,
+                    imageVersion = product?.updatedAt ?: 0L,
+                    quantitySold = ret.totalReturnedUnits.coerceAtLeast(1),
+                    unitRetailPrice = firstItem?.unitPrice ?: ret.totalReturnAmount,
+                    unitWholesalePrice = firstItem?.unitCost ?: 0.0,
+                    totalAmount = ret.totalReturnAmount,
+                    totalProfit = -ret.totalProfitImpact,
+                    cashierName = SoldProductsCalculator.formatCashierDisplayName(ret.createdByName),
+                    soldAt = ret.createdAtMillis,
+                    remainingStock = product?.stockQuantity,
+                    isReturn = true,
+                    returnNumber = ret.returnNumber,
+                    returnMethodLabel = ret.refundMethodEnum.shortLabel,
+                    returnReasonLabel = ret.reasonEnum.arabicLabel,
+                    customerName = ret.customerName,
+                    isVoidedReturn = ret.isVoided
+                )
+            }
+            .filter { it.key !in clearedKeys }
+            .toList()
+
+        return (saleItems + returnItems).sortedByDescending { it.soldAt }
     }
 
     fun countUnread(

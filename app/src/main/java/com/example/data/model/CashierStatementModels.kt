@@ -102,7 +102,10 @@ data class CashierStatementSnapshot(
     val netSalesAmount: Double,
     val expectedHandoverCash: Double,
     val completedSales: List<SaleEntity>,
-    val returnedSales: List<SaleEntity>
+    val returnedSales: List<SaleEntity>,
+    val activeSaleReturns: List<SaleReturnRecord> = emptyList(),
+    val cashRefundsFromReturns: Double = 0.0,
+    val exchangeCashPaidByCustomers: Double = 0.0
 )
 
 data class CashVarianceResult(
@@ -203,7 +206,8 @@ object CashierStatementCalculator {
         closedStatements: List<ClosedCashierStatement>,
         nowMillis: Long = System.currentTimeMillis(),
         customStartMillis: Long = nowMillis,
-        customEndMillis: Long = nowMillis
+        customEndMillis: Long = nowMillis,
+        saleReturns: List<SaleReturnRecord> = emptyList()
     ): CashierStatementSnapshot {
         val lastClosedForCashier = closedStatements
             .filter { matchesCashier(it.cashierUid, it.cashierName, cashierUid, cashierName) }
@@ -227,8 +231,17 @@ object CashierStatementCalculator {
         val completedSales = cashierSalesInPeriod.filter { !it.isReturnedOrCancelled }
         val returnedSales = cashierSalesInPeriod.filter { it.isReturnedOrCancelled }
 
+        val activeSaleReturnsInPeriod = saleReturns
+            .filter {
+                it.isActive &&
+                    it.createdAtMillis in startMillis..endMillis &&
+                    matchesCashier(it.createdByUid, it.createdByName, cashierUid, cashierName)
+            }
+            .sortedByDescending { it.createdAtMillis }
+
         val totalSalesAmount = completedSales.sumOf { it.totalAmount }
-        val totalProfitAmount = completedSales.sumOf { it.totalProfit }
+        val totalProfitAmount = completedSales.sumOf { it.totalProfit } -
+            activeSaleReturnsInPeriod.sumOf { it.totalProfitImpact }
 
         val cashSalesAmount = completedSales.sumOf { it.effectiveCashAmount }
 
@@ -249,25 +262,36 @@ object CashierStatementCalculator {
         val collectedDebtPayments = allDebtPayments
             .filter { payment ->
                 payment.paidAt in startMillis..endMillis &&
+                    !payment.paymentMethod.equals("RETURN", ignoreCase = true) &&
                     matchesCashier(payment.receivedByUid, payment.receivedByName, cashierUid, cashierName)
             }
             .sortedByDescending { it.paidAt }
 
         // Only CASH repayments collected by this cashier enter the physical handover drawer.
-        // Legacy wallet/transfer repayments are preserved in history without inflating physical cash.
+        // Legacy wallet/transfer repayments and RETURN credits never inflate physical cash.
         val cashCollectedDebtPayments = collectedDebtPayments.filter {
-            val method = DebtPaymentMethod.fromStorageKey(it.paymentMethod)
-            method == DebtPaymentMethod.CASH
+            !it.paymentMethod.equals("RETURN", ignoreCase = true) &&
+                DebtPaymentMethod.fromStorageKey(it.paymentMethod) == DebtPaymentMethod.CASH
         }
         val collectedDebtPaymentsTotal = cashCollectedDebtPayments.sumOf { it.amountPaid }
 
-        val returnsAmount = returnedSales.sumOf { it.totalAmount }
-        val returnedCashAmount = returnedSales.sumOf { it.effectiveCashAmount }
+        val cashRefundsFromReturns = activeSaleReturnsInPeriod.sumOf {
+            when (it.refundMethodEnum) {
+                ReturnRefundMethod.CASH -> it.cashRefundAmount
+                ReturnRefundMethod.EXCHANGE -> it.totalReturnAmount
+                ReturnRefundMethod.DEBT_DEDUCTION -> 0.0
+            }
+        }
+        val exchangeCashFromCustomers = activeSaleReturnsInPeriod.sumOf { it.exchangeCashPaidByCustomer }
+        val returnsAmount = returnedSales.sumOf { it.totalAmount } +
+            activeSaleReturnsInPeriod.sumOf { it.totalReturnAmount }
+        val returnedCashAmount = returnedSales.sumOf { it.effectiveCashAmount } + cashRefundsFromReturns
         val netSalesAmount = (totalSalesAmount - returnsAmount).coerceAtLeast(0.0)
 
-        // Expected handover cash: cash portion of sales + cash debt repayments received by cashier - returned cash
-        val expectedHandoverCash = (cashSalesAmount + collectedDebtPaymentsTotal - returnedCashAmount)
-            .coerceAtLeast(0.0)
+        // Expected handover cash: cash sales (including exchange replacement sales) + cash debt repayments - returned cash/exchange credit
+        val expectedHandoverCash = (
+            cashSalesAmount + collectedDebtPaymentsTotal - returnedCashAmount
+            ).coerceAtLeast(0.0)
 
         return CashierStatementSnapshot(
             cashierUid = cashierUid,
@@ -284,12 +308,15 @@ object CashierStatementCalculator {
             debtEntries = debtEntries,
             collectedDebtPayments = collectedDebtPayments,
             collectedDebtPaymentsTotal = collectedDebtPaymentsTotal,
-            returnsCount = returnedSales.size,
+            returnsCount = returnedSales.size + activeSaleReturnsInPeriod.size,
             returnsAmount = returnsAmount,
             netSalesAmount = netSalesAmount,
             expectedHandoverCash = expectedHandoverCash,
             completedSales = completedSales,
-            returnedSales = returnedSales
+            returnedSales = returnedSales,
+            activeSaleReturns = activeSaleReturnsInPeriod,
+            cashRefundsFromReturns = cashRefundsFromReturns,
+            exchangeCashPaidByCustomers = exchangeCashFromCustomers
         )
     }
 
@@ -405,6 +432,7 @@ object CashierStatementCalculator {
         return debtPayments
             .filter { payment ->
                 payment.paidAt in start..end &&
+                    !payment.paymentMethod.equals("RETURN", ignoreCase = true) &&
                     DebtPaymentMethod.fromStorageKey(payment.paymentMethod) == DebtPaymentMethod.CASH &&
                     matchesCashier(payment.receivedByUid, payment.receivedByName, cashierUid, cashierName)
             }
@@ -418,7 +446,8 @@ object CashierStatementCalculator {
     ): Double {
         return debtPayments
             .filter { payment ->
-                DebtPaymentMethod.fromStorageKey(payment.paymentMethod) == DebtPaymentMethod.CASH &&
+                !payment.paymentMethod.equals("RETURN", ignoreCase = true) &&
+                    DebtPaymentMethod.fromStorageKey(payment.paymentMethod) == DebtPaymentMethod.CASH &&
                     matchesCashier(payment.receivedByUid, payment.receivedByName, cashierUid, cashierName)
             }
             .sumOf { it.amountPaid }
