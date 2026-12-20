@@ -36,6 +36,9 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
@@ -84,6 +87,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.ai.PurchaseInvoiceOcrService
+import com.example.data.model.CloudSyncStatus
 import com.example.data.model.PurchaseInvoiceCalculator
 import com.example.data.model.PurchaseInvoiceEntryMode
 import com.example.data.model.PurchaseInvoiceImportResult
@@ -301,6 +305,40 @@ fun PurchaseInvoiceScreen(
                                 contentDescription = "رجوع",
                                 tint = BrandNavy
                             )
+                        }
+                    },
+                    actions = {
+                        val (syncIcon, syncLabel, syncTint) = when (uiState.syncStatus) {
+                            CloudSyncStatus.SYNCED -> Triple(Icons.Filled.CloudDone, "مزامن", InvoiceMatchGreenInk)
+                            CloudSyncStatus.SYNCING -> Triple(Icons.Filled.CloudSync, "جارٍ...", BrandBlue)
+                            CloudSyncStatus.OFFLINE -> Triple(Icons.Filled.CloudOff, "أوفلاين", InvoiceReviewYellowInk)
+                            CloudSyncStatus.ERROR -> Triple(Icons.Filled.CloudOff, "تعذر", InvoiceMismatchRedInk)
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = syncTint.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .testTag("purchase_invoice_sync_badge")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = syncIcon,
+                                    contentDescription = uiState.syncStatus.shortLabel,
+                                    tint = syncTint,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = syncLabel,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = syncTint,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = BrandSurface)

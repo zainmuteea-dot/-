@@ -314,7 +314,7 @@ class FirestoreStoreRepository(
     override val purchaseInvoices: Flow<List<PurchaseInvoiceRecord>> =
         if (userRole == UserRole.MANAGER) {
             col("purchase_invoices").snapshots(MetadataChanges.INCLUDE).map { snap ->
-                if (snap.metadata.hasPendingWrites()) markPending(true)
+                markPending(snap.metadata.hasPendingWrites())
                 snap.documents.mapNotNull { it.toPurchaseInvoiceRecord() }
                     .sortedByDescending { it.invoiceDateMillis }
             }
@@ -1801,8 +1801,15 @@ class FirestoreStoreRepository(
         val invoiceId = generateNumericId().toString()
         val invoicePath = "shops/$shopId/purchase_invoices/$invoiceId"
         return try {
-            // Read current shop products so existing matches update stock & wholesale without duplicates
-            val existingSnap = col("products").get().await()
+            // Read current shop products so existing matches update stock & wholesale without duplicates.
+            // Falls back to local Firestore cache when temporarily offline so imports queue seamlessly.
+            val existingSnap = try {
+                col("products").get().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                col("products").get(Source.CACHE).await()
+            }
             val existingByDocId = linkedMapOf<String, ProductEntity>()
             existingSnap.documents.forEach { doc ->
                 val entity = doc.toProductEntity(
