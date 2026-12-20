@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.PointOfSale
@@ -80,6 +81,7 @@ fun InventoryScreen(
     onSellProductClick: (ProductEntity) -> Unit,
     onOpenSoldProductsClick: () -> Unit = {},
     onAddFromInvoiceClick: (() -> Unit)? = null,
+    onOpenReconciliationClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -144,35 +146,77 @@ fun InventoryScreen(
                 )
             }
 
-            if (onAddFromInvoiceClick != null) {
-                item(key = "add_from_invoice_entry") {
-                    Surface(
-                        onClick = onAddFromInvoiceClick,
-                        shape = RoundedCornerShape(14.dp),
-                        color = com.example.ui.theme.BrandBlue,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("open_purchase_invoice_button")
+            if (onAddFromInvoiceClick != null || onOpenReconciliationClick != null) {
+                item(key = "manager_inventory_actions_entry") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.DocumentScanner,
-                                contentDescription = "إضافة من فاتورة",
-                                tint = androidx.compose.ui.graphics.Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "إضافة من فاتورة",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = androidx.compose.ui.graphics.Color.White
-                            )
+                        if (onAddFromInvoiceClick != null) {
+                            Surface(
+                                onClick = onAddFromInvoiceClick,
+                                shape = RoundedCornerShape(14.dp),
+                                color = com.example.ui.theme.BrandBlue,
+                                shadowElevation = 2.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_purchase_invoice_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DocumentScanner,
+                                        contentDescription = "إضافة من فاتورة",
+                                        tint = androidx.compose.ui.graphics.Color.White,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "إضافة من فاتورة",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = androidx.compose.ui.graphics.Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (onOpenReconciliationClick != null) {
+                            Surface(
+                                onClick = onOpenReconciliationClick,
+                                shape = RoundedCornerShape(14.dp),
+                                color = com.example.ui.theme.BrandNavy,
+                                shadowElevation = 2.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_reconciliation_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FactCheck,
+                                        contentDescription = "المطابقة والجرد",
+                                        tint = androidx.compose.ui.graphics.Color.White,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "المطابقة والجرد",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = androidx.compose.ui.graphics.Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }

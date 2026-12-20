@@ -26,6 +26,8 @@ import com.example.data.firebase.FirestoreMappers.toProductCostValue
 import com.example.data.firebase.FirestoreMappers.toProductEntity
 import com.example.data.firebase.FirestoreMappers.toPurchaseInvoiceRecord
 import com.example.data.firebase.FirestoreMappers.toSaleEntity
+import com.example.data.firebase.FirestoreMappers.inventoryReconciliationWriteMap
+import com.example.data.firebase.FirestoreMappers.toInventoryReconciliationRecord
 import com.example.data.firebase.FirestoreMappers.toShopCategory
 import com.example.data.firebase.FirestoreMappers.toStockAdjustment
 import com.example.data.firebase.OperationType
@@ -46,7 +48,12 @@ import com.example.data.model.CashHandoverStatus
 import com.example.data.model.CashierStatementCalculator
 import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.InventoryReconciliationCalculator
+import com.example.data.model.InventoryReconciliationRecord
 import com.example.data.model.ProductCategory
+import com.example.data.model.ReconciliationLineItem
+import com.example.data.model.ReconciliationPeriodType
+import com.example.data.model.ReconciliationStatus
 import com.example.data.model.PurchaseInvoiceCalculator
 import com.example.data.model.PurchaseInvoiceEntryMode
 import com.example.data.model.PurchaseInvoiceImportResult
@@ -318,6 +325,18 @@ class FirestoreStoreRepository(
                 markPending(snap.metadata.hasPendingWrites())
                 snap.documents.mapNotNull { it.toPurchaseInvoiceRecord() }
                     .sortedByDescending { it.invoiceDateMillis }
+            }
+        } else {
+            flowOf(emptyList())
+        }
+
+    // Manager-Only Inventory Reconciliations (drafts + immutable approved history)
+    override val inventoryReconciliations: Flow<List<InventoryReconciliationRecord>> =
+        if (userRole == UserRole.MANAGER) {
+            col("inventory_reconciliations").snapshots(MetadataChanges.INCLUDE).map { snap ->
+                markPending(snap.metadata.hasPendingWrites())
+                snap.documents.mapNotNull { it.toInventoryReconciliationRecord() }
+                    .sortedByDescending { if (it.isApproved) it.approvedAtMillis else it.updatedAtMillis }
             }
         } else {
             flowOf(emptyList())
@@ -2072,6 +2091,201 @@ class FirestoreStoreRepository(
             throw e
         } catch (e: Exception) {
             FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Manager-Only Inventory Reconciliation (Monthly / Annual Stocktaking)
+    // -------------------------------------------------------------------------
+    override suspend fun saveReconciliationDraft(
+        periodType: ReconciliationPeriodType,
+        year: Int,
+        month: Int,
+        items: List<ReconciliationLineItem>,
+        managerName: String
+    ): Result<InventoryReconciliationRecord> {
+        val managerUid = try {
+            requireManager("حفظ مسودة الجرد")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val draftId = InventoryReconciliationCalculator.buildDraftDocId(periodType, year, month)
+        val path = "shops/$shopId/inventory_reconciliations/$draftId"
+        val now = System.currentTimeMillis()
+        val cleanManager = managerName.trim().take(120).ifBlank { "المدير" }
+        val summary = InventoryReconciliationCalculator.summarize(items)
+        val record = InventoryReconciliationRecord(
+            id = draftId,
+            periodType = periodType.storageKey,
+            year = year,
+            month = if (periodType == ReconciliationPeriodType.ANNUAL) 0 else month,
+            status = ReconciliationStatus.DRAFT.storageKey,
+            summary = summary,
+            items = items,
+            createdByUid = managerUid,
+            createdByName = cleanManager,
+            updatedAtMillis = now
+        )
+        return try {
+            col("inventory_reconciliations").document(draftId)
+                .set(inventoryReconciliationWriteMap(record, managerUid, cleanManager, now))
+                .awaitOrQueueOffline(OperationType.WRITE, path)
+            Result.success(record)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteReconciliationDraft(draftId: String): Result<Unit> {
+        try {
+            requireManager("إلغاء مسودة الجرد")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "shops/$shopId/inventory_reconciliations/$draftId"
+        return try {
+            col("inventory_reconciliations").document(draftId).delete()
+                .awaitOrQueueOffline(OperationType.DELETE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun approveReconciliation(
+        periodType: ReconciliationPeriodType,
+        year: Int,
+        month: Int,
+        items: List<ReconciliationLineItem>,
+        managerName: String
+    ): Result<InventoryReconciliationRecord> {
+        val managerUid = try {
+            requireManager("اعتماد الجرد")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val countedItems = items.filter { it.isCounted }
+        if (countedItems.isEmpty()) {
+            return Result.failure(IllegalArgumentException("أدخل الكمية الفعلية لصنف واحد على الأقل قبل اعتماد الجرد"))
+        }
+
+        val approvedId = "rec_${generateNumericId()}"
+        val draftId = InventoryReconciliationCalculator.buildDraftDocId(periodType, year, month)
+        val path = "shops/$shopId/inventory_reconciliations/$approvedId"
+        val now = System.currentTimeMillis()
+        val cleanManager = managerName.trim().take(120).ifBlank { "المدير" }
+        val reason = InventoryReconciliationCalculator.formatAdjustmentReason(periodType, year, month)
+
+        return try {
+            val summary = InventoryReconciliationCalculator.summarize(items)
+            val approvedRecord = InventoryReconciliationRecord(
+                id = approvedId,
+                periodType = periodType.storageKey,
+                year = year,
+                month = if (periodType == ReconciliationPeriodType.ANNUAL) 0 else month,
+                status = ReconciliationStatus.APPROVED.storageKey,
+                summary = summary,
+                items = items,
+                createdByUid = managerUid,
+                createdByName = cleanManager,
+                updatedAtMillis = now,
+                approvedByUid = managerUid,
+                approvedByName = cleanManager,
+                approvedAtMillis = now
+            )
+
+            // Resolve authoritative Firestore doc IDs for products
+            val productsSnap = try {
+                col("products").get().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                col("products").get(Source.CACHE).await()
+            }
+            val docIdByNumericId = HashMap<Long, String>(productsSnap.documents.size)
+            val docIdSet = HashSet<String>(productsSnap.documents.size)
+            productsSnap.documents.forEach { doc ->
+                docIdSet.add(doc.id)
+                doc.toProductEntity()?.let { entity ->
+                    docIdByNumericId[entity.id] = doc.id
+                }
+            }
+
+            val pendingOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+            items.forEach { line ->
+                val actualQty = line.actualQuantity ?: return@forEach
+                if (actualQty == line.systemQuantity) return@forEach
+                val targetDocId = when {
+                    line.productDocId.isNotBlank() && line.productDocId in docIdSet -> line.productDocId
+                    docIdByNumericId.containsKey(line.productId) -> docIdByNumericId[line.productId]!!
+                    productDocIds.containsKey(line.productId) -> productDocIds[line.productId]!!
+                    else -> return@forEach
+                }
+                val prodRef = col("products").document(targetDocId)
+                val adjId = generateNumericId().toString()
+                val adjRef = col("stock_adjustments").document(adjId)
+
+                // ONLY modify current stockQuantity & updatedAt — never touch sales, invoices, or prices!
+                pendingOps.add { b ->
+                    b.update(
+                        prodRef,
+                        mapOf(
+                            "stockQuantity" to actualQty.coerceAtLeast(0),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    b.set(
+                        adjRef,
+                        stockAdjustmentCreateMap(
+                            productId = line.productId,
+                            productDocId = targetDocId,
+                            productName = line.productName,
+                            previousQuantity = line.systemQuantity.coerceAtLeast(0),
+                            newQuantity = actualQty.coerceAtLeast(0),
+                            adjustedByUid = managerUid,
+                            adjustedByName = cleanManager,
+                            reason = reason,
+                            createdAtMillis = now
+                        )
+                    )
+                }
+            }
+
+            // Persist immutable approved reconciliation record
+            pendingOps.add { b ->
+                b.set(
+                    col("inventory_reconciliations").document(approvedId),
+                    inventoryReconciliationWriteMap(approvedRecord, managerUid, cleanManager, now)
+                )
+            }
+
+            pendingOps.chunked(120).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { op -> op(batch) }
+                batch.commit().awaitOrQueueOffline(OperationType.CREATE, path)
+            }
+
+            // Clean up draft for this period if one existed (best-effort)
+            runCatching {
+                col("inventory_reconciliations").document(draftId).delete()
+                    .awaitOrQueueOffline(OperationType.DELETE, "shops/$shopId/inventory_reconciliations/$draftId")
+            }
+
+            Result.success(approvedRecord)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }

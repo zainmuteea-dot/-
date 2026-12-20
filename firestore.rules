@@ -540,6 +540,46 @@ service cloud.firestore {
         && isValidTimestamp(data.createdAt);
     }
 
+    function isValidInventoryReconciliation(data) {
+      return data.keys().hasAll([
+          'periodType', 'year', 'month', 'status',
+          'totalProductsCount', 'countedProductsCount', 'uncountedProductsCount',
+          'totalInventoryCostValue', 'shortageCount', 'shortageValue',
+          'surplusCount', 'surplusValue', 'matchedCount', 'netDifferenceValue',
+          'items', 'createdByUid', 'createdByName', 'updatedAtMillis', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'periodType', 'year', 'month', 'status',
+          'totalProductsCount', 'countedProductsCount', 'uncountedProductsCount',
+          'totalInventoryCostValue', 'shortageCount', 'shortageValue',
+          'surplusCount', 'surplusValue', 'matchedCount', 'netDifferenceValue',
+          'items', 'createdByUid', 'createdByName', 'updatedAtMillis', 'updatedAt',
+          'approvedByUid', 'approvedByName', 'approvedAtMillis'
+        ])
+        && data.periodType is string && data.periodType in ['monthly', 'annual']
+        && data.year is int && data.year >= 2000 && data.year <= 2100
+        && data.month is int && data.month >= 0 && data.month <= 12
+        && data.status is string && data.status in ['draft', 'approved']
+        && data.totalProductsCount is int && data.totalProductsCount >= 0
+        && data.countedProductsCount is int && data.countedProductsCount >= 0
+        && data.uncountedProductsCount is int && data.uncountedProductsCount >= 0
+        && data.totalInventoryCostValue is number && data.totalInventoryCostValue >= 0
+        && data.shortageCount is int && data.shortageCount >= 0
+        && data.shortageValue is number && data.shortageValue <= 0
+        && data.surplusCount is int && data.surplusCount >= 0
+        && data.surplusValue is number && data.surplusValue >= 0
+        && data.matchedCount is int && data.matchedCount >= 0
+        && data.netDifferenceValue is number
+        && data.items is list && data.items.size() <= 1000
+        && data.createdByUid is string && data.createdByUid == request.auth.uid
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.updatedAtMillis is int && data.updatedAtMillis > 0
+        && isValidTimestamp(data.updatedAt)
+        && (!('approvedByUid' in data) || (data.approvedByUid is string && data.approvedByUid.size() <= 128))
+        && (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120))
+        && (!('approvedAtMillis' in data) || (data.approvedAtMillis is int && data.approvedAtMillis >= 0));
+    }
+
     // =========================================================================
     // User -> Shop Link (Server-Enforced Role Assignment)
     // =========================================================================
@@ -1177,6 +1217,34 @@ service cloud.firestore {
           && isValidId(shopId)
           && isValidId(invoiceId)
           && isShopManager(shopId);
+      }
+
+      // Manager-Only Inventory Reconciliation (Monthly/Annual Stocktaking)
+      // Drafts may be updated/deleted by Manager; approved reconciliations are strictly immutable.
+      match /inventory_reconciliations/{reconciliationId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(reconciliationId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(reconciliationId)
+          && isShopManager(shopId)
+          && isValidInventoryReconciliation(incoming())
+          && (incoming().status == 'draft' || (incoming().status == 'approved' && incoming().approvedByUid == request.auth.uid));
+
+        allow update: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(reconciliationId)
+          && isShopManager(shopId)
+          && existing().status == 'draft'
+          && incoming().status == 'draft'
+          && isValidInventoryReconciliation(incoming());
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(reconciliationId)
+          && isShopManager(shopId)
+          && existing().status == 'draft';
       }
     }
 

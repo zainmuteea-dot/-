@@ -15,10 +15,15 @@ import com.example.data.model.CashHandoverStatus
 import com.example.data.model.CashVarianceStatus
 import com.example.data.model.CashierStatementPeriod
 import com.example.data.model.ClosedCashierStatement
+import com.example.data.model.InventoryReconciliationRecord
 import com.example.data.model.PurchaseInvoiceEntryMode
 import com.example.data.model.PurchaseInvoiceRecord
 import com.example.data.model.PurchaseInvoiceSavedLine
 import com.example.data.model.PurchaseUnit
+import com.example.data.model.ReconciliationLineItem
+import com.example.data.model.ReconciliationPeriodType
+import com.example.data.model.ReconciliationStatus
+import com.example.data.model.ReconciliationSummary
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
@@ -952,6 +957,114 @@ object FirestoreMappers {
         )
         if (safeImageBase64.isNotEmpty()) {
             map["imageBase64"] = safeImageBase64
+        }
+        return map
+    }
+
+    // -------------------------------------------------------------------------
+    // Manager-Only Inventory Reconciliation (Monthly/Annual Stocktaking)
+    // -------------------------------------------------------------------------
+    @Suppress("UNCHECKED_CAST")
+    fun DocumentSnapshot.toInventoryReconciliationRecord(): InventoryReconciliationRecord? {
+        if (!exists()) return null
+        val rawItems = get("items") as? List<Map<String, Any?>> ?: emptyList()
+        val items = rawItems.mapNotNull { entry ->
+            val name = (entry["productName"] as? String)?.trim().orEmpty()
+            val productId = (entry["productId"] as? Number)?.toLong() ?: 0L
+            if (name.isBlank() && productId <= 0L) return@mapNotNull null
+            val actualRaw = entry["actualQuantity"]
+            val actualQty = if (actualRaw is Number) actualRaw.toInt().coerceAtLeast(0) else null
+            ReconciliationLineItem(
+                productId = productId,
+                productDocId = (entry["productDocId"] as? String)?.trim().orEmpty(),
+                productName = name,
+                barcode = (entry["barcode"] as? String)?.trim().orEmpty(),
+                categoryId = (entry["categoryId"] as? String)?.trim().orEmpty(),
+                categoryLabel = (entry["categoryLabel"] as? String)?.trim().orEmpty(),
+                systemQuantity = ((entry["systemQuantity"] as? Number)?.toInt() ?: 0).coerceAtLeast(0),
+                actualQuantity = actualQty,
+                unitCost = ((entry["unitCost"] as? Number)?.toDouble() ?: 0.0).coerceAtLeast(0.0)
+            )
+        }
+        val summary = ReconciliationSummary(
+            totalProductsCount = intVal("totalProductsCount", items.size).coerceAtLeast(0),
+            countedProductsCount = intVal("countedProductsCount", items.count { it.isCounted }).coerceAtLeast(0),
+            uncountedProductsCount = intVal("uncountedProductsCount", items.count { !it.isCounted }).coerceAtLeast(0),
+            totalInventoryCostValue = doubleVal("totalInventoryCostValue", 0.0).coerceAtLeast(0.0),
+            shortageCount = intVal("shortageCount", 0).coerceAtLeast(0),
+            shortageValue = doubleVal("shortageValue", 0.0).coerceAtMost(0.0),
+            surplusCount = intVal("surplusCount", 0).coerceAtLeast(0),
+            surplusValue = doubleVal("surplusValue", 0.0).coerceAtLeast(0.0),
+            matchedCount = intVal("matchedCount", 0).coerceAtLeast(0),
+            netDifferenceValue = doubleVal("netDifferenceValue", 0.0)
+        )
+        return InventoryReconciliationRecord(
+            id = id,
+            periodType = strVal("periodType", ReconciliationPeriodType.MONTHLY.storageKey),
+            year = intVal("year", 2026),
+            month = intVal("month", 0),
+            status = strVal("status", ReconciliationStatus.DRAFT.storageKey),
+            summary = summary,
+            items = items,
+            createdByUid = strVal("createdByUid"),
+            createdByName = strVal("createdByName", "المدير"),
+            updatedAtMillis = longVal("updatedAtMillis", timestampMillis("updatedAt")),
+            approvedByUid = strVal("approvedByUid"),
+            approvedByName = strVal("approvedByName"),
+            approvedAtMillis = longVal("approvedAtMillis", 0L)
+        )
+    }
+
+    fun inventoryReconciliationWriteMap(
+        record: InventoryReconciliationRecord,
+        actorUid: String,
+        actorName: String,
+        nowMillis: Long
+    ): Map<String, Any> {
+        val safeItems = record.items.take(1000).map { item ->
+            val m = linkedMapOf<String, Any>(
+                "productId" to item.productId,
+                "productDocId" to item.productDocId.trim().take(128),
+                "productName" to item.productName.trim().take(150),
+                "barcode" to item.barcode.trim().take(80),
+                "categoryId" to item.categoryId.trim().take(128),
+                "categoryLabel" to item.categoryLabel.trim().take(60),
+                "systemQuantity" to item.systemQuantity.coerceAtLeast(0),
+                "unitCost" to item.unitCost.coerceAtLeast(0.0)
+            )
+            if (item.actualQuantity != null) {
+                m["actualQuantity"] = item.actualQuantity.coerceAtLeast(0)
+            }
+            m
+        }
+        val cleanActorName = actorName.trim().take(120).ifBlank { "المدير" }
+        val normalizedShortage = if (record.summary.shortageValue == 0.0) 0.0 else record.summary.shortageValue.coerceAtMost(0.0)
+        val normalizedSurplus = if (record.summary.surplusValue == 0.0) 0.0 else record.summary.surplusValue.coerceAtLeast(0.0)
+        val map = linkedMapOf<String, Any>(
+            "periodType" to record.periodTypeEnum.storageKey,
+            "year" to record.year.coerceIn(2000, 2100),
+            "month" to if (record.periodTypeEnum == ReconciliationPeriodType.ANNUAL) 0 else record.month.coerceIn(1, 12),
+            "status" to record.statusEnum.storageKey,
+            "totalProductsCount" to record.summary.totalProductsCount.coerceAtLeast(0),
+            "countedProductsCount" to record.summary.countedProductsCount.coerceAtLeast(0),
+            "uncountedProductsCount" to record.summary.uncountedProductsCount.coerceAtLeast(0),
+            "totalInventoryCostValue" to record.summary.totalInventoryCostValue.coerceAtLeast(0.0),
+            "shortageCount" to record.summary.shortageCount.coerceAtLeast(0),
+            "shortageValue" to normalizedShortage,
+            "surplusCount" to record.summary.surplusCount.coerceAtLeast(0),
+            "surplusValue" to normalizedSurplus,
+            "matchedCount" to record.summary.matchedCount.coerceAtLeast(0),
+            "netDifferenceValue" to (normalizedShortage + normalizedSurplus),
+            "items" to safeItems,
+            "createdByUid" to actorUid,
+            "createdByName" to cleanActorName,
+            "updatedAtMillis" to nowMillis.coerceAtLeast(1L),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (record.isApproved) {
+            map["approvedByUid"] = actorUid
+            map["approvedByName"] = cleanActorName
+            map["approvedAtMillis"] = nowMillis.coerceAtLeast(1L)
         }
         return map
     }

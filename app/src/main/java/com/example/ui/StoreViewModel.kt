@@ -32,8 +32,11 @@ import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.DevicePinLockGateway
 import com.example.data.model.FinancialReportCalculator
 import com.example.data.model.FinancialReportSnapshot
+import com.example.data.model.InventoryReconciliationRecord
 import com.example.data.model.InventoryViewMode
 import com.example.data.model.ProductCategory
+import com.example.data.model.ReconciliationLineItem
+import com.example.data.model.ReconciliationPeriodType
 import com.example.data.model.PurchaseInvoiceEntryMode
 import com.example.data.model.PurchaseInvoiceImportResult
 import com.example.data.model.PurchaseInvoiceLineDraft
@@ -178,6 +181,7 @@ data class StoreUiState(
     val shopCategoryEntities: List<ShopCategory> = emptyList(),
     val stockAdjustments: List<StockAdjustment> = emptyList(),
     val purchaseInvoices: List<PurchaseInvoiceRecord> = emptyList(),
+    val inventoryReconciliations: List<InventoryReconciliationRecord> = emptyList(),
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
     val syncErrorMessage: String? = null
 )
@@ -329,6 +333,13 @@ class StoreViewModel(
             MutableStateFlow(emptyList())
         }
 
+    private val sharedReconciliationsFlow: StateFlow<List<InventoryReconciliationRecord>> =
+        if (activeRole.canManageInventory) {
+            repository.inventoryReconciliations.resilientState("inventory_reconciliations", emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
+
     private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
         repository.invoicesWithItems.resilientState("invoices", emptyList())
 
@@ -409,7 +420,8 @@ class StoreViewModel(
         val allSalesWithReturns: List<SaleEntity>,
         val closedStatements: List<ClosedCashierStatement>,
         val members: List<ShopMember>,
-        val purchaseInvoices: List<PurchaseInvoiceRecord>
+        val purchaseInvoices: List<PurchaseInvoiceRecord>,
+        val inventoryReconciliations: List<InventoryReconciliationRecord>
     )
 
     private data class AccountsSummary(
@@ -506,14 +518,28 @@ class StoreViewModel(
         AccountsSummary(d, s, handovers, categories, stockAdjustments)
     }
 
+    private val managerDocsPairFlow = combine(
+        sharedPurchaseInvoicesFlow,
+        sharedReconciliationsFlow
+    ) { purchaseInvoices, reconciliations ->
+        purchaseInvoices to reconciliations
+    }
+
     private val salesBundleFlow = combine(
         sharedSalesFlow,
         sharedAllSalesWithReturnsFlow,
         sharedClosedStatementsFlow,
         shopMembers,
-        sharedPurchaseInvoicesFlow
-    ) { activeSales, allWithReturns, closedStatements, members, purchaseInvoices ->
-        SalesBundle(activeSales, allWithReturns, closedStatements, members, purchaseInvoices)
+        managerDocsPairFlow
+    ) { activeSales, allWithReturns, closedStatements, members, managerDocs ->
+        SalesBundle(
+            activeSales = activeSales,
+            allSalesWithReturns = allWithReturns,
+            closedStatements = closedStatements,
+            members = members,
+            purchaseInvoices = managerDocs.first,
+            inventoryReconciliations = managerDocs.second
+        )
     }
 
     val uiState: StateFlow<StoreUiState> = combine(
@@ -730,6 +756,7 @@ class StoreViewModel(
             shopCategoryEntities = accountsSummary.shopCategories,
             stockAdjustments = if (activeRole.canManageInventory) accountsSummary.stockAdjustments else emptyList(),
             purchaseInvoices = if (activeRole.canManageInventory) salesBundle.purchaseInvoices else emptyList(),
+            inventoryReconciliations = if (activeRole.canManageInventory) salesBundle.inventoryReconciliations else emptyList(),
             syncStatus = filters.syncStatus,
             syncErrorMessage = filters.syncError
         )
@@ -2032,6 +2059,86 @@ class StoreViewModel(
                 onSuccess = { "تم حذف فاتورة الشراء من السجل" },
                 onFailure = { it.message ?: "تعذر حذف فاتورة الشراء" }
             )
+        }
+    }
+
+    fun saveReconciliationDraft(
+        periodType: ReconciliationPeriodType,
+        year: Int,
+        month: Int,
+        items: List<ReconciliationLineItem>,
+        onResult: (Result<InventoryReconciliationRecord>) -> Unit = {}
+    ) {
+        if (!activeRole.canManageInventory) {
+            val err = SecurityException("حفظ مسودة الجرد متاح للمدير فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val managerLabel = shopSession.displayName.ifBlank { shopSession.email }.ifBlank { "المدير" }
+        viewModelScope.launch {
+            val result = repository.saveReconciliationDraft(
+                periodType = periodType,
+                year = year,
+                month = month,
+                items = items,
+                managerName = managerLabel
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم حفظ مسودة الجرد بنجاح دون تغيير المخزون" },
+                onFailure = { it.message ?: "تعذر حفظ مسودة الجرد" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun deleteReconciliationDraft(
+        draftId: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        if (!activeRole.canManageInventory) {
+            val err = SecurityException("إلغاء مسودة الجرد متاح للمدير فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.deleteReconciliationDraft(draftId)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم إلغاء المسودة دون تغيير أي كمية في المخزون" },
+                onFailure = { it.message ?: "تعذر إلغاء المسودة" }
+            )
+            onResult(result)
+        }
+    }
+
+    fun approveReconciliation(
+        periodType: ReconciliationPeriodType,
+        year: Int,
+        month: Int,
+        items: List<ReconciliationLineItem>,
+        onResult: (Result<InventoryReconciliationRecord>) -> Unit = {}
+    ) {
+        if (activeRole != UserRole.MANAGER || !activeRole.canManageInventory) {
+            val err = SecurityException("اعتماد الجرد متاح للمدير فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val managerLabel = shopSession.displayName.ifBlank { shopSession.email }.ifBlank { "المدير" }
+        viewModelScope.launch {
+            val result = repository.approveReconciliation(
+                periodType = periodType,
+                year = year,
+                month = month,
+                items = items,
+                managerName = managerLabel
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم اعتماد الجرد وتحديث كميات المخزون وتسجيل الفروقات" },
+                onFailure = { it.message ?: "تعذر اعتماد الجرد" }
+            )
+            onResult(result)
         }
     }
 

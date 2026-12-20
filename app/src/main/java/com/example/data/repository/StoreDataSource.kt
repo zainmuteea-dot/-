@@ -12,10 +12,13 @@ import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.CashHandover
 import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.InventoryReconciliationRecord
 import com.example.data.model.PurchaseInvoiceEntryMode
 import com.example.data.model.PurchaseInvoiceImportResult
 import com.example.data.model.PurchaseInvoiceLineDraft
 import com.example.data.model.PurchaseInvoiceRecord
+import com.example.data.model.ReconciliationLineItem
+import com.example.data.model.ReconciliationPeriodType
 import com.example.data.model.ShopCategory
 import com.example.data.model.StockAdjustment
 import kotlinx.coroutines.flow.Flow
@@ -64,6 +67,8 @@ interface StoreDataSource {
     val closedCashierStatements: Flow<List<ClosedCashierStatement>>
         get() = flowOf(emptyList())
     val purchaseInvoices: Flow<List<PurchaseInvoiceRecord>>
+        get() = flowOf(emptyList())
+    val inventoryReconciliations: Flow<List<InventoryReconciliationRecord>>
         get() = flowOf(emptyList())
     val debts: Flow<List<DebtEntity>>
     val debtPayments: Flow<List<DebtPaymentEntity>>
@@ -157,6 +162,27 @@ interface StoreDataSource {
 
     suspend fun deletePurchaseInvoice(invoiceId: String): Result<Unit> =
         Result.failure(UnsupportedOperationException("حذف فواتير الشراء متاح للمدير فقط"))
+
+    suspend fun saveReconciliationDraft(
+        periodType: ReconciliationPeriodType,
+        year: Int,
+        month: Int,
+        items: List<ReconciliationLineItem>,
+        managerName: String
+    ): Result<InventoryReconciliationRecord> =
+        Result.failure(UnsupportedOperationException("حفظ مسودة الجرد متاح للمدير فقط في وضع المزامنة السحابية"))
+
+    suspend fun deleteReconciliationDraft(draftId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("إلغاء مسودة الجرد متاح للمدير فقط"))
+
+    suspend fun approveReconciliation(
+        periodType: ReconciliationPeriodType,
+        year: Int,
+        month: Int,
+        items: List<ReconciliationLineItem>,
+        managerName: String
+    ): Result<InventoryReconciliationRecord> =
+        Result.failure(UnsupportedOperationException("اعتماد الجرد متاح للمدير فقط"))
 
     suspend fun saveDebt(debt: DebtEntity): Result<Unit>
     suspend fun recordDebtPayment(

@@ -125,6 +125,7 @@ import com.example.ui.screens.CashierHandoverScreen
 import com.example.ui.screens.CashierStatementScreen
 import com.example.ui.screens.DebtsScreen
 import com.example.ui.screens.EmailAuthScreen
+import com.example.ui.screens.InventoryReconciliationScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.ManagerCashHandoversScreen
 import com.example.ui.screens.PinLoginScreen
@@ -667,6 +668,7 @@ fun AlmasnaaStoreApp(
     var showCashierStatementScreen by remember { mutableStateOf(false) }
     var showSoldProductsScreen by remember { mutableStateOf(false) }
     var showPurchaseInvoiceScreen by remember { mutableStateOf(false) }
+    var showReconciliationScreen by remember { mutableStateOf(false) }
     var showProductForm by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -689,28 +691,32 @@ fun AlmasnaaStoreApp(
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
 
-    BackHandler(enabled = showPurchaseInvoiceScreen && !showSettingsScreen) {
+    BackHandler(enabled = showReconciliationScreen && !showSettingsScreen) {
+        showReconciliationScreen = false
+    }
+
+    BackHandler(enabled = showPurchaseInvoiceScreen && !showSettingsScreen && !showReconciliationScreen) {
         showPurchaseInvoiceScreen = false
     }
 
-    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen && !showPurchaseInvoiceScreen) {
+    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
         showCashierStatementScreen = false
     }
 
-    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen) {
+    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
         showSoldProductsScreen = false
     }
 
-    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen) {
+    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
         showManagerHandoversScreen = false
     }
 
-    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen) {
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen) {
         showSuppliersScreen = false
     }
 
     BackHandler(
-        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen &&
+        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -786,6 +792,19 @@ fun AlmasnaaStoreApp(
                     onImportInvoice = viewModel::importPurchaseInvoice,
                     onDeleteInvoice = viewModel::deletePurchaseInvoice,
                     onBackClick = { showPurchaseInvoiceScreen = false }
+                )
+            }
+
+            showReconciliationScreen && activeRole.canManageInventory -> {
+                InventoryReconciliationScreen(
+                    uiState = uiState,
+                    shopName = shopSession.shopName,
+                    isManager = activeRole == UserRole.MANAGER && activeRole.canManageInventory,
+                    onSaveDraft = viewModel::saveReconciliationDraft,
+                    onDeleteDraft = viewModel::deleteReconciliationDraft,
+                    onApprove = viewModel::approveReconciliation,
+                    onShowMessage = viewModel::showStatusMessage,
+                    onBackClick = { showReconciliationScreen = false }
                 )
             }
 
@@ -1081,6 +1100,9 @@ fun AlmasnaaStoreApp(
                                                 },
                                                 onAddFromInvoiceClick = {
                                                     showPurchaseInvoiceScreen = true
+                                                },
+                                                onOpenReconciliationClick = {
+                                                    showReconciliationScreen = true
                                                 }
                                             )
                                         }
