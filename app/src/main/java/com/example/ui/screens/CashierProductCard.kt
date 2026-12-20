@@ -76,9 +76,9 @@ enum class CashierFilterCategory(val label: String) {
 
     fun matches(product: ProductEntity): Boolean = when (this) {
         ALL -> true
-        STATIONERY -> product.categoryEnum == ProductCategory.STATIONERY
-        ELECTRONICS -> product.categoryEnum == ProductCategory.ELECTRONICS
-        TOYS -> product.categoryEnum == ProductCategory.TOYS
+        STATIONERY -> ProductCategory.fromStorageKeyOrNull(product.category) == ProductCategory.STATIONERY
+        ELECTRONICS -> ProductCategory.fromStorageKeyOrNull(product.category) == ProductCategory.ELECTRONICS
+        TOYS -> ProductCategory.fromStorageKeyOrNull(product.category) == ProductCategory.TOYS
     }
 }
 

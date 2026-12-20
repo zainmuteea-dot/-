@@ -41,6 +41,7 @@ fun ProductsProfitTable(
     products: List<ProductEntity>,
     onSellClick: (ProductEntity) -> Unit,
     onEditClick: (ProductEntity) -> Unit,
+    categoryLabelResolver: (ProductEntity) -> String = { it.categoryDisplayLabel },
     modifier: Modifier = Modifier
 ) {
     val horizontalScrollState = rememberScrollState()
@@ -125,7 +126,7 @@ fun ProductsProfitTable(
                         modifier = Modifier.width(104.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CategoryBadge(categoryLabel = product.categoryDisplayLabel)
+                        CategoryBadge(categoryLabel = categoryLabelResolver(product))
                     }
 
                     TableValueCell(

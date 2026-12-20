@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
@@ -49,7 +50,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ProductEntity
+import com.example.data.model.CategoryIdentity
 import com.example.data.model.ProductCategory
+import com.example.data.model.ShopCategoryMatcher
 import com.example.ui.StoreUiState
 import com.example.ui.components.ProductsProfitTable
 import com.example.ui.util.FormatUtils
@@ -58,13 +61,6 @@ private enum class ProfitTabMode(val label: String) {
     REPORTS("التقرير والأرباح"),
     STATEMENT("كشف الحساب"),
     TABLE("جدول الأصناف")
-}
-
-private enum class TableSectionFilter(val label: String) {
-    ALL("الكل"),
-    STATIONERY("أدوات مكتبية"),
-    ELECTRONICS("إلكترونيات"),
-    TOYS("ألعاب أطفال")
 }
 
 @Composable
@@ -76,7 +72,7 @@ fun ProfitTableScreen(
     modifier: Modifier = Modifier
 ) {
     var tabMode by remember { mutableStateOf(ProfitTabMode.REPORTS) }
-    var selectedSection by remember { mutableStateOf(TableSectionFilter.ALL) }
+    var selectedSectionId by remember { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = tabMode != ProfitTabMode.REPORTS) {
         tabMode = ProfitTabMode.REPORTS
@@ -111,12 +107,34 @@ fun ProfitTableScreen(
         return
     }
 
-    val tableProducts = remember(uiState.allProducts, selectedSection) {
-        when (selectedSection) {
-            TableSectionFilter.ALL -> uiState.allProducts
-            TableSectionFilter.STATIONERY -> uiState.allProducts.filter { it.categoryEnum == ProductCategory.STATIONERY }
-            TableSectionFilter.ELECTRONICS -> uiState.allProducts.filter { it.categoryEnum == ProductCategory.ELECTRONICS }
-            TableSectionFilter.TOYS -> uiState.allProducts.filter { it.categoryEnum == ProductCategory.TOYS }
+    // Single source of truth: link every product to its own saved category ID (or safe legacy fallback).
+    // Counts, expected profits, filter chips, table filtering, and displayed row badges all use this map.
+    val categorySections = remember(uiState.allProducts, uiState.shopCategoryEntities) {
+        ShopCategoryMatcher.buildTableSections(
+            productCategories = uiState.allProducts.map { it.categoryId to it.category },
+            shopCategories = uiState.shopCategoryEntities
+        )
+    }
+    val sectionById = remember(categorySections) {
+        categorySections.associateBy { it.id }
+    }
+    val productsBySectionId = remember(uiState.allProducts, uiState.shopCategoryEntities) {
+        uiState.allProducts.groupBy { product ->
+            ShopCategoryMatcher.resolveProductCategoryId(
+                productCategoryId = product.categoryId,
+                productCategoryRaw = product.category,
+                shopCategories = uiState.shopCategoryEntities
+            )
+        }
+    }
+    val activeSectionId = selectedSectionId?.takeIf { sectionById.containsKey(it) }
+    val selectedSectionLabel = activeSectionId?.let { sectionById[it]?.label } ?: "الكل"
+
+    val tableProducts = remember(uiState.allProducts, productsBySectionId, activeSectionId) {
+        if (activeSectionId == null) {
+            uiState.allProducts
+        } else {
+            productsBySectionId[activeSectionId].orEmpty()
         }
     }
 
@@ -153,75 +171,89 @@ fun ProfitTableScreen(
                 }
             }
 
-            // 3 Department Cards: Stationery, Electronics, Toys
+            // Department Cards computed strictly by stable category ID
             item {
-                val stationeryItems = uiState.allProducts.filter { it.categoryEnum == ProductCategory.STATIONERY }
-                val electronicsItems = uiState.allProducts.filter { it.categoryEnum == ProductCategory.ELECTRONICS }
-                val toysItems = uiState.allProducts.filter { it.categoryEnum == ProductCategory.TOYS }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SectionSummaryCard(
-                        title = "أدوات مكتبية",
-                        count = stationeryItems.size,
-                        expectedProfit = stationeryItems.sumOf { it.totalExpectedProfit },
-                        icon = Icons.Filled.EditNote,
-                        selected = selectedSection == TableSectionFilter.STATIONERY,
-                        onClick = {
-                            selectedSection = if (selectedSection == TableSectionFilter.STATIONERY) {
-                                TableSectionFilter.ALL
-                            } else {
-                                TableSectionFilter.STATIONERY
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SectionSummaryCard(
-                        title = "إلكترونيات",
-                        count = electronicsItems.size,
-                        expectedProfit = electronicsItems.sumOf { it.totalExpectedProfit },
-                        icon = Icons.Filled.Devices,
-                        selected = selectedSection == TableSectionFilter.ELECTRONICS,
-                        onClick = {
-                            selectedSection = if (selectedSection == TableSectionFilter.ELECTRONICS) {
-                                TableSectionFilter.ALL
-                            } else {
-                                TableSectionFilter.ELECTRONICS
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    SectionSummaryCard(
-                        title = "ألعاب أطفال",
-                        count = toysItems.size,
-                        expectedProfit = toysItems.sumOf { it.totalExpectedProfit },
-                        icon = Icons.Filled.ChildCare,
-                        selected = selectedSection == TableSectionFilter.TOYS,
-                        onClick = {
-                            selectedSection = if (selectedSection == TableSectionFilter.TOYS) {
-                                TableSectionFilter.ALL
-                            } else {
-                                TableSectionFilter.TOYS
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
+                if (categorySections.size <= 3) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        categorySections.forEach { section ->
+                            val itemsInSection = productsBySectionId[section.id].orEmpty()
+                            SectionSummaryCard(
+                                title = section.label,
+                                count = itemsInSection.size,
+                                expectedProfit = itemsInSection.sumOf { it.totalExpectedProfit },
+                                icon = sectionIconFor(section),
+                                selected = activeSectionId == section.id,
+                                onClick = {
+                                    selectedSectionId = if (activeSectionId == section.id) null else section.id
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profit_section_card_${section.id}")
+                            )
+                        }
+                    }
+                } else {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(categorySections, key = { "sec_card_${it.id}" }) { section ->
+                            val itemsInSection = productsBySectionId[section.id].orEmpty()
+                            SectionSummaryCard(
+                                title = section.label,
+                                count = itemsInSection.size,
+                                expectedProfit = itemsInSection.sumOf { it.totalExpectedProfit },
+                                icon = sectionIconFor(section),
+                                selected = activeSectionId == section.id,
+                                onClick = {
+                                    selectedSectionId = if (activeSectionId == section.id) null else section.id
+                                },
+                                modifier = Modifier
+                                    .widthIn(min = 120.dp)
+                                    .testTag("profit_section_card_${section.id}")
+                            )
+                        }
+                    }
                 }
             }
 
-            // Filter Chips
+            // Filter Chips (strictly keyed by category ID)
             item {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(TableSectionFilter.entries) { section ->
-                        val isSelected = selectedSection == section
+                    item(key = "sec_chip_all") {
+                        val isAllSelected = activeSectionId == null
+                        FilterChip(
+                            selected = isAllSelected,
+                            onClick = { selectedSectionId = null },
+                            label = {
+                                Text(
+                                    text = "الكل",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isAllSelected,
+                                borderColor = MaterialTheme.colorScheme.outline
+                            )
+                        )
+                    }
+                    items(categorySections, key = { "sec_chip_${it.id}" }) { section ->
+                        val isSelected = activeSectionId == section.id
                         FilterChip(
                             selected = isSelected,
-                            onClick = { selectedSection = section },
+                            onClick = { selectedSectionId = section.id },
                             label = {
                                 Text(
                                     text = section.label,
@@ -265,7 +297,7 @@ fun ProfitTableScreen(
                                 modifier = Modifier.size(36.dp)
                             )
                             Text(
-                                text = "لا توجد أصناف في قسم ${selectedSection.label}",
+                                text = "لا توجد أصناف في قسم $selectedSectionLabel",
                                 style = MaterialTheme.typography.titleMedium,
                                 textAlign = TextAlign.Center
                             )
@@ -286,7 +318,19 @@ fun ProfitTableScreen(
                     ProductsProfitTable(
                         products = tableProducts,
                         onSellClick = onSellProductClick,
-                        onEditClick = onEditProductClick
+                        onEditClick = onEditProductClick,
+                        categoryLabelResolver = { product ->
+                            val resolvedId = ShopCategoryMatcher.resolveProductCategoryId(
+                                productCategoryId = product.categoryId,
+                                productCategoryRaw = product.category,
+                                shopCategories = uiState.shopCategoryEntities
+                            )
+                            sectionById[resolvedId]?.label ?: ShopCategoryMatcher.resolveProductCategoryLabel(
+                                productCategoryId = product.categoryId,
+                                productCategoryRaw = product.category,
+                                shopCategories = uiState.shopCategoryEntities
+                            )
+                        }
                     )
                 }
 
@@ -300,6 +344,13 @@ fun ProfitTableScreen(
             }
         }
     }
+}
+
+private fun sectionIconFor(section: CategoryIdentity): ImageVector = when (section.builtIn) {
+    ProductCategory.STATIONERY -> Icons.Filled.EditNote
+    ProductCategory.ELECTRONICS -> Icons.Filled.Devices
+    ProductCategory.TOYS -> Icons.Filled.ChildCare
+    null -> Icons.Filled.Category
 }
 
 @Composable

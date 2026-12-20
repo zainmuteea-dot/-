@@ -54,6 +54,7 @@ import com.example.data.model.PurchaseInvoiceLineDraft
 import com.example.data.model.PurchaseInvoiceRecord
 import com.example.data.model.PurchaseInvoiceSavedLine
 import com.example.data.model.ShopCategory
+import com.example.data.model.ShopCategoryMatcher
 import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
 import com.example.ui.util.FormatUtils
@@ -1810,6 +1811,15 @@ class FirestoreStoreRepository(
             } catch (_: Exception) {
                 col("products").get(Source.CACHE).await()
             }
+            val categoriesList = try {
+                col("categories").get().await().documents.mapNotNull { it.toShopCategory() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                runCatching {
+                    col("categories").get(Source.CACHE).await().documents.mapNotNull { it.toShopCategory() }
+                }.getOrDefault(emptyList())
+            }
             val existingByDocId = linkedMapOf<String, ProductEntity>()
             existingSnap.documents.forEach { doc ->
                 val entity = doc.toProductEntity(
@@ -1861,8 +1871,16 @@ class FirestoreStoreRepository(
                     val prevQty = existingProd.stockQuantity
                     val nextQty = prevQty + addedUnits
                     val nextRetail = if (line.retailPrice > 0.0) line.retailPrice else existingProd.retailPrice
+                    val resolvedExistingCatId = existingProd.categoryId.ifBlank {
+                        ShopCategoryMatcher.resolveIdForSave(
+                            explicitCategoryId = null,
+                            rawCategoryName = existingProd.category.ifBlank { cleanCategory },
+                            shopCategories = categoriesList
+                        )
+                    }
                     val updatedProduct = existingProd.copy(
                         category = existingProd.category.ifBlank { cleanCategory },
+                        categoryId = resolvedExistingCatId,
                         wholesalePrice = wholesaleUnitCost,
                         wholesaleSalePrice = wholesaleUnitCost,
                         retailPrice = nextRetail,
@@ -1907,10 +1925,16 @@ class FirestoreStoreRepository(
                     }
                     usedBarcodes.add(assignedBarcode)
 
+                    val resolvedNewCatId = ShopCategoryMatcher.resolveIdForSave(
+                        explicitCategoryId = null,
+                        rawCategoryName = cleanCategory,
+                        shopCategories = categoriesList
+                    )
                     val newProduct = ProductEntity(
                         id = newNumericId,
                         name = cleanName,
                         category = cleanCategory,
+                        categoryId = resolvedNewCatId,
                         wholesalePrice = wholesaleUnitCost,
                         wholesaleSalePrice = wholesaleUnitCost,
                         retailPrice = line.retailPrice.coerceAtLeast(0.0),

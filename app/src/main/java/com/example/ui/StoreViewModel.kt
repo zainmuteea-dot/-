@@ -39,6 +39,7 @@ import com.example.data.model.PurchaseInvoiceImportResult
 import com.example.data.model.PurchaseInvoiceLineDraft
 import com.example.data.model.PurchaseInvoiceRecord
 import com.example.data.model.ShopCategory
+import com.example.data.model.ShopCategoryMatcher
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
@@ -174,6 +175,7 @@ data class StoreUiState(
     val cashierPendingHandoversTotal: Double = 0.0,
     val cashierRemainingCash: Double = 0.0,
     val shopCategories: List<String> = emptyList(),
+    val shopCategoryEntities: List<ShopCategory> = emptyList(),
     val stockAdjustments: List<StockAdjustment> = emptyList(),
     val purchaseInvoices: List<PurchaseInvoiceRecord> = emptyList(),
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
@@ -545,7 +547,18 @@ class StoreViewModel(
         val selectedCatName = filters.selectedCategoryFilterName?.trim()?.takeIf { it.isNotEmpty() }
         val filtered = products.filter { product ->
             val matchesFilter = if (selectedCatName != null) {
-                product.categoryDisplayLabel.equals(selectedCatName, ignoreCase = true) ||
+                val targetId = ShopCategoryMatcher.resolveIdForSave(
+                    explicitCategoryId = null,
+                    rawCategoryName = selectedCatName,
+                    shopCategories = accountsSummary.shopCategories
+                )
+                val productCatId = ShopCategoryMatcher.resolveProductCategoryId(
+                    productCategoryId = product.categoryId,
+                    productCategoryRaw = product.category,
+                    shopCategories = accountsSummary.shopCategories
+                )
+                productCatId == targetId ||
+                    product.categoryDisplayLabel.equals(selectedCatName, ignoreCase = true) ||
                     product.category.equals(selectedCatName, ignoreCase = true)
             } else {
                 filters.selectedFilter.matches(product.category, product.stockQuantity)
@@ -714,6 +727,7 @@ class StoreViewModel(
             cashierPendingHandoversTotal = pendingHandoversTotal,
             cashierRemainingCash = cashierRemainingCash,
             shopCategories = shopCategoryNames,
+            shopCategoryEntities = accountsSummary.shopCategories,
             stockAdjustments = if (activeRole.canManageInventory) accountsSummary.stockAdjustments else emptyList(),
             purchaseInvoices = if (activeRole.canManageInventory) salesBundle.purchaseInvoices else emptyList(),
             syncStatus = filters.syncStatus,
@@ -1013,6 +1027,13 @@ class StoreViewModel(
             val previousPath = existingProduct?.imagePath
             val existingCloudUrl = if (removeExistingPhoto) null else existingProduct?.resolvedImageUrl
             val existingBase64 = if (removeExistingPhoto) null else existingProduct?.resolvedImageBase64
+            val resolvedCategoryId = ShopCategoryMatcher.resolveIdForSave(
+                explicitCategoryId = existingProduct?.categoryId?.takeIf {
+                    existingProduct.category.equals(cleanCategory, ignoreCase = true)
+                },
+                rawCategoryName = cleanCategory,
+                shopCategories = sharedCategoriesFlow.value
+            )
             val entity = ProductEntity(
                 id = existingProduct?.id ?: 0L,
                 name = cleanName,
@@ -1032,7 +1053,8 @@ class StoreViewModel(
                 description = description.trim().take(200),
                 isAvailableForSale = isAvailableForSale,
                 createdAt = existingProduct?.createdAt ?: System.currentTimeMillis(),
-                wholesaleSalePrice = unifiedWholesale
+                wholesaleSalePrice = unifiedWholesale,
+                categoryId = resolvedCategoryId
             )
             val result = repository.saveProduct(
                 product = entity,
@@ -1120,6 +1142,11 @@ class StoreViewModel(
         }
         val unifiedWholesale = maxOf(wholesalePrice, wholesaleSalePrice).coerceAtLeast(0.0)
         viewModelScope.launch {
+            val resolvedCategoryId = ShopCategoryMatcher.resolveIdForSave(
+                explicitCategoryId = null,
+                rawCategoryName = cleanCategory,
+                shopCategories = sharedCategoriesFlow.value
+            )
             val entity = ProductEntity(
                 id = 0L,
                 name = cleanName,
@@ -1138,7 +1165,8 @@ class StoreViewModel(
                 description = description.trim().take(200),
                 isAvailableForSale = isAvailableForSale,
                 createdAt = System.currentTimeMillis(),
-                wholesaleSalePrice = unifiedWholesale
+                wholesaleSalePrice = unifiedWholesale,
+                categoryId = resolvedCategoryId
             )
             val result = repository.addProductByCashier(
                 product = entity,

@@ -176,7 +176,8 @@ object FirestoreMappers {
             createdAt = createdMillis,
             purchasePackSize = intVal("purchasePackSize", 1).coerceAtLeast(1),
             purchasePackPrice = doubleVal("purchasePackPrice", 0.0).coerceAtLeast(0.0),
-            purchaseUnitLabel = strVal("purchaseUnitLabel", "حبة").trim().ifBlank { "حبة" }
+            purchaseUnitLabel = strVal("purchaseUnitLabel", "حبة").trim().ifBlank { "حبة" },
+            categoryId = strVal("categoryId").trim()
         )
     }
 
@@ -213,6 +214,7 @@ object FirestoreMappers {
             "purchasePackSize" to product.purchasePackSize.coerceIn(1, 10000),
             "purchasePackPrice" to product.purchasePackPrice.coerceAtLeast(0.0),
             "purchaseUnitLabel" to product.purchaseUnitLabel.trim().take(30).ifBlank { "حبة" },
+            "categoryId" to product.categoryId.trim().take(128),
             "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
             "description" to product.description.trim().take(200),
             "isAvailableForSale" to product.isAvailableForSale,
@@ -251,6 +253,7 @@ object FirestoreMappers {
             "purchasePackSize" to product.purchasePackSize.coerceIn(1, 10000),
             "purchasePackPrice" to product.purchasePackPrice.coerceAtLeast(0.0),
             "purchaseUnitLabel" to product.purchaseUnitLabel.trim().take(30).ifBlank { "حبة" },
+            "categoryId" to product.categoryId.trim().take(128),
             "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
             "description" to product.description.trim().take(200),
             "isAvailableForSale" to product.isAvailableForSale,

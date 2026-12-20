@@ -176,7 +176,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
           'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
-          'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel',
+          'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel', 'categoryId',
           'unit', 'description', 'isAvailableForSale',
           'addedBy', 'addedByName', 'lastSaleId', 'createdAtMillis', 'createdAt', 'updatedAt'
         ])
@@ -194,6 +194,7 @@ service cloud.firestore {
         && (!('purchasePackSize' in data) || (data.purchasePackSize is int && data.purchasePackSize >= 1 && data.purchasePackSize <= 10000))
         && (!('purchasePackPrice' in data) || (data.purchasePackPrice is number && data.purchasePackPrice >= 0))
         && (!('purchaseUnitLabel' in data) || (data.purchaseUnitLabel is string && data.purchaseUnitLabel.size() >= 1 && data.purchaseUnitLabel.size() <= 30))
+        && (!('categoryId' in data) || (data.categoryId is string && data.categoryId.size() <= 128))
         && (!('unit' in data) || (data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30))
         && (!('description' in data) || (data.description is string && data.description.size() <= 200))
         && (!('isAvailableForSale' in data) || (data.isAvailableForSale is bool))
@@ -811,7 +812,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
                 'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
-                'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel',
+                'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel', 'categoryId',
                 'unit', 'description', 'isAvailableForSale', 'lastSaleId', 'updatedAt'
               ])
             ) ||
