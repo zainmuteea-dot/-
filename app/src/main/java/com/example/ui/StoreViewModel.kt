@@ -114,9 +114,15 @@ data class CartLineUi(
         get() = (unitSellingPrice - unitCostPrice) * quantity
 }
 
+enum class UndoEventType {
+    DELETE_PRODUCT,
+    CANCEL_ORDER
+}
+
 data class UndoSnackbarEvent(
     val message: String,
     val actionLabel: String = "تراجع",
+    val type: UndoEventType = UndoEventType.DELETE_PRODUCT,
     val id: Long = System.nanoTime()
 )
 
@@ -264,6 +270,8 @@ class StoreViewModel(
     private val _undoEvent = MutableStateFlow<UndoSnackbarEvent?>(null)
     val undoEvent: StateFlow<UndoSnackbarEvent?> = _undoEvent.asStateFlow()
     private var lastDeletedProduct: ProductEntity? = null
+    private var lastCancelledCartSelections: Map<Long, CartSelection>? = null
+    private var lastCancelledCartDiscount: Double = 0.0
 
     private val _isResettingData = MutableStateFlow(false)
     val isResettingData: StateFlow<Boolean> = _isResettingData.asStateFlow()
@@ -1344,7 +1352,12 @@ class StoreViewModel(
     }
 
     fun dismissUndoEvent() {
+        val currentType = _undoEvent.value?.type
         _undoEvent.value = null
+        if (currentType == UndoEventType.CANCEL_ORDER) {
+            lastCancelledCartSelections = null
+            lastCancelledCartDiscount = 0.0
+        }
     }
 
     fun deleteProduct(product: ProductEntity) {
@@ -1882,7 +1895,36 @@ class StoreViewModel(
     }
 
     fun updateCartDiscount(discount: Double) { _cartDiscount.value = discount.coerceAtLeast(0.0) }
-    fun clearCart() { _cartSelections.value = emptyMap(); _cartDiscount.value = 0.0 }
+    fun clearCart() {
+        _cartSelections.value = emptyMap()
+        _cartDiscount.value = 0.0
+    }
+
+    fun cancelOrderWithUndo() {
+        val currentSelections = _cartSelections.value
+        if (currentSelections.isEmpty()) return
+        lastCancelledCartSelections = currentSelections.toMap()
+        lastCancelledCartDiscount = _cartDiscount.value
+        _cartSelections.value = emptyMap()
+        _cartDiscount.value = 0.0
+        _undoEvent.value = UndoSnackbarEvent(
+            message = "تم إلغاء الطلب",
+            actionLabel = "تراجع",
+            type = UndoEventType.CANCEL_ORDER
+        )
+    }
+
+    fun undoCancelOrder() {
+        val snapshot = lastCancelledCartSelections ?: return
+        val savedDiscount = lastCancelledCartDiscount
+        lastCancelledCartSelections = null
+        lastCancelledCartDiscount = 0.0
+        val current = _cartSelections.value
+        _cartSelections.value = if (current.isEmpty()) snapshot else (snapshot + current)
+        if (_cartDiscount.value <= 0.0 && savedDiscount > 0.0) {
+            _cartDiscount.value = savedDiscount
+        }
+    }
 
     fun submitCartInvoice(
         customerName: String,
@@ -1970,6 +2012,8 @@ class StoreViewModel(
                 )
                 _cartSelections.value = emptyMap()
                 _cartDiscount.value = 0.0
+                lastCancelledCartSelections = null
+                lastCancelledCartDiscount = 0.0
                 _lastInvoiceResult.value = invoiceResult
                 _activeReceipt.value = InvoiceWithItems(
                     invoice = receiptInvoice,

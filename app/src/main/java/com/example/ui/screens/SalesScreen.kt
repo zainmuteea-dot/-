@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CreditScore
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
@@ -59,6 +60,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -104,6 +106,9 @@ import com.example.ui.theme.BrandOrange
 import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.BrandOutline
 import com.example.ui.theme.BrandSurface
+import com.example.ui.theme.InvoiceMismatchRedBg
+import com.example.ui.theme.InvoiceMismatchRedBorder
+import com.example.ui.theme.InvoiceMismatchRedInk
 import com.example.ui.util.FormatUtils
 
 @Composable
@@ -121,6 +126,7 @@ fun SalesScreen(
     onScanBarcode: (String) -> Boolean,
     onDiscountChange: (Double) -> Unit,
     onClearCart: () -> Unit,
+    onCancelOrder: () -> Unit = onClearCart,
     onSubmitInvoice: (
         customerName: String,
         recordAsDebt: Boolean,
@@ -151,7 +157,7 @@ fun SalesScreen(
     val view = LocalView.current
     // Always start collapsed when SalesScreen opens; do NOT persist previous state.
     var isSalesCollapsed by remember { mutableStateOf(true) }
-    val showCheckoutBar = !isSalesCollapsed || uiState.cartTotalUnits > 0
+    val showCheckoutBar = uiState.cartTotalUnits > 0
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryName by remember { mutableStateOf<String?>(null) }
@@ -167,6 +173,7 @@ fun SalesScreen(
     var showInvoiceSheet by remember { mutableStateOf(false) }
     var showBarcodeScanner by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var showCancelOrderConfirm by remember { mutableStateOf(false) }
 
     val cartMap = remember(uiState.cartLines) {
         uiState.cartLines.associateBy { it.product.id }
@@ -617,7 +624,12 @@ fun SalesScreen(
                 CashierStickyInvoiceBar(
                     itemsCount = uiState.cartTotalUnits,
                     totalAmount = uiState.cartTotalAmount,
-                    onOpenDetails = { showInvoiceSheet = true }
+                    onOpenDetails = { showInvoiceSheet = true },
+                    onCancelOrderClick = {
+                        if (uiState.cartTotalUnits > 0) {
+                            showCancelOrderConfirm = true
+                        }
+                    }
                 )
             }
         }
@@ -1022,6 +1034,72 @@ fun SalesScreen(
             onDeleteInvoice = onDeleteInvoice
         )
     }
+
+    // Cancel Order Confirmation Dialog
+    if (showCancelOrderConfirm) {
+        AlertDialog(
+            onDismissRequest = { showCancelOrderConfirm = false },
+            containerColor = BrandSurface,
+            title = {
+                Text(
+                    text = "إلغاء الطلب كامل؟",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = BrandNavy
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "عدد الأصناف ${uiState.cartTotalUnits} والإجمالي ${FormatUtils.formatCurrency(uiState.cartTotalAmount)}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = InvoiceMismatchRedInk
+                    )
+                    Text(
+                        text = "لن يُخصم شيء من المخزون ولن تُسجل عملية بيع أو إشعار.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrandMutedText
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showCancelOrderConfirm = false
+                        showInvoiceSheet = false
+                        triggerLightHaptic()
+                        onCancelOrder()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = InvoiceMismatchRedInk,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("confirm_cancel_order_button")
+                ) {
+                    Text(
+                        text = "نعم إلغاء",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showCancelOrderConfirm = false },
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("dismiss_cancel_order_button")
+                ) {
+                    Text(
+                        text = "تراجع",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = BrandNavy
+                    )
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1173,7 +1251,8 @@ private fun CashierTopHeader(
 private fun CashierStickyInvoiceBar(
     itemsCount: Int,
     totalAmount: Double,
-    onOpenDetails: () -> Unit
+    onOpenDetails: () -> Unit,
+    onCancelOrderClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
@@ -1185,106 +1264,233 @@ private fun CashierStickyInvoiceBar(
             .clickable(onClick = onOpenDetails)
             .testTag("cart_summary_bar")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Items count + Blue receipt icon
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Column(horizontalAlignment = Alignment.Start) {
-                    Text(
-                        text = "عدد الأصناف",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = BrandMutedText,
-                        maxLines = 1
-                    )
-                    Text(
-                        text = "$itemsCount",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                        color = BrandNavy
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = BrandBlueTint,
-                    modifier = Modifier.size(40.dp)
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val useSingleRow = maxWidth >= 460.dp || itemsCount <= 0
+            if (useSingleRow) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
-                            contentDescription = null,
-                            tint = BrandBlue,
-                            modifier = Modifier.size(22.dp)
+                    StickyBarSummaryItems(
+                        itemsCount = itemsCount,
+                        totalAmount = totalAmount,
+                        showDivider = true
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onOpenDetails,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandOrange,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("complete_sale_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "إتمام البيع",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                        }
+
+                        if (itemsCount > 0) {
+                            CancelOrderButton(onClick = onCancelOrderClick)
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StickyBarSummaryItems(
+                            itemsCount = itemsCount,
+                            totalAmount = totalAmount,
+                            showDivider = false,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = onOpenDetails,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = BrandOrange,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .height(48.dp)
+                                .testTag("complete_sale_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "إتمام البيع",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        CancelOrderButton(
+                            onClick = onCancelOrderClick,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
+        }
+    }
+}
 
-            VerticalDivider(
-                modifier = Modifier.height(34.dp),
-                color = BrandOutline
-            )
-
-            // Center: Total Amount (Orange #FF7A00 accent)
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(horizontal = 4.dp)
-            ) {
+@Composable
+private fun StickyBarSummaryItems(
+    itemsCount: Int,
+    totalAmount: Double,
+    showDivider: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = if (showDivider) Arrangement.spacedBy(12.dp) else Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Items count + Blue receipt icon
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(horizontalAlignment = Alignment.Start) {
                 Text(
-                    text = "الإجمالي",
+                    text = "عدد الأصناف",
                     style = MaterialTheme.typography.labelSmall,
                     color = BrandMutedText,
                     maxLines = 1
                 )
                 Text(
-                    text = FormatUtils.formatCurrency(totalAmount),
+                    text = "$itemsCount",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = BrandOrange,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Box(
-                    modifier = Modifier
-                        .padding(top = 2.dp)
-                        .width(42.dp)
-                        .height(2.5.dp)
-                        .clip(RoundedCornerShape(99.dp))
-                        .background(BrandOrange)
+                    color = BrandNavy
                 )
             }
 
-            // Orange Complete Sale Button
-            Button(
-                onClick = onOpenDetails,
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = BrandOrange,
-                    contentColor = Color.White
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("complete_sale_button")
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = BrandBlueTint,
+                modifier = Modifier.size(36.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.CheckCircleOutline,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "إتمام البيع",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    maxLines = 1
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                        contentDescription = null,
+                        tint = BrandBlue,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
+
+        if (showDivider) {
+            VerticalDivider(
+                modifier = Modifier.height(32.dp),
+                color = BrandOutline
+            )
+        }
+
+        // Total Amount (Orange #FF7A00 accent)
+        Column(
+            horizontalAlignment = if (showDivider) Alignment.CenterHorizontally else Alignment.End
+        ) {
+            Text(
+                text = "الإجمالي",
+                style = MaterialTheme.typography.labelSmall,
+                color = BrandMutedText,
+                maxLines = 1
+            )
+            Text(
+                text = FormatUtils.formatCurrency(totalAmount),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = BrandOrange,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .width(42.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(BrandOrange)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CancelOrderButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = InvoiceMismatchRedBg,
+            contentColor = InvoiceMismatchRedInk
+        ),
+        border = BorderStroke(1.dp, InvoiceMismatchRedBorder),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+        modifier = modifier
+            .height(48.dp)
+            .testTag("cancel_order_button")
+    ) {
+        Icon(
+            imageVector = Icons.Filled.DeleteOutline,
+            contentDescription = null,
+            tint = InvoiceMismatchRedInk,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = "إلغاء الطلب",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = InvoiceMismatchRedInk,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

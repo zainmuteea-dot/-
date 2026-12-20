@@ -102,6 +102,7 @@ import com.example.data.repository.ShopMembershipRepository
 import com.example.ui.StoreAiViewModel
 import com.example.ui.StoreUiState
 import com.example.ui.StoreViewModel
+import com.example.ui.UndoEventType
 import com.example.ui.components.LocalProductImagePreview
 import com.example.ui.components.ProductImagePreviewController
 import com.example.ui.components.ProductImagePreviewDialog
@@ -599,7 +600,10 @@ fun AlmasnaaStoreApp(
             duration = SnackbarDuration.Long
         )
         if (result == SnackbarResult.ActionPerformed) {
-            viewModel.undoDeleteProduct()
+            when (event.type) {
+                UndoEventType.DELETE_PRODUCT -> viewModel.undoDeleteProduct()
+                UndoEventType.CANCEL_ORDER -> viewModel.undoCancelOrder()
+            }
         }
         viewModel.dismissUndoEvent()
     }
@@ -1123,6 +1127,7 @@ fun AlmasnaaStoreApp(
                                             onScanBarcode = viewModel::addByBarcode,
                                             onDiscountChange = viewModel::updateCartDiscount,
                                             onClearCart = viewModel::clearCart,
+                                            onCancelOrder = viewModel::cancelOrderWithUndo,
                                             onSubmitInvoice = viewModel::submitCartInvoice,
                                             onOpenReceipt = viewModel::openReceipt,
                                             onDeleteInvoice = { invoiceId ->
