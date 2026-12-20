@@ -13,6 +13,7 @@ import com.example.data.firebase.FirestoreMappers.productCostCreateMap
 import com.example.data.firebase.FirestoreMappers.productCostUpdateMap
 import com.example.data.firebase.FirestoreMappers.productCreateMap
 import com.example.data.firebase.FirestoreMappers.productUpdateMap
+import com.example.data.firebase.FirestoreMappers.purchaseInvoiceCreateMap
 import com.example.data.firebase.FirestoreMappers.saleCreateMap
 import com.example.data.firebase.FirestoreMappers.shopCategoryCreateMap
 import com.example.data.firebase.FirestoreMappers.stockAdjustmentCreateMap
@@ -23,6 +24,7 @@ import com.example.data.firebase.FirestoreMappers.toDebtPaymentEntity
 import com.example.data.firebase.FirestoreMappers.toInvoiceWithItems
 import com.example.data.firebase.FirestoreMappers.toProductCostValue
 import com.example.data.firebase.FirestoreMappers.toProductEntity
+import com.example.data.firebase.FirestoreMappers.toPurchaseInvoiceRecord
 import com.example.data.firebase.FirestoreMappers.toSaleEntity
 import com.example.data.firebase.FirestoreMappers.toShopCategory
 import com.example.data.firebase.FirestoreMappers.toStockAdjustment
@@ -45,9 +47,16 @@ import com.example.data.model.CashierStatementCalculator
 import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.ProductCategory
+import com.example.data.model.PurchaseInvoiceCalculator
+import com.example.data.model.PurchaseInvoiceEntryMode
+import com.example.data.model.PurchaseInvoiceImportResult
+import com.example.data.model.PurchaseInvoiceLineDraft
+import com.example.data.model.PurchaseInvoiceRecord
+import com.example.data.model.PurchaseInvoiceSavedLine
 import com.example.data.model.ShopCategory
 import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
+import com.example.ui.util.FormatUtils
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -299,6 +308,18 @@ class FirestoreStoreRepository(
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toClosedCashierStatement() }
                 .sortedByDescending { it.closedAtMillis }
+        }
+
+    // Manager-Only Purchase Invoices History (OCR + Manual)
+    override val purchaseInvoices: Flow<List<PurchaseInvoiceRecord>> =
+        if (userRole == UserRole.MANAGER) {
+            col("purchase_invoices").snapshots(MetadataChanges.INCLUDE).map { snap ->
+                if (snap.metadata.hasPendingWrites()) markPending(true)
+                snap.documents.mapNotNull { it.toPurchaseInvoiceRecord() }
+                    .sortedByDescending { it.invoiceDateMillis }
+            }
+        } else {
+            flowOf(emptyList())
         }
 
     override val debts: Flow<List<DebtEntity>> = col("debts")
@@ -1745,6 +1766,276 @@ class FirestoreStoreRepository(
             childPayments.forEach { batch.delete(it.reference) }
             batch.delete(col("debts").document(debtId.toString()))
             batch.commit().awaitOrQueueOffline(OperationType.DELETE, path)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Purchase Invoices Import (Manager-Only: Upsert + Auto Unique EAN-13 + History)
+    // -------------------------------------------------------------------------
+    override suspend fun importPurchaseInvoice(
+        supplierName: String,
+        invoiceDateMillis: Long,
+        entryMode: PurchaseInvoiceEntryMode,
+        declaredTotal: Double,
+        totalMismatchConfirmed: Boolean,
+        invoiceImageUri: Uri?,
+        lines: List<PurchaseInvoiceLineDraft>,
+        managerName: String
+    ): Result<PurchaseInvoiceImportResult> {
+        val managerUid = try {
+            requireManager("إضافة من فاتورة")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (lines.isEmpty()) {
+            return Result.failure(IllegalArgumentException("أضف صنفًا واحدًا على الأقل من الفاتورة"))
+        }
+
+        val invoiceId = generateNumericId().toString()
+        val invoicePath = "shops/$shopId/purchase_invoices/$invoiceId"
+        return try {
+            // Read current shop products so existing matches update stock & wholesale without duplicates
+            val existingSnap = col("products").get().await()
+            val existingByDocId = linkedMapOf<String, ProductEntity>()
+            existingSnap.documents.forEach { doc ->
+                val entity = doc.toProductEntity(
+                    wholesalePriceOverride = latestCostsByDocId[doc.id]
+                ) ?: return@forEach
+                existingByDocId[doc.id] = entity
+                productDocIds[entity.id] = doc.id
+            }
+            val usedBarcodes = existingByDocId.values
+                .map { it.barcode.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableSet()
+
+            val cleanManagerName = managerName.trim().take(120).ifBlank { "المدير" }
+            val now = System.currentTimeMillis()
+            val savedLines = mutableListOf<PurchaseInvoiceSavedLine>()
+            val pendingOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+            val costUpdates = mutableListOf<Triple<String, Long, Double>>()
+
+            var createdCount = 0
+            var updatedCount = 0
+            var totalUnitsAdded = 0
+
+            lines.forEach { line ->
+                val cleanName = line.name.trim().take(150)
+                val cleanCategory = line.category.trim().take(60).ifBlank { "أخرى" }
+                val addedUnits = line.stockUnitsToAdd.coerceAtLeast(1)
+                val wholesaleUnitCost = line.wholesaleUnitCost.coerceAtLeast(0.0)
+                val packSize = line.effectiveUnitsPerPack.coerceIn(1, 10000)
+                val packPrice = line.originalPackPrice.coerceAtLeast(0.0)
+                val unitLabel = line.purchaseUnit.shortLabel.take(30)
+
+                val matchedEntry = existingByDocId.entries.firstOrNull { (_, existingProd) ->
+                    PurchaseInvoiceCalculator.findMatchingProduct(line, listOf(existingProd)) != null
+                }
+
+                val assignedBarcode: String
+                val matchedExisting: Boolean
+                if (matchedEntry != null) {
+                    matchedExisting = true
+                    val (docId, existingProd) = matchedEntry
+                    assignedBarcode = existingProd.barcode.trim().ifBlank {
+                        line.barcode.trim().ifBlank {
+                            FormatUtils.generateUniqueBarcode(usedBarcodes)
+                        }
+                    }
+                    usedBarcodes.add(assignedBarcode)
+
+                    val prevQty = existingProd.stockQuantity
+                    val nextQty = prevQty + addedUnits
+                    val nextRetail = if (line.retailPrice > 0.0) line.retailPrice else existingProd.retailPrice
+                    val updatedProduct = existingProd.copy(
+                        category = existingProd.category.ifBlank { cleanCategory },
+                        wholesalePrice = wholesaleUnitCost,
+                        wholesaleSalePrice = wholesaleUnitCost,
+                        retailPrice = nextRetail,
+                        stockQuantity = nextQty,
+                        barcode = assignedBarcode,
+                        purchasePackSize = packSize,
+                        purchasePackPrice = packPrice,
+                        purchaseUnitLabel = unitLabel
+                    )
+                    existingByDocId[docId] = updatedProduct
+                    val prodRef = col("products").document(docId)
+                    val costRef = col("product_costs").document(docId)
+                    val adjId = generateNumericId().toString()
+                    val adjRef = col("stock_adjustments").document(adjId)
+
+                    pendingOps.add { b ->
+                        b.update(prodRef, productUpdateMap(updatedProduct))
+                        b.set(costRef, productCostCreateMap(wholesaleUnitCost))
+                        b.set(
+                            adjRef,
+                            stockAdjustmentCreateMap(
+                                productId = updatedProduct.id,
+                                productDocId = docId,
+                                productName = updatedProduct.name,
+                                previousQuantity = prevQty,
+                                newQuantity = nextQty,
+                                adjustedByUid = managerUid,
+                                adjustedByName = cleanManagerName,
+                                reason = "إضافة من فاتورة شراء",
+                                createdAtMillis = now
+                            )
+                        )
+                    }
+                    costUpdates.add(Triple(docId, updatedProduct.id, wholesaleUnitCost))
+                    updatedCount++
+                } else {
+                    matchedExisting = false
+                    val newDocId = generateNumericId().toString()
+                    val newNumericId = newDocId.toLongOrNull() ?: 0L
+                    assignedBarcode = line.barcode.trim().ifBlank {
+                        FormatUtils.generateUniqueBarcode(usedBarcodes)
+                    }
+                    usedBarcodes.add(assignedBarcode)
+
+                    val newProduct = ProductEntity(
+                        id = newNumericId,
+                        name = cleanName,
+                        category = cleanCategory,
+                        wholesalePrice = wholesaleUnitCost,
+                        wholesaleSalePrice = wholesaleUnitCost,
+                        retailPrice = line.retailPrice.coerceAtLeast(0.0),
+                        stockQuantity = addedUnits,
+                        barcode = assignedBarcode,
+                        unit = "حبة",
+                        isAvailableForSale = true,
+                        createdAt = now,
+                        addedBy = managerUid,
+                        addedByName = cleanManagerName,
+                        purchasePackSize = packSize,
+                        purchasePackPrice = packPrice,
+                        purchaseUnitLabel = unitLabel
+                    )
+                    productDocIds[newNumericId] = newDocId
+                    val prodRef = col("products").document(newDocId)
+                    val costRef = col("product_costs").document(newDocId)
+
+                    pendingOps.add { b ->
+                        b.set(
+                            prodRef,
+                            productCreateMap(
+                                product = newProduct,
+                                addedBy = managerUid,
+                                addedByName = cleanManagerName
+                            )
+                        )
+                        b.set(costRef, productCostCreateMap(wholesaleUnitCost))
+                    }
+                    costUpdates.add(Triple(newDocId, newNumericId, wholesaleUnitCost))
+                    createdCount++
+                }
+
+                totalUnitsAdded += addedUnits
+                savedLines.add(
+                    PurchaseInvoiceSavedLine(
+                        name = cleanName,
+                        quantity = line.quantity.coerceAtLeast(1),
+                        purchaseUnit = line.purchaseUnit.storageKey,
+                        purchaseUnitLabel = unitLabel,
+                        unitsPerPack = packSize,
+                        purchaseUnitPrice = line.purchaseUnitPrice.coerceAtLeast(0.0),
+                        lineTotal = line.effectiveLineTotal.coerceAtLeast(0.0),
+                        wholesaleUnitCost = wholesaleUnitCost,
+                        retailPrice = line.retailPrice.coerceAtLeast(0.0),
+                        category = cleanCategory,
+                        addedUnits = addedUnits,
+                        barcode = assignedBarcode,
+                        matchedExisting = matchedExisting
+                    )
+                )
+            }
+
+            // Compress optional invoice image to Spark-plan-compatible Base64 (< 300 KB)
+            val compressedInvoiceBase64: String? = if (invoiceImageUri != null) {
+                imageStorage.uploadProductImage(
+                    shopId = shopId,
+                    productId = "purchase_invoice_$invoiceId",
+                    sourceUri = invoiceImageUri
+                ).getOrNull()?.takeIf { !ProductEntity.isCloudImageUrl(it) }
+                    ?.let { ProductEntity.stripBase64DataPrefix(it) }
+                    ?.takeIf { ProductEntity.isValidBase64Image(it) }
+            } else {
+                null
+            }
+
+            val computedTotal = savedLines.sumOf { it.lineTotal }
+            val record = PurchaseInvoiceRecord(
+                id = invoiceId,
+                supplierName = supplierName.trim().take(120),
+                invoiceDateMillis = invoiceDateMillis.coerceAtLeast(1L),
+                entryMode = entryMode.storageKey,
+                declaredTotal = declaredTotal.coerceAtLeast(0.0),
+                computedTotal = computedTotal,
+                totalMismatchConfirmed = totalMismatchConfirmed,
+                imageBase64 = compressedInvoiceBase64,
+                itemsCount = savedLines.size,
+                totalUnitsAdded = totalUnitsAdded,
+                items = savedLines,
+                createdByUid = managerUid,
+                createdByName = cleanManagerName,
+                createdAtMillis = now
+            )
+            pendingOps.add { b ->
+                b.set(
+                    col("purchase_invoices").document(invoiceId),
+                    purchaseInvoiceCreateMap(
+                        record = record,
+                        createdByUid = managerUid,
+                        createdByName = cleanManagerName
+                    )
+                )
+            }
+
+            // Commit in safe chunks well under Firestore's 500-op batch cap
+            pendingOps.chunked(120).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { op -> op(batch) }
+                batch.commit().awaitOrQueueOffline(OperationType.CREATE, invoicePath)
+            }
+            costUpdates.forEach { (docId, numericId, cost) ->
+                latestCostsByDocId[docId] = cost
+                if (numericId > 0L) latestCostsByNumericId[numericId] = cost
+            }
+
+            Result.success(
+                PurchaseInvoiceImportResult(
+                    invoiceId = invoiceId,
+                    createdCount = createdCount,
+                    updatedCount = updatedCount,
+                    totalUnitsAdded = totalUnitsAdded
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.CREATE, invoicePath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deletePurchaseInvoice(invoiceId: String): Result<Unit> {
+        try {
+            requireManager("حذف فاتورة شراء")
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val path = "shops/$shopId/purchase_invoices/$invoiceId"
+        return try {
+            col("purchase_invoices").document(invoiceId).delete()
+                .awaitOrQueueOffline(OperationType.DELETE, path)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

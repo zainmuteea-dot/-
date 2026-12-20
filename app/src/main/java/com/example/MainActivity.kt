@@ -129,6 +129,7 @@ import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.ManagerCashHandoversScreen
 import com.example.ui.screens.PinLoginScreen
 import com.example.ui.screens.ProfitTableScreen
+import com.example.ui.screens.PurchaseInvoiceScreen
 import com.example.ui.screens.SaleReceiptScreen
 import com.example.ui.screens.SalesScreen
 import com.example.ui.screens.SettingsScreen
@@ -665,6 +666,7 @@ fun AlmasnaaStoreApp(
     var showManagerHandoversScreen by remember { mutableStateOf(false) }
     var showCashierStatementScreen by remember { mutableStateOf(false) }
     var showSoldProductsScreen by remember { mutableStateOf(false) }
+    var showPurchaseInvoiceScreen by remember { mutableStateOf(false) }
     var showProductForm by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var deletingProduct by remember { mutableStateOf<ProductEntity?>(null) }
@@ -687,24 +689,28 @@ fun AlmasnaaStoreApp(
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
 
-    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen) {
+    BackHandler(enabled = showPurchaseInvoiceScreen && !showSettingsScreen) {
+        showPurchaseInvoiceScreen = false
+    }
+
+    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen && !showPurchaseInvoiceScreen) {
         showCashierStatementScreen = false
     }
 
-    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen) {
+    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen) {
         showSoldProductsScreen = false
     }
 
-    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen) {
+    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen) {
         showManagerHandoversScreen = false
     }
 
-    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen) {
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen) {
         showSuppliersScreen = false
     }
 
     BackHandler(
-        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen &&
+        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -770,6 +776,16 @@ fun AlmasnaaStoreApp(
                         editingProduct = null
                     },
                     onShowMessage = viewModel::showStatusMessage
+                )
+            }
+
+            showPurchaseInvoiceScreen && activeRole.canManageInventory -> {
+                PurchaseInvoiceScreen(
+                    uiState = uiState,
+                    onAddShopCategory = viewModel::addShopCategory,
+                    onImportInvoice = viewModel::importPurchaseInvoice,
+                    onDeleteInvoice = viewModel::deletePurchaseInvoice,
+                    onBackClick = { showPurchaseInvoiceScreen = false }
                 )
             }
 
@@ -1062,6 +1078,9 @@ fun AlmasnaaStoreApp(
                                                 },
                                                 onOpenSoldProductsClick = {
                                                     showSoldProductsScreen = true
+                                                },
+                                                onAddFromInvoiceClick = {
+                                                    showPurchaseInvoiceScreen = true
                                                 }
                                             )
                                         }

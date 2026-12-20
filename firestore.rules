@@ -176,6 +176,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
           'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
+          'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel',
           'unit', 'description', 'isAvailableForSale',
           'addedBy', 'addedByName', 'lastSaleId', 'createdAtMillis', 'createdAt', 'updatedAt'
         ])
@@ -190,6 +191,9 @@ service cloud.firestore {
         && (!('imageBase64' in data) || isValidImageBase64OrEmpty(data.imageBase64))
         && (!('packSize' in data) || (data.packSize is int && data.packSize >= 1 && data.packSize <= 10000))
         && (!('packPrice' in data) || (data.packPrice is number && data.packPrice >= 0))
+        && (!('purchasePackSize' in data) || (data.purchasePackSize is int && data.purchasePackSize >= 1 && data.purchasePackSize <= 10000))
+        && (!('purchasePackPrice' in data) || (data.purchasePackPrice is number && data.purchasePackPrice >= 0))
+        && (!('purchaseUnitLabel' in data) || (data.purchaseUnitLabel is string && data.purchaseUnitLabel.size() >= 1 && data.purchaseUnitLabel.size() <= 30))
         && (!('unit' in data) || (data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30))
         && (!('description' in data) || (data.description is string && data.description.size() <= 200))
         && (!('isAvailableForSale' in data) || (data.isAvailableForSale is bool))
@@ -506,6 +510,35 @@ service cloud.firestore {
         && isValidTimestamp(data.createdAt);
     }
 
+    function isValidPurchaseInvoice(data) {
+      return data.keys().hasAll([
+          'supplierName', 'invoiceDateMillis', 'entryMode', 'declaredTotal',
+          'computedTotal', 'totalMismatchConfirmed', 'itemsCount', 'totalUnitsAdded',
+          'items', 'createdByUid', 'createdByName', 'createdAtMillis', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'supplierName', 'invoiceDateMillis', 'entryMode', 'declaredTotal',
+          'computedTotal', 'totalMismatchConfirmed', 'imageBase64', 'itemsCount',
+          'totalUnitsAdded', 'items', 'createdByUid', 'createdByName',
+          'createdAtMillis', 'createdAt'
+        ])
+        && data.supplierName is string && data.supplierName.size() <= 120
+        && data.invoiceDateMillis is int && data.invoiceDateMillis > 0
+        && data.entryMode is string && data.entryMode in ['ocr', 'manual', 'mixed']
+        && data.declaredTotal is number && data.declaredTotal >= 0
+        && data.computedTotal is number && data.computedTotal >= 0
+        && data.totalMismatchConfirmed is bool
+        && (!('imageBase64' in data) || isValidImageBase64OrEmpty(data.imageBase64))
+        && data.itemsCount is int && data.itemsCount >= 1 && data.itemsCount <= 200
+        && data.totalUnitsAdded is int && data.totalUnitsAdded >= 1
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 200
+        && data.items[0] is map
+        && data.createdByUid is string && data.createdByUid == request.auth.uid
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAtMillis is int && data.createdAtMillis > 0
+        && isValidTimestamp(data.createdAt);
+    }
+
     // =========================================================================
     // User -> Shop Link (Server-Enforced Role Assignment)
     // =========================================================================
@@ -778,6 +811,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
                 'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
+                'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel',
                 'unit', 'description', 'isAvailableForSale', 'lastSaleId', 'updatedAt'
               ])
             ) ||
@@ -1122,6 +1156,25 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(shopId)
           && isValidId(paymentId)
+          && isShopManager(shopId);
+      }
+
+      // Manager-Only Purchase Invoices History (OCR + Manual; immutable after import)
+      match /purchase_invoices/{invoiceId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(invoiceId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(invoiceId)
+          && isShopManager(shopId)
+          && isValidPurchaseInvoice(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(invoiceId)
           && isShopManager(shopId);
       }
     }

@@ -29,7 +29,10 @@ data class ProductEntity(
     val description: String = "",
     val isAvailableForSale: Boolean = true,
     val createdAt: Long = System.currentTimeMillis(),
-    val wholesaleSalePrice: Double = 0.0
+    val wholesaleSalePrice: Double = 0.0,
+    val purchasePackSize: Int = 1,
+    val purchasePackPrice: Double = 0.0,
+    val purchaseUnitLabel: String = "حبة"
 ) {
     /**
      * Authoritative compressed Base64 JPEG stored directly in Firestore (`imageBase64`).

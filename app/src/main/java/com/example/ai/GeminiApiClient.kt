@@ -114,6 +114,82 @@ class GeminiApiClient(
         }
     }.flowOn(Dispatchers.IO)
 
+    fun generateStructuredJsonWithImage(
+        modelName: String,
+        thinkingLevel: String,
+        systemInstruction: String,
+        userPrompt: String,
+        imageBase64: String,
+        mimeType: String,
+        responseSchema: JSONObject,
+        maxOutputTokens: Int = 8192
+    ): String {
+        val apiKey = apiKeyProvider().trim()
+        validateApiKey(apiKey)
+
+        val requestPayload = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", systemInstruction))
+                )
+            )
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("role", "user")
+                        put(
+                            "parts",
+                            JSONArray()
+                                .put(
+                                    JSONObject().put(
+                                        "inlineData",
+                                        JSONObject()
+                                            .put("mimeType", mimeType)
+                                            .put("data", imageBase64)
+                                    )
+                                )
+                                .put(JSONObject().put("text", userPrompt))
+                        )
+                    }
+                )
+            )
+            put(
+                "generationConfig",
+                JSONObject().apply {
+                    put("responseMimeType", "application/json")
+                    put("responseSchema", responseSchema)
+                    put("maxOutputTokens", maxOutputTokens)
+                    put("thinkingConfig", JSONObject().put("thinkingLevel", thinkingLevel))
+                }
+            )
+        }.toString()
+
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/$modelName:generateContent"
+        val request = Request.Builder()
+            .url(url)
+            .header("x-goog-api-key", apiKey)
+            .post(requestPayload.toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        val call = httpClient.newCall(request)
+        call.execute().use { response ->
+            val rawBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val serverMessage = extractErrorMessage(rawBody)
+                    ?: "خطأ من خادم Gemini (HTTP ${response.code})"
+                throw GeminiApiException(response.code, serverMessage)
+            }
+            val text = extractTextDelta(rawBody)
+            if (text.isNullOrBlank()) {
+                throw GeminiApiException(502, "لم يرجع محرك قراءة الفواتير بيانات نصية صالحة.")
+            }
+            return text
+        }
+    }
+
     private fun validateApiKey(apiKey: String) {
         if (apiKey.isBlank() || apiKey == PLACEHOLDER_KEY) {
             throw GeminiApiException(

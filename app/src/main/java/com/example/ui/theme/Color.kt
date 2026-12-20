@@ -62,3 +62,17 @@ val DarkSurface = BrandNavy
 val DarkSurfaceVariant = Color(0xFF123770)
 val DarkOnSurface = Color(0xFFEEF5FF)
 val DarkOutline = Color(0xFF234D8F)
+
+// Semantic status tokens explicitly requested for Purchase Invoice review
+val InvoiceReviewYellowBg = Color(0xFFFFF8E1)
+val InvoiceReviewYellowBorder = Color(0xFFF59E0B)
+val InvoiceReviewYellowInk = Color(0xFF92400E)
+
+val InvoiceMatchGreenBg = Color(0xFFE8F5E9)
+val InvoiceMatchGreenBorder = Color(0xFF2E7D32)
+val InvoiceMatchGreenInk = Color(0xFF1B5E20)
+
+val InvoiceMismatchRedBg = Color(0xFFFFEBEE)
+val InvoiceMismatchRedBorder = Color(0xFFD32F2F)
+val InvoiceMismatchRedInk = Color(0xFFB71C1C)
+

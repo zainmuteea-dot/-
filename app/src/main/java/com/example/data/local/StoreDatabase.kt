@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
         SupplierDebtEntity::class,
         SupplierPaymentEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class StoreDatabase : RoomDatabase() {
@@ -238,6 +238,14 @@ abstract class StoreDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `purchasePackSize` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `purchasePackPrice` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `products` ADD COLUMN `purchaseUnitLabel` TEXT NOT NULL DEFAULT 'حبة'")
+            }
+        }
+
         fun getInstance(context: Context): StoreDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -254,7 +262,8 @@ abstract class StoreDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11
                     )
                     .build()
                     .also { INSTANCE = it }

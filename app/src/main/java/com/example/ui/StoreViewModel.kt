@@ -34,6 +34,10 @@ import com.example.data.model.FinancialReportCalculator
 import com.example.data.model.FinancialReportSnapshot
 import com.example.data.model.InventoryViewMode
 import com.example.data.model.ProductCategory
+import com.example.data.model.PurchaseInvoiceEntryMode
+import com.example.data.model.PurchaseInvoiceImportResult
+import com.example.data.model.PurchaseInvoiceLineDraft
+import com.example.data.model.PurchaseInvoiceRecord
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
@@ -171,6 +175,7 @@ data class StoreUiState(
     val cashierRemainingCash: Double = 0.0,
     val shopCategories: List<String> = emptyList(),
     val stockAdjustments: List<StockAdjustment> = emptyList(),
+    val purchaseInvoices: List<PurchaseInvoiceRecord> = emptyList(),
     val syncStatus: CloudSyncStatus = CloudSyncStatus.SYNCED,
     val syncErrorMessage: String? = null
 )
@@ -315,6 +320,13 @@ class StoreViewModel(
     private val sharedClosedStatementsFlow: StateFlow<List<ClosedCashierStatement>> =
         repository.closedCashierStatements.resilientState("closed_cashier_statements", emptyList())
 
+    private val sharedPurchaseInvoicesFlow: StateFlow<List<PurchaseInvoiceRecord>> =
+        if (activeRole.canManageInventory) {
+            repository.purchaseInvoices.resilientState("purchase_invoices", emptyList())
+        } else {
+            MutableStateFlow(emptyList())
+        }
+
     private val sharedInvoicesFlow: StateFlow<List<InvoiceWithItems>> =
         repository.invoicesWithItems.resilientState("invoices", emptyList())
 
@@ -394,7 +406,8 @@ class StoreViewModel(
         val activeSales: List<SaleEntity>,
         val allSalesWithReturns: List<SaleEntity>,
         val closedStatements: List<ClosedCashierStatement>,
-        val members: List<ShopMember>
+        val members: List<ShopMember>,
+        val purchaseInvoices: List<PurchaseInvoiceRecord>
     )
 
     private data class AccountsSummary(
@@ -495,9 +508,10 @@ class StoreViewModel(
         sharedSalesFlow,
         sharedAllSalesWithReturnsFlow,
         sharedClosedStatementsFlow,
-        shopMembers
-    ) { activeSales, allWithReturns, closedStatements, members ->
-        SalesBundle(activeSales, allWithReturns, closedStatements, members)
+        shopMembers,
+        sharedPurchaseInvoicesFlow
+    ) { activeSales, allWithReturns, closedStatements, members, purchaseInvoices ->
+        SalesBundle(activeSales, allWithReturns, closedStatements, members, purchaseInvoices)
     }
 
     val uiState: StateFlow<StoreUiState> = combine(
@@ -701,6 +715,7 @@ class StoreViewModel(
             cashierRemainingCash = cashierRemainingCash,
             shopCategories = shopCategoryNames,
             stockAdjustments = if (activeRole.canManageInventory) accountsSummary.stockAdjustments else emptyList(),
+            purchaseInvoices = if (activeRole.canManageInventory) salesBundle.purchaseInvoices else emptyList(),
             syncStatus = filters.syncStatus,
             syncErrorMessage = filters.syncError
         )
@@ -1928,6 +1943,66 @@ class StoreViewModel(
             _statusMessage.value = result.fold(
                 onSuccess = { "تم حذف الفاتورة من السجل" },
                 onFailure = { it.message ?: "تعذر حذف الفاتورة" }
+            )
+        }
+    }
+
+    fun importPurchaseInvoice(
+        supplierName: String,
+        invoiceDateMillis: Long,
+        entryMode: PurchaseInvoiceEntryMode,
+        declaredTotal: Double,
+        totalMismatchConfirmed: Boolean,
+        invoiceImageUri: Uri?,
+        lines: List<PurchaseInvoiceLineDraft>,
+        onResult: (Result<PurchaseInvoiceImportResult>) -> Unit
+    ) {
+        if (!activeRole.canManageInventory) {
+            val err = SecurityException("إضافة المنتجات من فاتورة متاحة للمدير فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        val managerLabel = shopSession.displayName.ifBlank { shopSession.email }.ifBlank { "المدير" }
+        viewModelScope.launch {
+            val result = repository.importPurchaseInvoice(
+                supplierName = supplierName,
+                invoiceDateMillis = invoiceDateMillis,
+                entryMode = entryMode,
+                declaredTotal = declaredTotal,
+                totalMismatchConfirmed = totalMismatchConfirmed,
+                invoiceImageUri = invoiceImageUri,
+                lines = lines,
+                managerName = managerLabel
+            )
+            result.onSuccess { summary ->
+                val msg = buildString {
+                    append("تم حفظ الفاتورة: ")
+                    if (summary.createdCount > 0) append("${summary.createdCount} منتج جديد ")
+                    if (summary.updatedCount > 0) {
+                        if (summary.createdCount > 0) append("و")
+                        append("${summary.updatedCount} محدّث ")
+                    }
+                    append("(+${summary.totalUnitsAdded} حبة)")
+                }
+                _statusMessage.value = msg
+            }.onFailure { err ->
+                _statusMessage.value = err.message ?: "تعذر حفظ فاتورة الشراء"
+            }
+            onResult(result)
+        }
+    }
+
+    fun deletePurchaseInvoice(invoiceId: String) {
+        if (!activeRole.canDeleteRecords) {
+            _statusMessage.value = "الحذف متاح للمدير فقط"
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.deletePurchaseInvoice(invoiceId)
+            _statusMessage.value = result.fold(
+                onSuccess = { "تم حذف فاتورة الشراء من السجل" },
+                onFailure = { it.message ?: "تعذر حذف فاتورة الشراء" }
             )
         }
     }

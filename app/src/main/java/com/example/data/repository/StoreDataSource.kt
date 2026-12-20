@@ -12,6 +12,10 @@ import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.CashHandover
 import com.example.data.model.ClosedCashierStatement
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.PurchaseInvoiceEntryMode
+import com.example.data.model.PurchaseInvoiceImportResult
+import com.example.data.model.PurchaseInvoiceLineDraft
+import com.example.data.model.PurchaseInvoiceRecord
 import com.example.data.model.ShopCategory
 import com.example.data.model.StockAdjustment
 import kotlinx.coroutines.flow.Flow
@@ -58,6 +62,8 @@ interface StoreDataSource {
     val cashHandovers: Flow<List<CashHandover>>
         get() = flowOf(emptyList())
     val closedCashierStatements: Flow<List<ClosedCashierStatement>>
+        get() = flowOf(emptyList())
+    val purchaseInvoices: Flow<List<PurchaseInvoiceRecord>>
         get() = flowOf(emptyList())
     val debts: Flow<List<DebtEntity>>
     val debtPayments: Flow<List<DebtPaymentEntity>>
@@ -136,6 +142,21 @@ interface StoreDataSource {
 
     suspend fun closeCashierStatement(statement: ClosedCashierStatement): Result<ClosedCashierStatement> =
         Result.failure(UnsupportedOperationException("إغلاق الوردية غير مدعوم في هذا الوضع"))
+
+    suspend fun importPurchaseInvoice(
+        supplierName: String,
+        invoiceDateMillis: Long,
+        entryMode: PurchaseInvoiceEntryMode,
+        declaredTotal: Double,
+        totalMismatchConfirmed: Boolean,
+        invoiceImageUri: Uri?,
+        lines: List<PurchaseInvoiceLineDraft>,
+        managerName: String
+    ): Result<PurchaseInvoiceImportResult> =
+        Result.failure(UnsupportedOperationException("إضافة من فاتورة متاحة للمدير فقط في وضع المزامنة السحابية"))
+
+    suspend fun deletePurchaseInvoice(invoiceId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("حذف فواتير الشراء متاح للمدير فقط"))
 
     suspend fun saveDebt(debt: DebtEntity): Result<Unit>
     suspend fun recordDebtPayment(

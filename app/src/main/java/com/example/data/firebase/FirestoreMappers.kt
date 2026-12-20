@@ -15,6 +15,10 @@ import com.example.data.model.CashHandoverStatus
 import com.example.data.model.CashVarianceStatus
 import com.example.data.model.CashierStatementPeriod
 import com.example.data.model.ClosedCashierStatement
+import com.example.data.model.PurchaseInvoiceEntryMode
+import com.example.data.model.PurchaseInvoiceRecord
+import com.example.data.model.PurchaseInvoiceSavedLine
+import com.example.data.model.PurchaseUnit
 import com.example.data.model.ShopCategory
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
@@ -169,7 +173,10 @@ object FirestoreMappers {
             unit = strVal("unit", "حبة").trim().ifBlank { "حبة" },
             description = strVal("description"),
             isAvailableForSale = boolVal("isAvailableForSale", true),
-            createdAt = createdMillis
+            createdAt = createdMillis,
+            purchasePackSize = intVal("purchasePackSize", 1).coerceAtLeast(1),
+            purchasePackPrice = doubleVal("purchasePackPrice", 0.0).coerceAtLeast(0.0),
+            purchaseUnitLabel = strVal("purchaseUnitLabel", "حبة").trim().ifBlank { "حبة" }
         )
     }
 
@@ -203,6 +210,9 @@ object FirestoreMappers {
             "imageBase64" to safeImageBase64,
             "packSize" to product.packSize.coerceIn(1, 10000),
             "packPrice" to product.packPrice.coerceAtLeast(0.0),
+            "purchasePackSize" to product.purchasePackSize.coerceIn(1, 10000),
+            "purchasePackPrice" to product.purchasePackPrice.coerceAtLeast(0.0),
+            "purchaseUnitLabel" to product.purchaseUnitLabel.trim().take(30).ifBlank { "حبة" },
             "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
             "description" to product.description.trim().take(200),
             "isAvailableForSale" to product.isAvailableForSale,
@@ -238,6 +248,9 @@ object FirestoreMappers {
             "imageBase64" to safeImageBase64,
             "packSize" to product.packSize.coerceIn(1, 10000),
             "packPrice" to product.packPrice.coerceAtLeast(0.0),
+            "purchasePackSize" to product.purchasePackSize.coerceIn(1, 10000),
+            "purchasePackPrice" to product.purchasePackPrice.coerceAtLeast(0.0),
+            "purchaseUnitLabel" to product.purchaseUnitLabel.trim().take(30).ifBlank { "حبة" },
             "unit" to product.unit.trim().take(30).ifBlank { "حبة" },
             "description" to product.description.trim().take(200),
             "isAvailableForSale" to product.isAvailableForSale,
@@ -849,4 +862,94 @@ object FirestoreMappers {
         "paidAt" to payment.paidAt.coerceAtLeast(1L),
         "createdAt" to FieldValue.serverTimestamp()
     )
+
+    // -------------------------------------------------------------------------
+    // Purchase Invoices History (Manager-Only)
+    // -------------------------------------------------------------------------
+    @Suppress("UNCHECKED_CAST")
+    fun DocumentSnapshot.toPurchaseInvoiceRecord(): PurchaseInvoiceRecord? {
+        if (!exists()) return null
+        val rawItems = get("items") as? List<*> ?: emptyList<Any>()
+        val items = rawItems.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val name = (m["name"] as? String)?.trim().orEmpty()
+            if (name.isEmpty()) return@mapNotNull null
+            PurchaseInvoiceSavedLine(
+                name = name,
+                quantity = (m["quantity"] as? Number)?.toInt() ?: 1,
+                purchaseUnit = (m["purchaseUnit"] as? String)?.trim().orEmpty().ifBlank { PurchaseUnit.PIECE.storageKey },
+                purchaseUnitLabel = (m["purchaseUnitLabel"] as? String)?.trim().orEmpty().ifBlank { PurchaseUnit.PIECE.shortLabel },
+                unitsPerPack = ((m["unitsPerPack"] as? Number)?.toInt() ?: 1).coerceAtLeast(1),
+                purchaseUnitPrice = (m["purchaseUnitPrice"] as? Number)?.toDouble() ?: 0.0,
+                lineTotal = (m["lineTotal"] as? Number)?.toDouble() ?: 0.0,
+                wholesaleUnitCost = (m["wholesaleUnitCost"] as? Number)?.toDouble() ?: 0.0,
+                retailPrice = (m["retailPrice"] as? Number)?.toDouble() ?: 0.0,
+                category = (m["category"] as? String)?.trim().orEmpty(),
+                addedUnits = ((m["addedUnits"] as? Number)?.toInt() ?: 1).coerceAtLeast(1),
+                barcode = (m["barcode"] as? String)?.trim().orEmpty(),
+                matchedExisting = m["matchedExisting"] as? Boolean ?: false
+            )
+        }
+        val imageBase64 = sanitizeImageBase64(strVal("imageBase64")).ifBlank { null }
+        return PurchaseInvoiceRecord(
+            id = id,
+            supplierName = strVal("supplierName"),
+            invoiceDateMillis = longVal("invoiceDateMillis", timestampMillis("createdAt")),
+            entryMode = strVal("entryMode", PurchaseInvoiceEntryMode.MANUAL.storageKey),
+            declaredTotal = doubleVal("declaredTotal", 0.0).coerceAtLeast(0.0),
+            computedTotal = doubleVal("computedTotal", 0.0).coerceAtLeast(0.0),
+            totalMismatchConfirmed = boolVal("totalMismatchConfirmed", false),
+            imageBase64 = imageBase64,
+            itemsCount = intVal("itemsCount", items.size).coerceAtLeast(items.size),
+            totalUnitsAdded = intVal("totalUnitsAdded", items.sumOf { it.addedUnits }).coerceAtLeast(0),
+            items = items,
+            createdByUid = strVal("createdByUid"),
+            createdByName = strVal("createdByName", "المدير"),
+            createdAtMillis = longVal("createdAtMillis", timestampMillis("createdAt"))
+        )
+    }
+
+    fun purchaseInvoiceCreateMap(
+        record: PurchaseInvoiceRecord,
+        createdByUid: String,
+        createdByName: String
+    ): Map<String, Any> {
+        val safeItems = record.items.take(200).map { line ->
+            mapOf(
+                "name" to line.name.trim().take(150),
+                "quantity" to line.quantity.coerceAtLeast(1),
+                "purchaseUnit" to line.purchaseUnit.trim().take(20).ifBlank { PurchaseUnit.PIECE.storageKey },
+                "purchaseUnitLabel" to line.purchaseUnitLabel.trim().take(30).ifBlank { PurchaseUnit.PIECE.shortLabel },
+                "unitsPerPack" to line.unitsPerPack.coerceIn(1, 10000),
+                "purchaseUnitPrice" to line.purchaseUnitPrice.coerceAtLeast(0.0),
+                "lineTotal" to line.lineTotal.coerceAtLeast(0.0),
+                "wholesaleUnitCost" to line.wholesaleUnitCost.coerceAtLeast(0.0),
+                "retailPrice" to line.retailPrice.coerceAtLeast(0.0),
+                "category" to line.category.trim().take(60),
+                "addedUnits" to line.addedUnits.coerceAtLeast(1),
+                "barcode" to line.barcode.trim().take(80),
+                "matchedExisting" to line.matchedExisting
+            )
+        }
+        val safeImageBase64 = sanitizeImageBase64(record.imageBase64)
+        val map = linkedMapOf<String, Any>(
+            "supplierName" to record.supplierName.trim().take(120),
+            "invoiceDateMillis" to record.invoiceDateMillis.coerceAtLeast(1L),
+            "entryMode" to record.entryModeEnum.storageKey,
+            "declaredTotal" to record.declaredTotal.coerceAtLeast(0.0),
+            "computedTotal" to record.computedTotal.coerceAtLeast(0.0),
+            "totalMismatchConfirmed" to record.totalMismatchConfirmed,
+            "itemsCount" to safeItems.size.coerceAtLeast(1),
+            "totalUnitsAdded" to record.totalUnitsAdded.coerceAtLeast(1),
+            "items" to safeItems,
+            "createdByUid" to createdByUid,
+            "createdByName" to createdByName.trim().take(120).ifBlank { "المدير" },
+            "createdAtMillis" to record.createdAtMillis.coerceAtLeast(1L),
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        if (safeImageBase64.isNotEmpty()) {
+            map["imageBase64"] = safeImageBase64
+        }
+        return map
+    }
 }

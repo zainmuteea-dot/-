@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Inventory
@@ -78,6 +79,7 @@ fun InventoryScreen(
     onDeleteProductClick: (ProductEntity) -> Unit,
     onSellProductClick: (ProductEntity) -> Unit,
     onOpenSoldProductsClick: () -> Unit = {},
+    onAddFromInvoiceClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -140,6 +142,40 @@ fun InventoryScreen(
                         .fillMaxWidth()
                         .testTag("search_products_input")
                 )
+            }
+
+            if (onAddFromInvoiceClick != null) {
+                item(key = "add_from_invoice_entry") {
+                    Surface(
+                        onClick = onAddFromInvoiceClick,
+                        shape = RoundedCornerShape(14.dp),
+                        color = com.example.ui.theme.BrandBlue,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("open_purchase_invoice_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DocumentScanner,
+                                contentDescription = "إضافة من فاتورة",
+                                tint = androidx.compose.ui.graphics.Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "إضافة من فاتورة",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = androidx.compose.ui.graphics.Color.White
+                            )
+                        }
+                    }
+                }
             }
 
             // Category Filter Chips + "المباعة" Button right alongside categories
