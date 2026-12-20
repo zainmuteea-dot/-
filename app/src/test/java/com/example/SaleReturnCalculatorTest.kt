@@ -332,6 +332,114 @@ class SaleReturnCalculatorTest {
     }
 
     @Test
+    fun financialReport_deductsReturnsFromBreakdownsAndExcludesReturnDebtCredits() {
+        val product = ProductEntity(
+            id = 1L,
+            name = "لعبة",
+            category = "toys",
+            wholesalePrice = 50.0,
+            retailPrice = 100.0,
+            stockQuantity = 10,
+            barcode = "123"
+        )
+        val sale = SaleEntity(
+            id = 1L,
+            productId = 1L,
+            productName = "لعبة",
+            quantitySold = 3,
+            unitWholesalePrice = 50.0,
+            unitRetailPrice = 100.0,
+            totalAmount = 300.0,
+            totalProfit = 150.0,
+            soldAt = now
+        )
+        val cashInvoice = InvoiceWithItems(
+            invoice = InvoiceEntity(
+                id = 20L,
+                invoiceNumber = "INV-20",
+                customerName = "علي",
+                paymentMethod = "CASH",
+                subtotal = 300.0,
+                totalAmount = 300.0,
+                totalProfit = 150.0,
+                itemCount = 3,
+                cashPaidAmount = 300.0,
+                createdAt = now
+            ),
+            items = emptyList()
+        )
+        val activeRet = SaleReturnRecord(
+            id = "r1",
+            returnNumber = "RET-1",
+            invoiceId = 20L,
+            refundMethod = ReturnRefundMethod.CASH.storageKey,
+            items = listOf(
+                SaleReturnLineItem(
+                    productId = 1L,
+                    productName = "لعبة",
+                    quantity = 1,
+                    unitPrice = 100.0,
+                    unitCost = 50.0,
+                    condition = ReturnItemCondition.RESELLABLE.storageKey
+                )
+            ),
+            totalReturnAmount = 100.0,
+            totalProfitImpact = 50.0,
+            status = SaleReturnStatus.ACTIVE.storageKey,
+            createdByName = "سالم",
+            createdAtMillis = now
+        )
+        val realCashPayment = DebtPaymentEntity(
+            id = 1L,
+            debtId = 5L,
+            customerName = "خالد",
+            amountPaid = 200.0,
+            paymentMethod = "CASH",
+            paidAt = now
+        )
+        val returnCreditPayment = DebtPaymentEntity(
+            id = 2L,
+            debtId = 5L,
+            customerName = "خالد",
+            amountPaid = 75.0,
+            paymentMethod = "RETURN",
+            paidAt = now
+        )
+
+        val report = FinancialReportCalculator.calculate(
+            sales = listOf(sale),
+            products = listOf(product),
+            invoices = listOf(cashInvoice),
+            debtPayments = listOf(realCashPayment, returnCreditPayment),
+            nowMillis = now,
+            saleReturns = listOf(activeRet)
+        )
+
+        // Daily & monthly buckets reflect net revenue (200) and net profit (100)
+        assertEquals(200.0, report.dailyBuckets.last().revenue, 0.001)
+        assertEquals(100.0, report.dailyBuckets.last().profit, 0.001)
+        assertEquals(200.0, report.monthlyBuckets.last().revenue, 0.001)
+        assertEquals(100.0, report.monthlyBuckets.last().profit, 0.001)
+        // Category breakdown & top products deduct returned qty/revenue/profit
+        assertEquals(200.0, report.categoryBreakdown.first().revenue, 0.001)
+        assertEquals(100.0, report.categoryBreakdown.first().profit, 0.001)
+        assertEquals(2, report.categoryBreakdown.first().unitsSold)
+        assertEquals(200.0, report.topProducts.first().revenue, 0.001)
+        assertEquals(100.0, report.topProducts.first().profit, 0.001)
+        assertEquals(2, report.topProducts.first().unitsSold)
+        // Cash invoice total deducts linked active return
+        assertEquals(200.0, report.cashInvoicesTotal, 0.001)
+        // Profit operations sum to net revenue (200) and net profit (100)
+        assertEquals(2, report.profitOperations.size)
+        assertEquals(200.0, report.profitOperations.sumOf { it.netSaleAmount }, 0.001)
+        assertEquals(100.0, report.profitOperations.sumOf { it.netProfit }, 0.001)
+        // Payment collections exclude "RETURN" debt credit rows
+        assertEquals(1, report.paymentCollections.size)
+        assertEquals(200.0, report.paymentCollections.first().totalAmount, 0.001)
+        assertEquals(1, report.paymentCollections.first().count)
+    }
+
+    @Test
     fun notificationsMapper_mapsReturnAndRespectsClearedKeys() {
         val ret = SaleReturnRecord(
             id = "r1",

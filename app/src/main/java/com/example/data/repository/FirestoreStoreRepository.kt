@@ -2385,105 +2385,111 @@ class FirestoreStoreRepository(
                 )
             )
 
-            // 2. Restock resellable items (aggregate by productDocId to avoid double batch.update)
-            val restockDeltasByDocId = linkedMapOf<String, Pair<Int, String>>()
-            val restockProductNumericId = mutableMapOf<String, Long>()
+            // 2. Collect restock deltas by productDocId
+            val restockDeltasByDocId = linkedMapOf<String, Int>()
+            val productNameByDocId = mutableMapOf<String, String>()
+            val productNumericIdByDocId = mutableMapOf<String, Long>()
             enrichedItems
                 .filter { it.conditionEnum.restocksInventory && it.productDocId.isNotBlank() && it.quantity > 0 }
                 .forEach { line ->
-                    val prev = restockDeltasByDocId[line.productDocId]
-                    val newDelta = (prev?.first ?: 0) + line.quantity
-                    restockDeltasByDocId[line.productDocId] = newDelta to line.productName
-                    restockProductNumericId[line.productDocId] = line.productId
+                    restockDeltasByDocId[line.productDocId] = (restockDeltasByDocId[line.productDocId] ?: 0) + line.quantity
+                    productNameByDocId[line.productDocId] = line.productName
+                    productNumericIdByDocId[line.productDocId] = line.productId
                 }
 
-            val stockAdjustmentsForReplacements = mutableMapOf<String, Int>()
-            for ((docId, deltaAndName) in restockDeltasByDocId) {
-                val snap = runCatching { col("products").document(docId).get(Source.SERVER).await() }
-                    .getOrElse { col("products").document(docId).get(Source.DEFAULT).await() }
-                if (!snap.exists()) continue
-                val currentStock = (snap.getLong("stockQuantity") ?: 0L).toInt().coerceAtLeast(0)
-                val updatedStock = currentStock + deltaAndName.first
-                stockAdjustmentsForReplacements[docId] = updatedStock
-                batch.update(
-                    col("products").document(docId),
-                    mapOf(
-                        "stockQuantity" to updatedStock,
-                        "lastReturnId" to returnDocId,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                )
-                if (userRole == UserRole.MANAGER) {
-                    batch.set(
-                        col("stock_adjustments").document(),
-                        stockAdjustmentCreateMap(
-                            productId = restockProductNumericId[docId] ?: 0L,
-                            productDocId = docId,
-                            productName = deltaAndName.second,
-                            previousQuantity = currentStock,
-                            newQuantity = updatedStock,
-                            adjustedByUid = actorUid,
-                            adjustedByName = cleanActorName,
-                            reason = "مرتجع بيع صالح ($returnNumber)",
-                            createdAtMillis = nowMillis
-                        )
-                    )
-                }
+            // 3. Collect exchange replacement aggregates by productDocId (one sale doc per productDocId)
+            val replacementGroups = if (finalRecord.refundMethodEnum == ReturnRefundMethod.EXCHANGE) {
+                enrichedReplacements
+                    .filter { it.productDocId.isNotBlank() && it.quantity > 0 }
+                    .groupBy { it.productDocId }
+            } else {
+                emptyMap()
+            }
+            replacementGroups.forEach { (docId, reps) ->
+                val first = reps.first()
+                productNameByDocId.putIfAbsent(docId, first.productName)
+                productNumericIdByDocId.putIfAbsent(docId, first.productId)
             }
 
-            // 3. Exchange replacement items: deduct stock and record matching cash sale doc (Tier 2A compliant)
-            if (finalRecord.refundMethodEnum == ReturnRefundMethod.EXCHANGE && enrichedReplacements.isNotEmpty()) {
-                val replacementQtyByDocId = linkedMapOf<String, Int>()
-                enrichedReplacements.forEach { rep ->
-                    if (rep.productDocId.isNotBlank() && rep.quantity > 0) {
-                        replacementQtyByDocId[rep.productDocId] = (replacementQtyByDocId[rep.productDocId] ?: 0) + rep.quantity
+            // Merge stock reads & writes into EXACTLY ONE batch.update per productDocId (Tier 2A / 2B / 2C compliant)
+            val allTouchedDocIds = (restockDeltasByDocId.keys + replacementGroups.keys).toCollection(LinkedHashSet())
+            var saleIndex = 0
+            for (docId in allTouchedDocIds) {
+                val restockQty = restockDeltasByDocId[docId] ?: 0
+                val repLines = replacementGroups[docId].orEmpty()
+                val replacementQty = repLines.sumOf { it.quantity }
+
+                val snap = runCatching { col("products").document(docId).get(Source.SERVER).await() }
+                    .getOrElse { col("products").document(docId).get(Source.DEFAULT).await() }
+                if (!snap.exists()) {
+                    if (replacementQty > 0) {
+                        throw IllegalStateException("تعذر العثور على الصنف البديل في المخزون")
                     }
+                    continue
                 }
-                val currentStockCache = mutableMapOf<String, Int>()
-                for (docId in replacementQtyByDocId.keys) {
-                    val baseStock = stockAdjustmentsForReplacements[docId] ?: run {
-                        val snap = runCatching { col("products").document(docId).get(Source.SERVER).await() }
-                            .getOrElse { col("products").document(docId).get(Source.DEFAULT).await() }
-                        (snap.getLong("stockQuantity") ?: 0L).toInt().coerceAtLeast(0)
-                    }
-                    val needed = replacementQtyByDocId[docId] ?: 0
-                    if (baseStock < needed) {
-                        throw IllegalStateException("الكمية المتاحة من الصنف البديل غير كافية للاستبدال")
-                    }
-                    currentStockCache[docId] = baseStock
+                val currentStock = (snap.getLong("stockQuantity") ?: 0L).toInt().coerceAtLeast(0)
+                val stockAfterRestock = currentStock + restockQty
+                if (replacementQty > 0 && stockAfterRestock < replacementQty) {
+                    throw IllegalStateException("الكمية المتاحة من الصنف البديل غير كافية للاستبدال")
                 }
-                enrichedReplacements.forEachIndexed { idx, rep ->
-                    if (rep.productDocId.isBlank() || rep.quantity <= 0) return@forEachIndexed
-                    val prevStock = currentStockCache[rep.productDocId] ?: return@forEachIndexed
-                    val newStock = (prevStock - rep.quantity).coerceAtLeast(0)
-                    currentStockCache[rep.productDocId] = newStock
+                val finalStock = (stockAfterRestock - replacementQty).coerceAtLeast(0)
+
+                val productUpdate = mutableMapOf<String, Any>(
+                    "stockQuantity" to finalStock,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (restockQty > 0) {
+                    productUpdate["lastReturnId"] = returnDocId
+                }
+                if (replacementQty > 0) {
                     val saleDocRef = col("sales").document()
+                    val repFirst = repLines.first()
+                    val totalLineAmount = repLines.sumOf { it.lineTotal }
+                    val totalLineProfit = repLines.sumOf { it.lineProfit }
+                    val weightedRetail = if (replacementQty > 0) totalLineAmount / replacementQty else repFirst.unitPrice
+                    val weightedCost = if (replacementQty > 0) repLines.sumOf { it.unitCost * it.quantity } / replacementQty else repFirst.unitCost
                     val saleEntity = SaleEntity(
                         id = generateNumericId(),
-                        productId = rep.productId,
-                        productName = "${rep.productName} (استبدال $returnNumber)",
-                        quantitySold = rep.quantity,
-                        unitWholesalePrice = rep.unitCost,
-                        unitRetailPrice = rep.unitPrice,
-                        totalAmount = rep.lineTotal,
-                        totalProfit = rep.lineProfit,
+                        productId = repFirst.productId,
+                        productName = "${repFirst.productName} (استبدال $returnNumber)",
+                        quantitySold = replacementQty,
+                        unitWholesalePrice = weightedCost,
+                        unitRetailPrice = weightedRetail,
+                        totalAmount = totalLineAmount,
+                        totalProfit = totalLineProfit,
                         cashierName = cleanActorName,
-                        soldAt = nowMillis + idx,
+                        soldAt = nowMillis + (saleIndex++),
                         priceType = SaleEntity.PRICE_TYPE_RETAIL,
                         cashierUid = actorUid,
                         paymentMethod = SaleEntity.PAYMENT_CASH,
-                        cashAmount = rep.lineTotal,
+                        cashAmount = totalLineAmount,
                         debtAmount = 0.0,
                         customerName = finalRecord.customerName,
                         customerPhone = finalRecord.customerPhone
                     )
                     batch.set(saleDocRef, saleCreateMap(saleEntity, actorUid))
-                    batch.update(
-                        col("products").document(rep.productDocId),
-                        mapOf(
-                            "stockQuantity" to newStock,
-                            "lastSaleId" to saleDocRef.id,
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    productUpdate["lastSaleId"] = saleDocRef.id
+                }
+
+                batch.update(col("products").document(docId), productUpdate)
+
+                if (userRole == UserRole.MANAGER && restockQty > 0 && finalStock != currentStock) {
+                    batch.set(
+                        col("stock_adjustments").document(),
+                        stockAdjustmentCreateMap(
+                            productId = productNumericIdByDocId[docId] ?: 0L,
+                            productDocId = docId,
+                            productName = productNameByDocId[docId].orEmpty(),
+                            previousQuantity = currentStock,
+                            newQuantity = finalStock,
+                            adjustedByUid = actorUid,
+                            adjustedByName = cleanActorName,
+                            reason = if (replacementQty > 0) {
+                                "مرتجع واستبدال بنفس الصنف ($returnNumber)"
+                            } else {
+                                "مرتجع بيع صالح ($returnNumber)"
+                            },
+                            createdAtMillis = nowMillis
                         )
                     )
                 }
@@ -2491,10 +2497,16 @@ class FirestoreStoreRepository(
 
             // 4. Mark original invoice with hasReturn = true (never deletes original invoice)
             if (finalRecord.invoiceNumber.isNotBlank()) {
+                val baseInvQuery = col("invoices").whereEqualTo("invoiceNumber", finalRecord.invoiceNumber)
+                val scopedInvQuery = if (userRole == UserRole.MANAGER) {
+                    baseInvQuery
+                } else {
+                    baseInvQuery.whereEqualTo("cashierUid", actorUid)
+                }
                 val invQuery = runCatching {
-                    col("invoices").whereEqualTo("invoiceNumber", finalRecord.invoiceNumber).get(Source.SERVER).await()
+                    scopedInvQuery.get(Source.SERVER).await()
                 }.getOrElse {
-                    col("invoices").whereEqualTo("invoiceNumber", finalRecord.invoiceNumber).get(Source.DEFAULT).await()
+                    scopedInvQuery.get(Source.DEFAULT).await()
                 }
                 val invDoc = invQuery.documents.firstOrNull()
                 if (invDoc != null) {
@@ -2591,6 +2603,7 @@ class FirestoreStoreRepository(
             }
 
             val batch = db.batch()
+            // 1. Mark sale return as voided with audit metadata
             batch.update(
                 retRef,
                 saleReturnVoidMap(
@@ -2601,40 +2614,145 @@ class FirestoreStoreRepository(
                 )
             )
 
-            // Reverse restocked quantities for resellable items back out of inventory
+            // 2. Merge inventory reversal deltas: subtract restocked resellable items AND add back exchange replacement items
+            val netStockDeltaByDocId = linkedMapOf<String, Int>()
+            val productNameByDocId = mutableMapOf<String, String>()
+            val productIdByDocId = mutableMapOf<String, Long>()
             existing.items
                 .filter { it.conditionEnum.restocksInventory && it.productDocId.isNotBlank() && it.quantity > 0 }
-                .groupBy { it.productDocId }
-                .forEach { (docId, lines) ->
-                    val prodSnap = runCatching { col("products").document(docId).get(Source.SERVER).await() }
-                        .getOrElse { col("products").document(docId).get(Source.DEFAULT).await() }
-                    if (prodSnap.exists()) {
-                        val qtyToReverse = lines.sumOf { it.quantity }
-                        val currentStock = (prodSnap.getLong("stockQuantity") ?: 0L).toInt().coerceAtLeast(0)
-                        val newStock = (currentStock - qtyToReverse).coerceAtLeast(0)
+                .forEach { line ->
+                    netStockDeltaByDocId[line.productDocId] = (netStockDeltaByDocId[line.productDocId] ?: 0) - line.quantity
+                    productNameByDocId[line.productDocId] = line.productName
+                    productIdByDocId[line.productDocId] = line.productId
+                }
+            if (existing.refundMethodEnum == ReturnRefundMethod.EXCHANGE) {
+                existing.replacementItems
+                    .filter { it.productDocId.isNotBlank() && it.quantity > 0 }
+                    .forEach { rep ->
+                        netStockDeltaByDocId[rep.productDocId] = (netStockDeltaByDocId[rep.productDocId] ?: 0) + rep.quantity
+                        productNameByDocId.putIfAbsent(rep.productDocId, rep.productName)
+                        productIdByDocId.putIfAbsent(rep.productDocId, rep.productId)
+                    }
+            }
+            for ((docId, delta) in netStockDeltaByDocId) {
+                if (delta == 0) continue
+                val prodSnap = runCatching { col("products").document(docId).get(Source.SERVER).await() }
+                    .getOrElse { col("products").document(docId).get(Source.DEFAULT).await() }
+                if (prodSnap.exists()) {
+                    val currentStock = (prodSnap.getLong("stockQuantity") ?: 0L).toInt().coerceAtLeast(0)
+                    val newStock = (currentStock + delta).coerceAtLeast(0)
+                    batch.update(
+                        col("products").document(docId),
+                        mapOf(
+                            "stockQuantity" to newStock,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    batch.set(
+                        col("stock_adjustments").document(),
+                        stockAdjustmentCreateMap(
+                            productId = productIdByDocId[docId] ?: 0L,
+                            productDocId = docId,
+                            productName = productNameByDocId[docId].orEmpty(),
+                            previousQuantity = currentStock,
+                            newQuantity = newStock,
+                            adjustedByUid = actorUid,
+                            adjustedByName = cleanManagerName,
+                            reason = "إلغاء مرتجع (${existing.returnNumber}): $cleanReason",
+                            createdAtMillis = nowMillis
+                        )
+                    )
+                }
+            }
+
+            // 3. Delete replacement sales docs created for an EXCHANGE return so revenue/cashier statement stays accurate
+            if (existing.refundMethodEnum == ReturnRefundMethod.EXCHANGE && existing.returnNumber.isNotBlank()) {
+                val marker = "(استبدال ${existing.returnNumber})"
+                val salesQuery = col("sales")
+                    .whereGreaterThanOrEqualTo("soldAt", existing.createdAtMillis - 1000L)
+                    .whereLessThanOrEqualTo("soldAt", existing.createdAtMillis + 5000L)
+                val salesSnap = runCatching { salesQuery.get(Source.SERVER).await() }
+                    .getOrElse { salesQuery.get(Source.DEFAULT).await() }
+                salesSnap.documents
+                    .filter { it.getString("productName")?.contains(marker) == true }
+                    .forEach { saleDoc ->
+                        batch.delete(saleDoc.reference)
+                    }
+            }
+
+            // 4. Reverse DEBT_DEDUCTION debt balance and delete its RETURN debt_payments entries
+            if (existing.refundMethodEnum == ReturnRefundMethod.DEBT_DEDUCTION &&
+                existing.debtId > 0L &&
+                existing.debtDeductedAmount > 0.001
+            ) {
+                val payQuery = col("debt_payments").whereEqualTo("referenceNumber", existing.returnNumber)
+                val paySnap = runCatching { payQuery.get(Source.SERVER).await() }
+                    .getOrElse { payQuery.get(Source.DEFAULT).await() }
+                val matchingPayments = paySnap.documents.filter {
+                    it.getString("paymentMethod").equals("RETURN", ignoreCase = true) &&
+                        (it.getLong("debtId") ?: 0L) == existing.debtId
+                }
+                val reversedFromPayments = matchingPayments.sumOf { (it.getDouble("amountPaid") ?: 0.0).coerceAtLeast(0.0) }
+                matchingPayments.forEach { payDoc -> batch.delete(payDoc.reference) }
+
+                val reverseAmount = if (reversedFromPayments > 0.001) {
+                    reversedFromPayments
+                } else {
+                    existing.debtDeductedAmount
+                }
+                val debtDoc = findDebtDocByNumericId(existing.debtId)
+                if (debtDoc != null && debtDoc.exists() && reverseAmount > 0.001) {
+                    val debtAmount = (debtDoc.getDouble("amount") ?: 0.0).coerceAtLeast(0.0)
+                    val prevPaid = (debtDoc.getDouble("paidAmount") ?: 0.0).coerceAtLeast(0.0)
+                    val newPaid = (prevPaid - reverseAmount).coerceAtLeast(0.0).coerceAtMost(debtAmount)
+                    val newIsPaid = (debtAmount - newPaid) <= 0.001
+                    batch.update(
+                        debtDoc.reference,
+                        mapOf(
+                            "paidAmount" to newPaid,
+                            "isPaid" to newIsPaid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+
+            // 5. Recompute stored invoice hasReturn / returnedTotal / lastReturnId flags
+            if (existing.invoiceNumber.isNotBlank()) {
+                val invQuery = col("invoices").whereEqualTo("invoiceNumber", existing.invoiceNumber)
+                val invSnap = runCatching { invQuery.get(Source.SERVER).await() }
+                    .getOrElse { invQuery.get(Source.DEFAULT).await() }
+                val invDoc = invSnap.documents.firstOrNull()
+                if (invDoc != null) {
+                    val relatedReturnsQuery = col("sale_returns").whereEqualTo("invoiceNumber", existing.invoiceNumber)
+                    val relatedSnap = runCatching { relatedReturnsQuery.get(Source.SERVER).await() }
+                        .getOrElse { relatedReturnsQuery.get(Source.DEFAULT).await() }
+                    val remainingActive = relatedSnap.documents
+                        .mapNotNull { it.toSaleReturnRecord() }
+                        .filter { it.id != returnId && it.isActive }
+                    if (remainingActive.isEmpty()) {
                         batch.update(
-                            col("products").document(docId),
+                            invDoc.reference,
                             mapOf(
-                                "stockQuantity" to newStock,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                                "hasReturn" to false,
+                                "returnedTotal" to 0.0,
+                                "lastReturnId" to ""
                             )
                         )
-                        batch.set(
-                            col("stock_adjustments").document(),
-                            stockAdjustmentCreateMap(
-                                productId = lines.first().productId,
-                                productDocId = docId,
-                                productName = lines.first().productName,
-                                previousQuantity = currentStock,
-                                newQuantity = newStock,
-                                adjustedByUid = actorUid,
-                                adjustedByName = cleanManagerName,
-                                reason = "إلغاء مرتجع (${existing.returnNumber}): $cleanReason",
-                                createdAtMillis = nowMillis
+                    } else {
+                        val remainingTotal = remainingActive.sumOf { it.totalReturnAmount }
+                        val latestReturnId = remainingActive.maxByOrNull { it.createdAtMillis }?.id.orEmpty()
+                        batch.update(
+                            invDoc.reference,
+                            mapOf(
+                                "hasReturn" to true,
+                                "returnedTotal" to remainingTotal,
+                                "lastReturnId" to latestReturnId
                             )
                         )
                     }
                 }
+            }
 
             batch.commit().await()
             markPending(false)

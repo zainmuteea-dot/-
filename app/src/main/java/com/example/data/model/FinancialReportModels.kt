@@ -185,20 +185,37 @@ object FinancialReportCalculator {
             0.0
         }
 
-        val dailyBuckets = buildDailyBuckets(sales, nowMillis, days = 7)
-        val monthlyBuckets = buildMonthlyBuckets(sales, nowMillis, months = 6)
+        val dailyBuckets = buildDailyBuckets(sales, activeReturns, nowMillis, days = 7)
+        val monthlyBuckets = buildMonthlyBuckets(sales, activeReturns, nowMillis, months = 6)
 
-        val categoryBreakdown = buildCategoryBreakdown(sales, productsById)
-        val topProducts = buildTopProducts(sales)
+        val categoryBreakdown = buildCategoryBreakdown(sales, activeReturns, productsById)
+        val topProducts = buildTopProducts(sales, activeReturns)
         val paymentCollections = buildPaymentCollections(debtPayments)
-        val profitOperations = buildProfitOperations(sales)
+        val profitOperations = buildProfitOperations(sales, activeReturns)
 
-        val cashInvoicesTotal = invoices
-            .filter { it.invoice.paymentMethod != "DEBT" && it.invoice.paymentMethod != "CREDIT" }
-            .sumOf { it.invoice.totalAmount }
-        val creditInvoicesTotal = invoices
-            .filter { it.invoice.paymentMethod == "DEBT" || it.invoice.paymentMethod == "CREDIT" }
-            .sumOf { it.invoice.totalAmount }
+        val returnedByInvoiceId = activeReturns
+            .filter { it.invoiceId > 0L }
+            .groupBy { it.invoiceId }
+            .mapValues { (_, list) -> list.sumOf { it.totalReturnAmount } }
+        val unlinkedCashReturnsTotal = activeReturns
+            .filter { it.invoiceId <= 0L && it.refundMethodEnum != ReturnRefundMethod.DEBT_DEDUCTION }
+            .sumOf { it.totalReturnAmount }
+        val unlinkedDebtReturnsTotal = activeReturns
+            .filter { it.invoiceId <= 0L && it.refundMethodEnum == ReturnRefundMethod.DEBT_DEDUCTION }
+            .sumOf { it.totalReturnAmount }
+
+        val cashInvoicesTotal = (
+            invoices
+                .filter { it.invoice.paymentMethod != "DEBT" && it.invoice.paymentMethod != "CREDIT" }
+                .sumOf { (it.invoice.totalAmount - (returnedByInvoiceId[it.invoice.id] ?: 0.0)).coerceAtLeast(0.0) } -
+                unlinkedCashReturnsTotal
+            ).coerceAtLeast(0.0)
+        val creditInvoicesTotal = (
+            invoices
+                .filter { it.invoice.paymentMethod == "DEBT" || it.invoice.paymentMethod == "CREDIT" }
+                .sumOf { (it.invoice.totalAmount - (returnedByInvoiceId[it.invoice.id] ?: 0.0)).coerceAtLeast(0.0) } -
+                unlinkedDebtReturnsTotal
+            ).coerceAtLeast(0.0)
 
         return FinancialReportSnapshot(
             todayRevenue = (todaySales.sumOf { it.totalAmount } - todayReturnedRev).coerceAtLeast(0.0),
@@ -232,44 +249,81 @@ object FinancialReportCalculator {
         )
     }
 
-    private fun buildProfitOperations(sales: List<SaleEntity>): List<ProfitOperationDetail> {
-        return sales
-            .sortedByDescending { it.soldAt }
-            .map { sale ->
-                val totalCost = sale.unitWholesalePrice * sale.quantitySold
-                val grossRetail = sale.unitRetailPrice * sale.quantitySold
-                val discount = (grossRetail - sale.totalAmount).coerceAtLeast(0.0)
-                val unitProfit = if (sale.quantitySold > 0) {
-                    sale.totalProfit / sale.quantitySold
-                } else {
-                    sale.unitRetailPrice - sale.unitWholesalePrice
-                }
-                val margin = if (sale.totalAmount > 0.0) {
-                    (sale.totalProfit / sale.totalAmount) * 100.0
-                } else {
-                    0.0
-                }
-                ProfitOperationDetail(
-                    saleId = sale.id,
-                    productName = sale.productName,
-                    quantitySold = sale.quantitySold,
-                    unitWholesalePrice = sale.unitWholesalePrice,
-                    unitRetailPrice = sale.unitRetailPrice,
-                    totalWholesaleCost = totalCost,
-                    grossRetailAmount = grossRetail,
-                    discountAmount = discount,
-                    netSaleAmount = sale.totalAmount,
-                    unitProfit = unitProfit,
-                    netProfit = sale.totalProfit,
-                    marginPercent = margin,
-                    cashierName = sale.cashierName,
-                    soldAt = sale.soldAt
-                )
+    private fun buildProfitOperations(
+        sales: List<SaleEntity>,
+        activeReturns: List<SaleReturnRecord>
+    ): List<ProfitOperationDetail> {
+        val saleOps = sales.map { sale ->
+            val totalCost = sale.unitWholesalePrice * sale.quantitySold
+            val grossRetail = sale.unitRetailPrice * sale.quantitySold
+            val discount = (grossRetail - sale.totalAmount).coerceAtLeast(0.0)
+            val unitProfit = if (sale.quantitySold > 0) {
+                sale.totalProfit / sale.quantitySold
+            } else {
+                sale.unitRetailPrice - sale.unitWholesalePrice
             }
+            val margin = if (sale.totalAmount > 0.0) {
+                (sale.totalProfit / sale.totalAmount) * 100.0
+            } else {
+                0.0
+            }
+            ProfitOperationDetail(
+                saleId = sale.id,
+                productName = sale.productName,
+                quantitySold = sale.quantitySold,
+                unitWholesalePrice = sale.unitWholesalePrice,
+                unitRetailPrice = sale.unitRetailPrice,
+                totalWholesaleCost = totalCost,
+                grossRetailAmount = grossRetail,
+                discountAmount = discount,
+                netSaleAmount = sale.totalAmount,
+                unitProfit = unitProfit,
+                netProfit = sale.totalProfit,
+                marginPercent = margin,
+                cashierName = sale.cashierName,
+                soldAt = sale.soldAt
+            )
+        }
+        val returnOps = activeReturns.mapIndexed { idx, ret ->
+            val totalUnits = ret.totalReturnedUnits.coerceAtLeast(0)
+            val unitProfitImpact = if (totalUnits > 0) -ret.totalProfitImpact / totalUnits else -ret.totalProfitImpact
+            val margin = if (ret.totalReturnAmount > 0.0) {
+                (-ret.totalProfitImpact / ret.totalReturnAmount) * 100.0
+            } else {
+                0.0
+            }
+            val label = buildString {
+                append("مرتجع: ")
+                append(ret.itemsSummary)
+                if (ret.returnNumber.isNotBlank()) {
+                    append(" (")
+                    append(ret.returnNumber)
+                    append(")")
+                }
+            }
+            ProfitOperationDetail(
+                saleId = -(1_000_000L + idx),
+                productName = label,
+                quantitySold = -totalUnits,
+                unitWholesalePrice = 0.0,
+                unitRetailPrice = 0.0,
+                totalWholesaleCost = ret.totalCostLoss,
+                grossRetailAmount = -ret.totalReturnAmount,
+                discountAmount = 0.0,
+                netSaleAmount = -ret.totalReturnAmount,
+                unitProfit = unitProfitImpact,
+                netProfit = -ret.totalProfitImpact,
+                marginPercent = margin,
+                cashierName = ret.createdByName,
+                soldAt = ret.createdAtMillis
+            )
+        }
+        return (saleOps + returnOps).sortedByDescending { it.soldAt }
     }
 
     private fun buildDailyBuckets(
         sales: List<SaleEntity>,
+        activeReturns: List<SaleReturnRecord>,
         nowMillis: Long,
         days: Int
     ): List<FinancialPeriodBucket> {
@@ -277,7 +331,8 @@ object FinancialReportCalculator {
         val shortFormat = SimpleDateFormat("dd/MM", Locale.US)
         val fullFormat = SimpleDateFormat("EEE dd/MM", arabicLocale)
 
-        val grouped = sales.groupBy { keyFormat.format(Date(it.soldAt)) }
+        val groupedSales = sales.groupBy { keyFormat.format(Date(it.soldAt)) }
+        val groupedReturns = activeReturns.groupBy { keyFormat.format(Date(it.createdAtMillis)) }
 
         return (days - 1 downTo 0).map { offset ->
             val cal = Calendar.getInstance().apply {
@@ -286,14 +341,15 @@ object FinancialReportCalculator {
             }
             val date = cal.time
             val key = keyFormat.format(date)
-            val daySales = grouped[key].orEmpty()
+            val daySales = groupedSales[key].orEmpty()
+            val dayReturns = groupedReturns[key].orEmpty()
             FinancialPeriodBucket(
                 key = key,
                 shortLabel = if (offset == 0) "اليوم" else shortFormat.format(date),
                 fullLabel = if (offset == 0) "اليوم (${shortFormat.format(date)})" else fullFormat.format(date),
-                revenue = daySales.sumOf { it.totalAmount },
+                revenue = (daySales.sumOf { it.totalAmount } - dayReturns.sumOf { it.totalReturnAmount }).coerceAtLeast(0.0),
                 cost = daySales.sumOf { it.unitWholesalePrice * it.quantitySold },
-                profit = daySales.sumOf { it.totalProfit },
+                profit = daySales.sumOf { it.totalProfit } - dayReturns.sumOf { it.totalProfitImpact },
                 salesCount = daySales.size,
                 unitsSold = daySales.sumOf { it.quantitySold }
             )
@@ -302,13 +358,15 @@ object FinancialReportCalculator {
 
     private fun buildMonthlyBuckets(
         sales: List<SaleEntity>,
+        activeReturns: List<SaleReturnRecord>,
         nowMillis: Long,
         months: Int
     ): List<FinancialPeriodBucket> {
         val keyFormat = SimpleDateFormat("yyyy-MM", Locale.US)
         val fullFormat = SimpleDateFormat("MMMM yyyy", arabicLocale)
 
-        val grouped = sales.groupBy { keyFormat.format(Date(it.soldAt)) }
+        val groupedSales = sales.groupBy { keyFormat.format(Date(it.soldAt)) }
+        val groupedReturns = activeReturns.groupBy { keyFormat.format(Date(it.createdAtMillis)) }
 
         return (months - 1 downTo 0).map { offset ->
             val cal = Calendar.getInstance().apply {
@@ -318,15 +376,16 @@ object FinancialReportCalculator {
             }
             val date = cal.time
             val key = keyFormat.format(date)
-            val monthSales = grouped[key].orEmpty()
+            val monthSales = groupedSales[key].orEmpty()
+            val monthReturns = groupedReturns[key].orEmpty()
             val shortName = arabicMonthName(cal.get(Calendar.MONTH))
             FinancialPeriodBucket(
                 key = key,
                 shortLabel = shortName,
                 fullLabel = fullFormat.format(date),
-                revenue = monthSales.sumOf { it.totalAmount },
+                revenue = (monthSales.sumOf { it.totalAmount } - monthReturns.sumOf { it.totalReturnAmount }).coerceAtLeast(0.0),
                 cost = monthSales.sumOf { it.unitWholesalePrice * it.quantitySold },
-                profit = monthSales.sumOf { it.totalProfit },
+                profit = monthSales.sumOf { it.totalProfit } - monthReturns.sumOf { it.totalProfitImpact },
                 salesCount = monthSales.size,
                 unitsSold = monthSales.sumOf { it.quantitySold }
             )
@@ -335,39 +394,60 @@ object FinancialReportCalculator {
 
     private fun buildCategoryBreakdown(
         sales: List<SaleEntity>,
+        activeReturns: List<SaleReturnRecord>,
         productsById: Map<Long, ProductEntity>
     ): List<CategorySalesMetric> {
         if (sales.isEmpty()) return emptyList()
-        val totalRevenue = sales.sumOf { it.totalAmount }.coerceAtLeast(1.0)
-        return sales
-            .groupBy { sale ->
-                productsById[sale.productId]?.categoryEnum ?: ProductCategory.STATIONERY
+        val salesByCategory = sales.groupBy { sale ->
+            productsById[sale.productId]?.categoryEnum ?: ProductCategory.STATIONERY
+        }
+        val returnItemsByCategory = activeReturns
+            .flatMap { it.items }
+            .groupBy { line ->
+                productsById[line.productId]?.categoryEnum ?: ProductCategory.STATIONERY
             }
-            .map { (category, catSales) ->
-                val revenue = catSales.sumOf { it.totalAmount }
+
+        val rawMetrics = salesByCategory.map { (category, catSales) ->
+            val catReturns = returnItemsByCategory[category].orEmpty()
+            val revenue = (catSales.sumOf { it.totalAmount } - catReturns.sumOf { it.lineTotal }).coerceAtLeast(0.0)
+            val cost = catSales.sumOf { it.unitWholesalePrice * it.quantitySold }
+            val profit = catSales.sumOf { it.totalProfit } - catReturns.sumOf { it.profitLossImpact }
+            val unitsSold = (catSales.sumOf { it.quantitySold } - catReturns.sumOf { it.quantity }).coerceAtLeast(0)
+            Triple(category, Triple(revenue, cost, profit), unitsSold)
+        }
+        val totalRevenue = rawMetrics.sumOf { it.second.first }.coerceAtLeast(1.0)
+        return rawMetrics
+            .map { (category, totals, unitsSold) ->
                 CategorySalesMetric(
                     category = category,
-                    revenue = revenue,
-                    cost = catSales.sumOf { it.unitWholesalePrice * it.quantitySold },
-                    profit = catSales.sumOf { it.totalProfit },
-                    unitsSold = catSales.sumOf { it.quantitySold },
-                    sharePercent = (revenue / totalRevenue) * 100.0
+                    revenue = totals.first,
+                    cost = totals.second,
+                    profit = totals.third,
+                    unitsSold = unitsSold,
+                    sharePercent = (totals.first / totalRevenue) * 100.0
                 )
             }
             .sortedByDescending { it.revenue }
     }
 
-    private fun buildTopProducts(sales: List<SaleEntity>): List<TopProductMetric> {
+    private fun buildTopProducts(
+        sales: List<SaleEntity>,
+        activeReturns: List<SaleReturnRecord>
+    ): List<TopProductMetric> {
+        val returnsByProductId = activeReturns
+            .flatMap { it.items }
+            .groupBy { it.productId }
         return sales
             .groupBy { it.productId to it.productName }
             .map { (key, productSales) ->
+                val prodReturns = returnsByProductId[key.first].orEmpty()
                 TopProductMetric(
                     productId = key.first,
                     productName = key.second,
-                    revenue = productSales.sumOf { it.totalAmount },
+                    revenue = (productSales.sumOf { it.totalAmount } - prodReturns.sumOf { it.lineTotal }).coerceAtLeast(0.0),
                     cost = productSales.sumOf { it.unitWholesalePrice * it.quantitySold },
-                    profit = productSales.sumOf { it.totalProfit },
-                    unitsSold = productSales.sumOf { it.quantitySold }
+                    profit = productSales.sumOf { it.totalProfit } - prodReturns.sumOf { it.profitLossImpact },
+                    unitsSold = (productSales.sumOf { it.quantitySold } - prodReturns.sumOf { it.quantity }).coerceAtLeast(0)
                 )
             }
             .sortedByDescending { it.profit }
@@ -377,8 +457,11 @@ object FinancialReportCalculator {
     private fun buildPaymentCollections(
         debtPayments: List<DebtPaymentEntity>
     ): List<PaymentCollectionMetric> {
-        if (debtPayments.isEmpty()) return emptyList()
-        return debtPayments
+        val realPayments = debtPayments.filter {
+            !it.paymentMethod.trim().equals("RETURN", ignoreCase = true)
+        }
+        if (realPayments.isEmpty()) return emptyList()
+        return realPayments
             .groupBy { DebtPaymentMethod.fromStorageKey(it.paymentMethod) }
             .map { (method, list) ->
                 PaymentCollectionMetric(

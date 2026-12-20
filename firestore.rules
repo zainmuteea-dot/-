@@ -933,6 +933,26 @@ service cloud.firestore {
               && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
               && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.createdByUid == request.auth.uid
               && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.status == 'active'
+            ) ||
+            // Tier 2C: Cashier can adjust stockQuantity (up, down, or unchanged) ONLY atomically with a newly created active EXCHANGE sale_returns doc and matching sale doc.
+            (
+              isShopCashier(shopId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lastReturnId', 'lastSaleId', 'updatedAt'])
+              && incoming().stockQuantity >= 0
+              && ('lastReturnId' in incoming())
+              && incoming().lastReturnId is string
+              && isValidId(incoming().lastReturnId)
+              && !exists(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
+              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.createdByUid == request.auth.uid
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.status == 'active'
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.refundMethod == 'EXCHANGE'
+              && ('lastSaleId' in incoming())
+              && incoming().lastSaleId is string
+              && isValidId(incoming().lastSaleId)
+              && !exists(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
+              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.cashierUid == request.auth.uid
             )
           );
 
@@ -1028,15 +1048,24 @@ service cloud.firestore {
         allow update: if isSignedIn()
           && isValidId(shopId)
           && isValidId(invoiceId)
-          && (
-            isShopManager(shopId) ||
-            (isShopCashier(shopId) && existing().cashierUid == request.auth.uid)
-          )
           && incoming().diff(existing()).affectedKeys().hasOnly(['hasReturn', 'returnedTotal', 'lastReturnId'])
-          && incoming().hasReturn == true
           && incoming().returnedTotal is number && incoming().returnedTotal >= 0
-          && incoming().lastReturnId is string && isValidId(incoming().lastReturnId)
-          && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId));
+          && (
+            (
+              (
+                isShopManager(shopId) ||
+                (isShopCashier(shopId) && existing().cashierUid == request.auth.uid)
+              )
+              && incoming().hasReturn == true
+              && incoming().lastReturnId is string && isValidId(incoming().lastReturnId)
+              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
+            ) || (
+              isShopManager(shopId)
+              && incoming().hasReturn == false
+              && incoming().returnedTotal == 0
+              && incoming().lastReturnId == ''
+            )
+          );
 
         allow delete: if isSignedIn()
           && isValidId(shopId)
