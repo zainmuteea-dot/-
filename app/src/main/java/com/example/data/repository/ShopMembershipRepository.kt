@@ -146,24 +146,35 @@ class ShopMembershipRepository(
 
         return try {
             // 1. Check existing user_shops/{uid} mapping (CACHE FIRST to save free-tier reads)
-            val userShopSnap = runCatching {
+            val cachedUserShop = runCatching {
                 db.collection("user_shops").document(uid).get(Source.CACHE).await()
-            }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
-                db.collection("user_shops").document(uid).get(Source.SERVER).await()
-            }.getOrElse { ex ->
-                if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
-                    FirestoreErrorHandler.markQuotaExceeded()
+            }.getOrNull()?.takeIf { it.exists() }
+
+            val userShopSnap = cachedUserShop ?: run {
+                if (FirestoreErrorHandler.isQuotaExceeded.value) {
                     loadCachedSession(uid, email, displayName)?.let { cached ->
-                        Log.w(TAG, "Quota exceeded; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
+                        Log.w(TAG, "Quota exceeded flag set; resuming cached ShopSession uid=$uid")
                         return ShopResolutionState.Active(cached)
                     }
                     return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
                 }
-                loadCachedSession(uid, email, displayName)?.let { cached ->
-                    Log.w(TAG, "Offline/read error; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
-                    return ShopResolutionState.Active(cached)
+                runCatching {
+                    db.collection("user_shops").document(uid).get(Source.SERVER).await()
+                }.getOrElse { ex ->
+                    if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
+                        FirestoreErrorHandler.markQuotaExceeded()
+                        loadCachedSession(uid, email, displayName)?.let { cached ->
+                            Log.w(TAG, "Quota exceeded; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
+                            return ShopResolutionState.Active(cached)
+                        }
+                        return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
+                    }
+                    loadCachedSession(uid, email, displayName)?.let { cached ->
+                        Log.w(TAG, "Offline/read error; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
+                        return ShopResolutionState.Active(cached)
+                    }
+                    db.collection("user_shops").document(uid).get(Source.DEFAULT).await()
                 }
-                db.collection("user_shops").document(uid).get(Source.DEFAULT).await()
             }
 
             if (userShopSnap.exists()) {
@@ -303,17 +314,34 @@ class ShopMembershipRepository(
             throw e
         } catch (e: Exception) {
             FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "user_shops/$uid")
+            if (FirestoreErrorHandler.isQuotaExceededError(e)) {
+                loadCachedSession(uid, email, displayName)?.let { cached ->
+                    Log.w(TAG, "Quota exceeded in outer catch; resuming cached ShopSession uid=$uid")
+                    return ShopResolutionState.Active(cached)
+                }
+                return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
+            }
             ShopResolutionState.Error("تعذر تحميل صلاحيات المتجر: ${e.localizedMessage ?: "تحقق من الإنترنت"}")
         }
     }
 
     private suspend fun fetchPendingInvite(email: String): ShopInvite? {
-        val inviteSnap = runCatching {
-            db.collection("member_invites").document(email).get(Source.SERVER).await()
-        }.getOrElse {
+        val cachedSnap = runCatching {
+            db.collection("member_invites").document(email).get(Source.CACHE).await()
+        }.getOrNull()?.takeIf { it.exists() }
+        val inviteSnap = cachedSnap ?: run {
+            if (FirestoreErrorHandler.isQuotaExceeded.value) return null
             runCatching {
-                db.collection("member_invites").document(email).get(Source.DEFAULT).await()
-            }.getOrNull()
+                db.collection("member_invites").document(email).get(Source.SERVER).await()
+            }.onFailure {
+                if (FirestoreErrorHandler.isQuotaExceededError(it)) {
+                    FirestoreErrorHandler.markQuotaExceeded()
+                }
+            }.getOrElse {
+                runCatching {
+                    db.collection("member_invites").document(email).get(Source.DEFAULT).await()
+                }.getOrNull()
+            }
         }
         val invite = inviteSnap?.toShopInvite()
         return if (invite != null && invite.status == "pending") invite else null

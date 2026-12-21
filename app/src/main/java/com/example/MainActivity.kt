@@ -78,6 +78,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.firebase.EmailAuthHelper
+import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.firebase.FirestoreProvider
 import com.example.data.firebase.NetworkSyncMonitor
 import com.example.data.firebase.authStateFlow
@@ -401,7 +402,10 @@ private fun AuthenticatedStoreHost(
                     textAlign = TextAlign.Center
                 )
                 Button(
-                    onClick = { retryTrigger++ },
+                    onClick = {
+                        FirestoreErrorHandler.clearQuotaExceeded()
+                        retryTrigger++
+                    },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color.White),
                     modifier = Modifier
