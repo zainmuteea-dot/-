@@ -1,7 +1,9 @@
 package com.example.data.firebase
 
+import android.content.Context
 import android.util.Log
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.util.UUID
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
@@ -31,6 +34,12 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
 sealed interface EmailAuthResult {
     data class Success(val user: FirebaseUser) : EmailAuthResult
     data class Failure(val message: String) : EmailAuthResult
+}
+
+sealed interface CashierProvisionResult {
+    data object Created : CashierProvisionResult
+    data object AlreadyExists : CashierProvisionResult
+    data class Failure(val message: String) : CashierProvisionResult
 }
 
 object EmailAuthHelper {
@@ -152,6 +161,81 @@ object EmailAuthHelper {
         "ERROR_OPERATION_NOT_ALLOWED" ->
             "تسجيل الدخول بالإيميل وكلمة السر غير مفعّل في Firebase Console"
         else -> "فشل المصادقة: ${e.localizedMessage ?: e.errorCode}"
+    }
+
+    /**
+     * Provisions a new cashier email/password account using a temporary secondary FirebaseApp
+     * so the currently signed-in manager session is never interrupted or replaced.
+     * The plaintext password is never persisted or logged.
+     */
+    suspend fun provisionCashierAccount(
+        context: Context,
+        displayName: String,
+        email: String,
+        password: String
+    ): CashierProvisionResult {
+        val trimmedEmail = email.trim()
+        val trimmedName = displayName.trim()
+        if (trimmedEmail.isEmpty() || !trimmedEmail.contains("@") || !trimmedEmail.contains(".")) {
+            return CashierProvisionResult.Failure("صيغة البريد الإلكتروني غير صحيحة")
+        }
+        if (password.length < 6) {
+            return CashierProvisionResult.Failure("كلمة المرور يجب أن تكون 6 أحرف على الأقل")
+        }
+
+        val primaryApp = try {
+            FirebaseApp.getInstance()
+        } catch (e: Exception) {
+            Log.e(TAG, "Primary FirebaseApp unavailable", e)
+            return CashierProvisionResult.Failure("تعذر الوصول لخدمة المصادقة")
+        }
+
+        val tempAppName = "cashier_provision_${UUID.randomUUID()}"
+        val secondaryApp = try {
+            FirebaseApp.initializeApp(context.applicationContext, primaryApp.options, tempAppName)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize secondary FirebaseApp", e)
+            return CashierProvisionResult.Failure("تعذر تهيئة خدمة إنشاء الحساب")
+        }
+
+        return try {
+            val secondaryAuth = FirebaseAuth.getInstance(secondaryApp)
+            val result = secondaryAuth
+                .createUserWithEmailAndPassword(trimmedEmail, password)
+                .await()
+            val user = result.user
+                ?: return CashierProvisionResult.Failure("تعذر إنشاء حساب الكاشير، حاول مرة أخرى")
+            if (trimmedName.isNotEmpty()) {
+                runCatching {
+                    user.updateProfile(
+                        userProfileChangeRequest { this.displayName = trimmedName.take(80) }
+                    ).await()
+                }
+            }
+            CashierProvisionResult.Created
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseNetworkException) {
+            Log.w(TAG, "Network error during cashier account provisioning", e)
+            CashierProvisionResult.Failure("تعذر الاتصال بالإنترنت، تحقق من الشبكة وحاول مرة أخرى")
+        } catch (e: FirebaseAuthUserCollisionException) {
+            CashierProvisionResult.AlreadyExists
+        } catch (e: FirebaseAuthWeakPasswordException) {
+            CashierProvisionResult.Failure("كلمة المرور ضعيفة جداً (يجب أن تكون 6 أحرف على الأقل)")
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            CashierProvisionResult.Failure("صيغة البريد الإلكتروني غير صحيحة")
+        } catch (e: FirebaseAuthException) {
+            Log.e(TAG, "FirebaseAuthException during cashier provisioning: ${e.errorCode}", e)
+            CashierProvisionResult.Failure(mapAuthError(e))
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error during cashier provisioning", e)
+            CashierProvisionResult.Failure("حدث خطأ أثناء إنشاء حساب الكاشير: ${e.localizedMessage ?: "تحقق من الإنترنت"}")
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { FirebaseAuth.getInstance(secondaryApp).signOut() }
+                runCatching { secondaryApp.delete() }
+            }
+        }
     }
 
     suspend fun signOut() {

@@ -50,6 +50,7 @@ import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
 import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
+import com.example.data.repository.InviteCashierResult
 import com.example.data.repository.InvoiceCartRequestItem
 import com.example.data.repository.InvoiceResult
 import com.example.data.repository.ProductImageStorage
@@ -906,7 +907,12 @@ class StoreViewModel(
     // -------------------------------------------------------------------------
     // Manager-Only Team Management (Invite / Revoke / Remove Cashier)
     // -------------------------------------------------------------------------
-    fun inviteCashier(employeeEmail: String, employeeName: String, onDone: (Result<Unit>) -> Unit = {}) {
+    fun inviteCashier(
+        employeeEmail: String,
+        employeeName: String,
+        employeePassword: String = "",
+        onDone: (Result<InviteCashierResult>) -> Unit = {}
+    ) {
         if (!activeRole.canManageTeam) {
             val err = SecurityException("إدارة الموظفين متاحة للمدير فقط")
             _statusMessage.value = err.message
@@ -921,10 +927,11 @@ class StoreViewModel(
                 managerUid = shopSession.userId,
                 managerEmail = shopSession.email,
                 employeeEmail = employeeEmail,
-                employeeName = employeeName
+                employeeName = employeeName,
+                employeePassword = employeePassword
             )
             _statusMessage.value = result.fold(
-                onSuccess = { "تمت إضافة دعوة الكاشير ($employeeEmail) بنجاح — يمكنه الآن الدخول بإيميله" },
+                onSuccess = { it.statusMessage },
                 onFailure = { it.message ?: "تعذر إضافة الموظف" }
             )
             onDone(result)

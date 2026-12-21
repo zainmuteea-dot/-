@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,9 +31,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Key
@@ -88,6 +94,7 @@ import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
 import com.example.data.model.StockAdjustment
 import com.example.data.model.UserRole
+import com.example.data.repository.InviteCashierResult
 import com.example.data.repository.ResetProgress
 import com.example.data.repository.StoreDataCounts
 import com.example.ui.components.emeraldAmbientBackdrop
@@ -106,7 +113,12 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onLockDeviceClick: () -> Unit,
     onChangePersonalPin: (currentPin: String, newPin: String) -> String?,
-    onInviteCashier: (email: String, name: String, onDone: (Result<Unit>) -> Unit) -> Unit,
+    onInviteCashier: (
+        email: String,
+        name: String,
+        password: String,
+        onDone: (Result<InviteCashierResult>) -> Unit
+    ) -> Unit,
     onRevokeInvite: (email: String) -> Unit,
     onRemoveMember: (ShopMember) -> Unit,
     onSignOutAccountClick: () -> Unit,
@@ -154,8 +166,11 @@ fun SettingsScreen(
     // Invite Employee Form State
     var employeeName by remember { mutableStateOf("") }
     var employeeEmail by remember { mutableStateOf("") }
+    var employeePassword by remember { mutableStateOf("") }
+    var showEmployeePassword by remember { mutableStateOf(false) }
     var isInviting by remember { mutableStateOf(false) }
     var inviteValidationError by remember { mutableStateOf<String?>(null) }
+    var lastCreatedCredentials by remember { mutableStateOf<Pair<String, String>?>(null) }
     var memberPendingRemoval by remember { mutableStateOf<ShopMember?>(null) }
 
     // Personal Local PIN Change State
@@ -351,7 +366,7 @@ fun SettingsScreen(
                             }
 
                             Text(
-                                text = "أضف الموظف بإيميله المستقل هنا. عند تسجيل الموظف الدخول أو إنشاء حساب بنفس الإيميل على جهازه، يرتبط تلقائياً بمتجرك بصلاحية كاشير فقط (بيع وديون بدون أرباح أو حذف أو تعديل أسعار).",
+                                text = "أضف اسم الموظف وبريده الإلكتروني وكلمة المرور لإنشاء حسابه مباشرة والدخول فوراً بصلاحية كاشير فقط (بيع وديون بدون أرباح أو حذف أو تعديل أسعار). يمكنك أيضاً ترك كلمة المرور فارغة ليُنشئها الموظف بنفسه.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -385,6 +400,48 @@ fun SettingsScreen(
                                     .testTag("employee_email_input")
                             )
 
+                            OutlinedTextField(
+                                value = employeePassword,
+                                onValueChange = {
+                                    employeePassword = it
+                                    inviteValidationError = null
+                                },
+                                label = { Text("كلمة المرور للكاشير (اختياري)") },
+                                placeholder = { Text("6 أحرف أو أكثر") },
+                                supportingText = {
+                                    Text("6 أحرف على الأقل لإنشاء الحساب فوراً — لا تُحفظ كلمة المرور في قاعدة البيانات")
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showEmployeePassword) {
+                                    VisualTransformation.None
+                                } else {
+                                    PasswordVisualTransformation()
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showEmployeePassword = !showEmployeePassword },
+                                        modifier = Modifier.testTag("toggle_employee_password_visibility")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showEmployeePassword) {
+                                                Icons.Filled.VisibilityOff
+                                            } else {
+                                                Icons.Filled.Visibility
+                                            },
+                                            contentDescription = if (showEmployeePassword) {
+                                                "إخفاء كلمة المرور"
+                                            } else {
+                                                "إظهار كلمة المرور"
+                                            }
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("employee_password_input")
+                            )
+
                             if (inviteValidationError != null) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.errorContainer,
@@ -400,19 +457,123 @@ fun SettingsScreen(
                                 }
                             }
 
+                            lastCreatedCredentials?.let { (createdEmail, createdPassword) ->
+                                Surface(
+                                    color = EmeraldPrimary.copy(alpha = 0.1f),
+                                    border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.45f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cashier_credentials_created_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = EmeraldPrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "تم إنشاء حساب الكاشير بنجاح",
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontWeight = FontWeight.Bold
+                                                    ),
+                                                    color = EmeraldPrimary
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { lastCreatedCredentials = null }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "إغلاق",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "البريد: $createdEmail",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "كلمة المرور: $createdPassword",
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "انسخ البيانات الآن وسلّمها للموظف — لن تظهر كلمة المرور مرة أخرى.",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        OutlinedButton(
+                                            onClick = {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                val text = "بيانات دخول الكاشير:\nالبريد الإلكتروني: $createdEmail\nكلمة المرور: $createdPassword"
+                                                cm?.setPrimaryClip(ClipData.newPlainText("cashier_credentials", text))
+                                                onShowMessage("تم نسخ بيانات دخول الكاشير")
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.testTag("copy_cashier_credentials_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.size(6.dp))
+                                            Text("نسخ بيانات الدخول")
+                                        }
+                                    }
+                                }
+                            }
+
                             Button(
                                 onClick = {
                                     val trimmedEmail = employeeEmail.trim()
+                                    val enteredPassword = employeePassword
                                     if (!trimmedEmail.contains("@") || !trimmedEmail.contains(".")) {
                                         inviteValidationError = "أدخل بريداً إلكترونياً صحيحاً للموظف"
                                         return@Button
                                     }
+                                    if (enteredPassword.isNotEmpty() && enteredPassword.length < 6) {
+                                        inviteValidationError = "كلمة المرور يجب أن تكون 6 أحرف على الأقل"
+                                        return@Button
+                                    }
                                     isInviting = true
-                                    onInviteCashier(trimmedEmail, employeeName.trim()) { result ->
+                                    inviteValidationError = null
+                                    onInviteCashier(trimmedEmail, employeeName.trim(), enteredPassword) { result ->
                                         isInviting = false
                                         if (result.isSuccess) {
+                                            val info = result.getOrNull()
+                                            lastCreatedCredentials = if (
+                                                info?.authAccountCreated == true && enteredPassword.isNotEmpty()
+                                            ) {
+                                                info.email to enteredPassword
+                                            } else {
+                                                null
+                                            }
                                             employeeEmail = ""
                                             employeeName = ""
+                                            employeePassword = ""
+                                            showEmployeePassword = false
                                             inviteValidationError = null
                                         } else {
                                             inviteValidationError = result.exceptionOrNull()?.message

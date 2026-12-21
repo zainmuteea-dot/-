@@ -2,6 +2,8 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.data.firebase.CashierProvisionResult
+import com.example.data.firebase.EmailAuthHelper
 import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.firebase.FirestoreMappers.debtCreateMap
 import com.example.data.firebase.FirestoreMappers.debtPaymentCreateMap
@@ -29,6 +31,7 @@ import com.example.data.model.ShopMember
 import com.example.data.model.ShopResolutionState
 import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -42,11 +45,20 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
 
+data class InviteCashierResult(
+    val email: String,
+    val displayName: String,
+    val authAccountCreated: Boolean,
+    val accountAlreadyExisted: Boolean,
+    val statusMessage: String
+)
+
 class ShopMembershipRepository(
     private val db: FirebaseFirestore,
     appContext: Context? = null
 ) {
-    private val sessionPrefs = appContext?.applicationContext?.getSharedPreferences(
+    private val applicationContext: Context? = appContext?.applicationContext
+    private val sessionPrefs = applicationContext?.getSharedPreferences(
         SESSION_CACHE_PREFS,
         Context.MODE_PRIVATE
     )
@@ -705,14 +717,18 @@ class ShopMembershipRepository(
         managerUid: String,
         managerEmail: String,
         employeeEmail: String,
-        employeeName: String
-    ): Result<Unit> {
+        employeeName: String,
+        employeePassword: String = ""
+    ): Result<InviteCashierResult> {
         val normalizedEmail = employeeEmail.trim().lowercase(Locale.ROOT)
         if (!EMAIL_REGEX.matches(normalizedEmail)) {
             return Result.failure(IllegalArgumentException("صيغة البريد الإلكتروني للموظف غير صحيحة"))
         }
         if (normalizedEmail == managerEmail.trim().lowercase(Locale.ROOT)) {
             return Result.failure(IllegalArgumentException("لا يمكن دعوة بريد المدير نفسه ككاشير"))
+        }
+        if (employeePassword.isNotEmpty() && employeePassword.length < 6) {
+            return Result.failure(IllegalArgumentException("كلمة المرور يجب أن تكون 6 أحرف على الأقل"))
         }
         val cleanName = employeeName.trim().take(120).ifBlank { normalizedEmail.substringBefore("@") }
         val payload = mapOf(
@@ -735,7 +751,54 @@ class ShopMembershipRepository(
                 payload
             )
             batch.commit().await()
-            Result.success(Unit)
+
+            if (employeePassword.isEmpty()) {
+                return Result.success(
+                    InviteCashierResult(
+                        email = normalizedEmail,
+                        displayName = cleanName,
+                        authAccountCreated = false,
+                        accountAlreadyExisted = false,
+                        statusMessage = "تمت إضافة دعوة الكاشير ($normalizedEmail) بنجاح — يمكنه الآن الدخول بإيميله"
+                    )
+                )
+            }
+
+            val ctx = applicationContext ?: runCatching { FirebaseApp.getInstance().applicationContext }.getOrNull()
+                ?: return Result.failure(
+                    IllegalStateException("تم حفظ الدعوة، لكن تعذر تهيئة خدمة إنشاء كلمة المرور على هذا الجهاز.")
+                )
+
+            when (
+                val provision = EmailAuthHelper.provisionCashierAccount(
+                    context = ctx,
+                    displayName = cleanName,
+                    email = normalizedEmail,
+                    password = employeePassword
+                )
+            ) {
+                CashierProvisionResult.Created -> Result.success(
+                    InviteCashierResult(
+                        email = normalizedEmail,
+                        displayName = cleanName,
+                        authAccountCreated = true,
+                        accountAlreadyExisted = false,
+                        statusMessage = "تم إنشاء حساب الكاشير ($normalizedEmail) بنجاح — يمكنه الدخول الآن بالبريد وكلمة المرور"
+                    )
+                )
+                CashierProvisionResult.AlreadyExists -> Result.success(
+                    InviteCashierResult(
+                        email = normalizedEmail,
+                        displayName = cleanName,
+                        authAccountCreated = false,
+                        accountAlreadyExisted = true,
+                        statusMessage = "تمت إضافة دعوة ($normalizedEmail)، لكن هذا البريد مسجل مسبقاً — يمكن للموظف الدخول بكلمة مروره الحالية للانضمام لمتجرك"
+                    )
+                )
+                is CashierProvisionResult.Failure -> Result.failure(
+                    IllegalStateException("تم حفظ الدعوة، لكن تعذر إنشاء كلمة المرور: ${provision.message}")
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
