@@ -10,10 +10,21 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
-import android.util.Base64
 import android.util.Log
 import com.example.data.model.ParsedInvoiceOcrResult
 import com.example.data.model.PurchaseInvoiceCalculator
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Content
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -21,37 +32,62 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.SocketTimeoutException
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
  * Extracts structured purchase invoice items from printed or handwritten Arabic invoice photos.
- * Uses the project's existing GeminiApiClient (BuildConfig.GEMINI_API_KEY) with high-res EXIF-corrected
- * JPEG payloads and automatic transient failover (gemini-4-hydrogen LOW -> gemini-3.5-flash-lite MINIMAL).
+ * Uses Firebase AI Logic (gemini-4-hydrogen LOW -> gemini-3.5-flash-lite MINIMAL failover) with
+ * structured JSON responseSchema and EXIF-corrected bitmaps.
  */
-class PurchaseInvoiceOcrService(
-    private val geminiClient: GeminiApiClient = GeminiApiClient()
-) {
+class PurchaseInvoiceOcrService {
+
+    private val responseSchema by lazy { buildResponseSchema() }
+    private val systemInstructionContent by lazy { content { text(buildSystemInstruction()) } }
+
+    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            systemInstruction = systemInstructionContent,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = this@PurchaseInvoiceOcrService.responseSchema
+                maxOutputTokens = 8192
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryModel by lazy {
+        // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
+        createModel(modelName = PRIMARY_MODEL, level = ThinkingLevel.LOW)
+    }
+
+    private val fallbackModel by lazy {
+        createModel(modelName = FALLBACK_MODEL, level = ThinkingLevel.MINIMAL)
+    }
+
     suspend fun scanInvoice(
         context: Context,
         imageUri: Uri,
         defaultCategory: String
     ): Result<ParsedInvoiceOcrResult> = withContext(Dispatchers.IO) {
+        val bitmap = prepareInvoiceBitmap(context, imageUri)
+            ?: return@withContext Result.failure(
+                IllegalStateException("تعذر قراءة صورة الفاتورة المختارة. جرّب اختيار صورة أخرى واضحة.")
+            )
         try {
-            val jpegBytes = prepareHighResInvoiceJpeg(context, imageUri)
-                ?: return@withContext Result.failure(
-                    IllegalStateException("تعذر قراءة صورة الفاتورة المختارة. جرّب اختيار صورة أخرى واضحة.")
+            val rawJson = executeWithFallback(bitmap)
+            if (rawJson.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("لم يرجع محرك قراءة الفواتير بيانات نصية صالحة.")
                 )
-            val base64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-            val rawJson = executeWithFallback(base64)
+            }
             val parsed = PurchaseInvoiceCalculator.parseOcrJson(
                 rawJson = rawJson,
                 defaultCategory = defaultCategory
@@ -74,12 +110,14 @@ class PurchaseInvoiceOcrService(
                     e.localizedMessage ?: "تعذر قراءة صورة الفاتورة حاليًا."
                 )
             )
+        } finally {
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
         }
     }
 
-    private suspend fun executeWithFallback(imageBase64: String): String {
-        val schema = buildResponseSchema()
-        val systemInstruction = buildSystemInstruction()
+    private suspend fun executeWithFallback(bitmap: Bitmap): String {
         val userPrompt =
             "اقرأ كل سطر في فاتورة الشراء العربية (مطبوعة أو مكتوبة بخط اليد) بدقة كاملة. " +
                 "استخرج كل صنف منفصلًا كما هو دون دمج: الاسم، الكمية، الوحدة (piece للحبة، dozen للدرزن، carton للكرتون)، " +
@@ -88,50 +126,56 @@ class PurchaseInvoiceOcrService(
                 "إذا كان أي رقم أو كلمة غير واضحة أو مشطوبة أو بخط يد غير مؤكد، ضع isUncertain = true واكتب السبب بالعربية في uncertainReason. " +
                 "حوّل الأرقام العربية الهندية (٠١٢٣٤٥٦٧٨٩) إلى أرقام قياسية."
 
+        val prompt = content {
+            image(bitmap)
+            text(userPrompt)
+        }
+
+        return runWithFallback(primaryModel, fallbackModel, prompt)
+    }
+
+    private suspend fun runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        prompt: Content
+    ): String {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) {
-                geminiClient.generateStructuredJsonWithImage(
-                    modelName = PRIMARY_MODEL,
-                    thinkingLevel = PRIMARY_THINKING_LEVEL,
-                    systemInstruction = systemInstruction,
-                    userPrompt = userPrompt,
-                    imageBase64 = imageBase64,
-                    mimeType = "image/jpeg",
-                    responseSchema = schema,
-                    maxOutputTokens = 8192
-                )
-            }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { streamJson(primary, prompt) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary OCR model timed out; failing over to $FALLBACK_MODEL", e)
+            Log.w(TAG, "Primary OCR model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over to $FALLBACK_MODEL", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientFailure(e)) throw e
+            if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Primary OCR model hit transient failure; failing over to $FALLBACK_MODEL", e)
         }
 
-        return withTimeout(FALLBACK_TIMEOUT_MS) {
-            geminiClient.generateStructuredJsonWithImage(
-                modelName = FALLBACK_MODEL,
-                thinkingLevel = FALLBACK_THINKING_LEVEL,
-                systemInstruction = systemInstruction,
-                userPrompt = userPrompt,
-                imageBase64 = imageBase64,
-                mimeType = "image/jpeg",
-                responseSchema = schema,
-                maxOutputTokens = 8192
-            )
-        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { streamJson(fallback, prompt) }
     }
 
-    private fun isTransientFailure(e: Exception): Boolean {
-        if (e is SocketTimeoutException) return true
-        if (e is GeminiApiException) {
-            if (e.statusCode in listOf(400, 401, 403)) return false
-            if (e.statusCode in listOf(429, 503, 504)) return true
-            val lower = e.message.lowercase()
-            return TRANSIENT_ERROR_PHRASES.any { it in lower }
+    private suspend fun streamJson(model: GenerativeModel, prompt: Content): String {
+        val buffer = StringBuilder()
+        model.generateContentStream(prompt).collect { chunk ->
+            val delta = chunk.text
+            if (!delta.isNullOrEmpty()) {
+                buffer.append(delta)
+            }
+        }
+        return buffer.toString()
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_ERROR_PHRASES.any { phrase -> phrase in message }
         }
         return false
     }
@@ -142,44 +186,42 @@ class PurchaseInvoiceOcrService(
             "كل سطر في جدول الفاتورة يُرجع كعنصر مستقل في مصفوفة items بدون دمج أو اختصار. " +
             "لا تخمن الأرقام الغامضة دون الإشارة إليها: أي قراءة غير واضحة يجب تمييزها بـ isUncertain = true."
 
-    private fun buildResponseSchema(): JSONObject {
-        val itemProps = JSONObject()
-            .put("name", JSONObject().put("type", "STRING").put("description", "Product name in Arabic or English"))
-            .put("quantity", JSONObject().put("type", "NUMBER").put("description", "Purchased quantity as written"))
-            .put(
-                "unit",
-                JSONObject()
-                    .put("type", "STRING")
-                    .put("enum", JSONArray().put("piece").put("dozen").put("carton"))
-                    .put("description", "Purchase unit: piece, dozen, or carton")
-            )
-            .put("unitsPerPack", JSONObject().put("type", "INTEGER").put("description", "Pieces per pack: 1 for piece, 12 for dozen, or carton count"))
-            .put("unitPrice", JSONObject().put("type", "NUMBER").put("description", "Unit price written on invoice"))
-            .put("lineTotal", JSONObject().put("type", "NUMBER").put("description", "Line total written on invoice"))
-            .put("barcode", JSONObject().put("type", "STRING").put("description", "Barcode if visible, otherwise empty string"))
-            .put("isUncertain", JSONObject().put("type", "BOOLEAN").put("description", "True if handwriting or numbers are unclear or ambiguous"))
-            .put("uncertainReason", JSONObject().put("type", "STRING").put("description", "Short Arabic reason why reading is uncertain"))
+    private fun buildResponseSchema(): Schema {
+        val itemSchema = Schema.obj(
+            properties = mapOf(
+                "name" to Schema.string(description = "Product name in Arabic or English"),
+                "quantity" to Schema.double(description = "Purchased quantity as written"),
+                "unit" to Schema.enumeration(
+                    values = listOf("piece", "dozen", "carton"),
+                    description = "Purchase unit: piece, dozen, or carton"
+                ),
+                "unitsPerPack" to Schema.integer(description = "Pieces per pack: 1 for piece, 12 for dozen, or carton count"),
+                "unitPrice" to Schema.double(description = "Unit price written on invoice"),
+                "lineTotal" to Schema.double(description = "Line total written on invoice"),
+                "barcode" to Schema.string(description = "Barcode if visible, otherwise empty string"),
+                "isUncertain" to Schema.boolean(description = "True if handwriting or numbers are unclear or ambiguous"),
+                "uncertainReason" to Schema.string(description = "Short Arabic reason why reading is uncertain")
+            ),
+            optionalProperties = listOf("unitsPerPack", "barcode", "uncertainReason")
+        )
 
-        val itemSchema = JSONObject()
-            .put("type", "OBJECT")
-            .put("properties", itemProps)
-            .put(
-                "required",
-                JSONArray().put("name").put("quantity").put("unit").put("unitPrice").put("lineTotal").put("isUncertain")
-            )
-
-        val rootProps = JSONObject()
-            .put("supplierName", JSONObject().put("type", "STRING").put("description", "Supplier/store name if shown"))
-            .put("invoiceTotal", JSONObject().put("type", "NUMBER").put("nullable", true).put("description", "Grand total printed/written at bottom of invoice"))
-            .put("items", JSONObject().put("type", "ARRAY").put("items", itemSchema))
-
-        return JSONObject()
-            .put("type", "OBJECT")
-            .put("properties", rootProps)
-            .put("required", JSONArray().put("supplierName").put("items"))
+        return Schema.obj(
+            properties = mapOf(
+                "supplierName" to Schema.string(description = "Supplier/store name if shown"),
+                "invoiceTotal" to Schema.double(
+                    description = "Grand total printed/written at bottom of invoice",
+                    nullable = true
+                ),
+                "items" to Schema.array(
+                    items = itemSchema,
+                    description = "Extracted purchase invoice line items"
+                )
+            ),
+            optionalProperties = listOf("invoiceTotal")
+        )
     }
 
-    private fun prepareHighResInvoiceJpeg(context: Context, sourceUri: Uri): ByteArray? {
+    private fun prepareInvoiceBitmap(context: Context, sourceUri: Uri): Bitmap? {
         val tempFile = File(context.cacheDir, "ocr_invoice_${UUID.randomUUID()}.tmp")
         return try {
             val input = if (sourceUri.scheme.equals("file", ignoreCase = true)) {
@@ -196,32 +238,18 @@ class PurchaseInvoiceOcrService(
             if (!tempFile.exists() || tempFile.length() <= 0L) return null
 
             val decoded = decodeForOcr(tempFile) ?: return null
-            val flattened = if (decoded.hasAlpha() || decoded.config != Bitmap.Config.RGB_565) {
-                Bitmap.createBitmap(decoded.width, decoded.height, Bitmap.Config.ARGB_8888).also { bmp ->
-                    val canvas = Canvas(bmp)
-                    canvas.drawColor(Color.WHITE)
-                    canvas.drawBitmap(decoded, 0f, 0f, null)
-                }
+            if (decoded.hasAlpha() || decoded.config != Bitmap.Config.RGB_565) {
+                val flattened = Bitmap.createBitmap(decoded.width, decoded.height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(flattened)
+                canvas.drawColor(Color.WHITE)
+                canvas.drawBitmap(decoded, 0f, 0f, null)
+                if (!decoded.isRecycled) decoded.recycle()
+                flattened
             } else {
                 decoded
             }
-            try {
-                var quality = 85
-                var bytes = ByteArray(0)
-                while (quality >= 55) {
-                    val baos = ByteArrayOutputStream()
-                    flattened.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                    bytes = baos.toByteArray()
-                    if (bytes.size <= MAX_OCR_JPEG_BYTES) break
-                    quality -= 10
-                }
-                bytes.takeIf { it.isNotEmpty() }
-            } finally {
-                if (flattened !== decoded && !flattened.isRecycled) flattened.recycle()
-                if (!decoded.isRecycled) decoded.recycle()
-            }
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed preparing high-res OCR JPEG", t)
+            Log.e(TAG, "Failed preparing OCR bitmap", t)
             null
         } finally {
             runCatching { if (tempFile.exists()) tempFile.delete() }
@@ -297,13 +325,12 @@ class PurchaseInvoiceOcrService(
     companion object {
         private const val TAG = "PurchaseInvoiceOcr"
         private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-        private const val PRIMARY_THINKING_LEVEL = "LOW"
         private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-        private const val FALLBACK_THINKING_LEVEL = "MINIMAL"
-        private const val PRIMARY_TIMEOUT_MS = 35_000L
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val MAX_OCR_SIDE_PX = 1600
-        private const val MAX_OCR_JPEG_BYTES = 3 * 1024 * 1024
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
         private val TRANSIENT_ERROR_PHRASES = listOf(
             "unavailable", "overloaded", "high demand",
             "resource exhausted", "resource_exhausted",
