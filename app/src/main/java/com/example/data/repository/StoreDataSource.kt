@@ -258,6 +258,9 @@ interface StoreDataSource {
     suspend fun exportBackupJson(): Result<String> =
         Result.failure(UnsupportedOperationException("النسخ الاحتياطي غير مدعوم في هذا الوضع"))
 
+    suspend fun importBackupJson(jsonContent: String): Result<Int> =
+        Result.failure(UnsupportedOperationException("استعادة النسخة الاحتياطية متاحة لمالك المتجر فقط"))
+
     suspend fun resetAllShopData(
         onProgress: (ResetProgress) -> Unit = {}
     ): Result<StoreDataCounts> =

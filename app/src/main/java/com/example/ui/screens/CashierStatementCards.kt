@@ -20,7 +20,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
-import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -323,7 +323,7 @@ internal fun StatementOperationSaleRow(
                 ) {
                     if (isReturn) {
                         Icon(
-                            imageVector = Icons.Filled.Undo,
+                            imageVector = Icons.AutoMirrored.Filled.Undo,
                             contentDescription = null,
                             tint = AlertError,
                             modifier = Modifier.size(16.dp)

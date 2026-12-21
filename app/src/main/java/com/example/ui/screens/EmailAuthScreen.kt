@@ -43,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.firebase.EmailAuthHelper
 import com.example.data.firebase.EmailAuthResult
+import com.example.data.firebase.PasswordResetResult
 import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
@@ -84,12 +86,15 @@ fun EmailAuthScreen(
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
+    var isSendingReset by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var infoMessage by remember { mutableStateOf<String?>(null) }
 
     fun submitAuth() {
-        if (isLoading) return
+        if (isLoading || isSendingReset) return
         scope.launch {
             errorMessage = null
+            infoMessage = null
             isLoading = true
             val result = if (isRegisterMode) {
                 EmailAuthHelper.registerWithEmail(displayName, email, password)
@@ -99,6 +104,25 @@ fun EmailAuthScreen(
             isLoading = false
             if (result is EmailAuthResult.Failure) {
                 errorMessage = result.message
+            }
+        }
+    }
+
+    fun requestPasswordReset() {
+        if (isLoading || isSendingReset) return
+        scope.launch {
+            errorMessage = null
+            infoMessage = null
+            isSendingReset = true
+            val result = EmailAuthHelper.sendPasswordResetEmail(email)
+            isSendingReset = false
+            when (result) {
+                PasswordResetResult.Sent -> {
+                    infoMessage = "تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني. تحقق من صندوق الوارد أو الرسائل غير المرغوب فيها."
+                }
+                is PasswordResetResult.Failure -> {
+                    errorMessage = result.message
+                }
             }
         }
     }
@@ -210,6 +234,7 @@ fun EmailAuthScreen(
                             onClick = {
                                 isRegisterMode = false
                                 errorMessage = null
+                                infoMessage = null
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -221,6 +246,7 @@ fun EmailAuthScreen(
                             onClick = {
                                 isRegisterMode = true
                                 errorMessage = null
+                                infoMessage = null
                             },
                             modifier = Modifier
                                 .weight(1f)
@@ -338,6 +364,42 @@ fun EmailAuthScreen(
                             .fillMaxWidth()
                             .testTag("password_input")
                     )
+
+                    AnimatedVisibility(visible = !isRegisterMode) {
+                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                            TextButton(
+                                onClick = { requestPasswordReset() },
+                                enabled = !isLoading && !isSendingReset,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("forgot_password_button")
+                            ) {
+                                Text(
+                                    text = if (isSendingReset) "جاري إرسال الرابط..." else "نسيت كلمة المرور؟",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = EmeraldPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(visible = infoMessage != null) {
+                        Surface(
+                            color = EmeraldPrimary.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("email_auth_info")
+                        ) {
+                            Text(
+                                text = infoMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = EmeraldDeep,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
 
                     AnimatedVisibility(visible = errorMessage != null) {
                         Surface(

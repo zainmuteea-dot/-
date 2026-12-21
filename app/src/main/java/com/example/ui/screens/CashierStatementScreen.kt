@@ -30,7 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -544,7 +544,7 @@ fun CashierStatementScreen(
                                     }
                                     Surface(color = Color.White.copy(alpha = 0.16f), shape = RoundedCornerShape(12.dp)) {
                                         Icon(
-                                            imageVector = Icons.Filled.ReceiptLong,
+                                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                                             contentDescription = null,
                                             tint = Color.White,
                                             modifier = Modifier.padding(8.dp).size(22.dp)

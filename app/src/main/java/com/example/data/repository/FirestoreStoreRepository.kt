@@ -78,9 +78,12 @@ import com.google.firebase.auth.auth
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.CollectionReference
 import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import org.json.JSONArray
@@ -123,6 +126,42 @@ class FirestoreStoreRepository(
 
     private fun resolveProductDocId(productId: Long): String =
         productDocIds[productId] ?: productId.toString()
+
+    private suspend fun getDocCacheFirst(ref: DocumentReference): DocumentSnapshot {
+        val cached = runCatching { ref.get(Source.CACHE).await() }.getOrNull()
+        if (cached != null && cached.exists()) return cached
+        if (FirestoreErrorHandler.isQuotaExceeded.value || !isOnlineProvider()) {
+            return cached ?: ref.get(Source.CACHE).await()
+        }
+        return try {
+            ref.get(Source.SERVER).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (FirestoreErrorHandler.isQuotaExceededError(e)) {
+                FirestoreErrorHandler.markQuotaExceeded()
+            }
+            cached ?: ref.get(Source.DEFAULT).await()
+        }
+    }
+
+    private suspend fun getQueryCacheFirst(query: Query): QuerySnapshot {
+        val cached = runCatching { query.get(Source.CACHE).await() }.getOrNull()
+        if (cached != null && !cached.isEmpty) return cached
+        if (FirestoreErrorHandler.isQuotaExceeded.value || !isOnlineProvider()) {
+            return cached ?: query.get(Source.CACHE).await()
+        }
+        return try {
+            query.get(Source.SERVER).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (FirestoreErrorHandler.isQuotaExceededError(e)) {
+                FirestoreErrorHandler.markQuotaExceeded()
+            }
+            cached ?: query.get(Source.DEFAULT).await()
+        }
+    }
 
     internal fun requireUserId(): String {
         val activeUid = Firebase.auth.currentUser?.uid
@@ -920,13 +959,14 @@ class FirestoreStoreRepository(
 
         for (candidate in candidates) {
             val exists = runCatching {
-                col("products").document(candidate).get(Source.SERVER).await().exists()
+                getDocCacheFirst(col("products").document(candidate)).exists()
             }.getOrDefault(false)
             if (exists) return candidate
         }
 
-        // Fallback scan for legacy docs with non-numeric/mismatched docIds or alternate name fields
-        val allDocs = col("products").get(Source.SERVER).await().documents
+        // Fallback scan for legacy docs with non-numeric/mismatched docIds (cache-first to save reads)
+        val allDocs = runCatching { getQueryCacheFirst(col("products")).documents }
+            .getOrElse { emptyList() }
         val targetBarcode = product.barcode.trim().lowercase(Locale.ROOT)
         val targetName = product.name.trim().lowercase(Locale.ROOT)
 
@@ -2377,8 +2417,7 @@ class FirestoreStoreRepository(
                 val repLines = replacementGroups[docId].orEmpty()
                 val replacementQty = repLines.sumOf { it.quantity }
 
-                val snap = runCatching { col("products").document(docId).get(Source.SERVER).await() }
-                    .getOrElse { col("products").document(docId).get(Source.DEFAULT).await() }
+                val snap = getDocCacheFirst(col("products").document(docId))
                 if (!snap.exists()) {
                     if (replacementQty > 0) {
                         throw IllegalStateException("تعذر العثور على الصنف البديل في المخزون")
@@ -2461,11 +2500,7 @@ class FirestoreStoreRepository(
                 } else {
                     baseInvQuery.whereEqualTo("cashierUid", actorUid)
                 }
-                val invQuery = runCatching {
-                    scopedInvQuery.get(Source.SERVER).await()
-                }.getOrElse {
-                    scopedInvQuery.get(Source.DEFAULT).await()
-                }
+                val invQuery = getQueryCacheFirst(scopedInvQuery)
                 val invDoc = invQuery.documents.firstOrNull()
                 if (invDoc != null) {
                     val prevReturned = (invDoc.getDouble("returnedTotal") ?: 0.0).coerceAtLeast(0.0)
@@ -2552,8 +2587,7 @@ class FirestoreStoreRepository(
         val nowMillis = System.currentTimeMillis()
         return try {
             val retRef = col("sale_returns").document(returnId)
-            val snap = runCatching { retRef.get(Source.SERVER).await() }
-                .getOrElse { retRef.get(Source.DEFAULT).await() }
+            val snap = getDocCacheFirst(retRef)
             val existing = snap.toSaleReturnRecord()
                 ?: return Result.failure(IllegalStateException("لم يتم العثور على المرتجع"))
             if (existing.isVoided) {
@@ -2594,8 +2628,7 @@ class FirestoreStoreRepository(
             }
             for ((docId, delta) in netStockDeltaByDocId) {
                 if (delta == 0) continue
-                val prodSnap = runCatching { col("products").document(docId).get(Source.SERVER).await() }
-                    .getOrElse { col("products").document(docId).get(Source.DEFAULT).await() }
+                val prodSnap = getDocCacheFirst(col("products").document(docId))
                 if (prodSnap.exists()) {
                     val currentStock = (prodSnap.getLong("stockQuantity") ?: 0L).toInt().coerceAtLeast(0)
                     val newStock = (currentStock + delta).coerceAtLeast(0)
@@ -2629,8 +2662,7 @@ class FirestoreStoreRepository(
                 val salesQuery = col("sales")
                     .whereGreaterThanOrEqualTo("soldAt", existing.createdAtMillis - 1000L)
                     .whereLessThanOrEqualTo("soldAt", existing.createdAtMillis + 5000L)
-                val salesSnap = runCatching { salesQuery.get(Source.SERVER).await() }
-                    .getOrElse { salesQuery.get(Source.DEFAULT).await() }
+                val salesSnap = getQueryCacheFirst(salesQuery)
                 salesSnap.documents
                     .filter { it.getString("productName")?.contains(marker) == true }
                     .forEach { saleDoc ->
@@ -2644,8 +2676,7 @@ class FirestoreStoreRepository(
                 existing.debtDeductedAmount > 0.001
             ) {
                 val payQuery = col("debt_payments").whereEqualTo("referenceNumber", existing.returnNumber)
-                val paySnap = runCatching { payQuery.get(Source.SERVER).await() }
-                    .getOrElse { payQuery.get(Source.DEFAULT).await() }
+                val paySnap = getQueryCacheFirst(payQuery)
                 val matchingPayments = paySnap.documents.filter {
                     it.getString("paymentMethod").equals("RETURN", ignoreCase = true) &&
                         (it.getLong("debtId") ?: 0L) == existing.debtId
@@ -2678,13 +2709,11 @@ class FirestoreStoreRepository(
             // 5. Recompute stored invoice hasReturn / returnedTotal / lastReturnId flags
             if (existing.invoiceNumber.isNotBlank()) {
                 val invQuery = col("invoices").whereEqualTo("invoiceNumber", existing.invoiceNumber)
-                val invSnap = runCatching { invQuery.get(Source.SERVER).await() }
-                    .getOrElse { invQuery.get(Source.DEFAULT).await() }
+                val invSnap = getQueryCacheFirst(invQuery)
                 val invDoc = invSnap.documents.firstOrNull()
                 if (invDoc != null) {
                     val relatedReturnsQuery = col("sale_returns").whereEqualTo("invoiceNumber", existing.invoiceNumber)
-                    val relatedSnap = runCatching { relatedReturnsQuery.get(Source.SERVER).await() }
-                        .getOrElse { relatedReturnsQuery.get(Source.DEFAULT).await() }
+                    val relatedSnap = getQueryCacheFirst(relatedReturnsQuery)
                     val remainingActive = relatedSnap.documents
                         .mapNotNull { it.toSaleReturnRecord() }
                         .filter { it.id != returnId && it.isActive }
@@ -2767,18 +2796,26 @@ class FirestoreStoreRepository(
         }
         val path = "shops/$shopId/products"
         return try {
-            val prodSnap = if (isOnlineProvider()) {
+            val prodSnap = if (isOnlineProvider() && !FirestoreErrorHandler.isQuotaExceeded.value) {
                 runCatching { col("products").get(Source.SERVER).await() }
-                    .getOrElse { col("products").get(Source.DEFAULT).await() }
+                    .onFailure { if (FirestoreErrorHandler.isQuotaExceededError(it)) FirestoreErrorHandler.markQuotaExceeded() }
+                    .getOrElse { col("products").get(Source.CACHE).await() }
             } else {
-                col("products").get(Source.DEFAULT).await()
+                col("products").get(Source.CACHE).await()
             }
 
             val costsMap = run {
                 val costSnap = runCatching {
-                    if (isOnlineProvider()) col("product_costs").get(Source.SERVER).await()
-                    else col("product_costs").get(Source.DEFAULT).await()
-                }.getOrNull()
+                    if (isOnlineProvider() && !FirestoreErrorHandler.isQuotaExceeded.value) {
+                        col("product_costs").get(Source.SERVER).await()
+                    } else {
+                        col("product_costs").get(Source.CACHE).await()
+                    }
+                }.onFailure {
+                    if (FirestoreErrorHandler.isQuotaExceededError(it)) FirestoreErrorHandler.markQuotaExceeded()
+                }.getOrElse {
+                    runCatching { col("product_costs").get(Source.CACHE).await() }.getOrNull()
+                }
                 val m = HashMap<String, Double>()
                 costSnap?.documents?.forEach { d ->
                     val c = d.toProductCostValue()
@@ -2809,18 +2846,17 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/products"
         return try {
             // Check persistent cloud guard FIRST — never resurrect deleted or post-reset products from local Room!
-            val shopSnap = if (isOnlineProvider()) {
-                runCatching { shopRoot().get(Source.SERVER).await() }
-                    .getOrElse { shopRoot().get(Source.DEFAULT).await() }
-            } else {
+            if (!isOnlineProvider() || FirestoreErrorHandler.isQuotaExceeded.value) {
                 return Result.success(0)
             }
+            // Check persistent cloud guard CACHE-FIRST — never burn server reads after migration or reset!
+            val shopSnap = getDocCacheFirst(shopRoot())
             if (shopSnap.getBoolean("legacyMigrationDone") == true || shopSnap.getTimestamp("lastResetAt") != null) {
                 return Result.success(0)
             }
 
             // Safely backfill missing optional fields on existing cloud product docs (one-time)
-            val serverDocs = col("products").get(Source.SERVER).await().documents
+            val serverDocs = getQueryCacheFirst(col("products")).documents
             var updatedCount = 0
             for (doc in serverDocs) {
                 val updates = linkedMapOf<String, Any>()
@@ -2935,12 +2971,10 @@ class FirestoreStoreRepository(
         }
         val path = "shops/$shopId/products"
         return try {
-            val snap = if (isOnlineProvider()) {
-                runCatching { col("products").get(Source.SERVER).await() }
-                    .getOrElse { col("products").get(Source.DEFAULT).await() }
-            } else {
+            if (!isOnlineProvider() || FirestoreErrorHandler.isQuotaExceeded.value) {
                 return Result.success(0)
             }
+            val snap = getQueryCacheFirst(col("products"))
             var migratedCount = 0
             for (doc in snap.documents) {
                 val existingBase64 = doc.getString("imageBase64").orEmpty().trim()
@@ -3029,11 +3063,12 @@ class FirestoreStoreRepository(
             }
             val dataObj = JSONObject()
             for (name in collections) {
-                val snap = if (isOnlineProvider()) {
+                val snap = if (isOnlineProvider() && !FirestoreErrorHandler.isQuotaExceeded.value) {
                     runCatching { col(name).get(Source.SERVER).await() }
-                        .getOrElse { col(name).get(Source.DEFAULT).await() }
+                        .onFailure { if (FirestoreErrorHandler.isQuotaExceededError(it)) FirestoreErrorHandler.markQuotaExceeded() }
+                        .getOrElse { col(name).get(Source.CACHE).await() }
                 } else {
-                    col(name).get(Source.DEFAULT).await()
+                    col(name).get(Source.CACHE).await()
                 }
                 val arr = JSONArray()
                 snap.documents.forEach { doc ->
@@ -3068,6 +3103,116 @@ class FirestoreStoreRepository(
         }
         is Boolean, is Number, is String -> value
         else -> value.toString()
+    }
+
+    override suspend fun importBackupJson(jsonContent: String): Result<Int> {
+        try {
+            requireOwner("استعادة النسخة الاحتياطية")
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val trimmed = jsonContent.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("ملف النسخة الاحتياطية فارغ"))
+        }
+        val allowedCollections = listOf(
+            "categories",
+            "products",
+            "product_costs",
+            "suppliers",
+            "supplier_debts",
+            "supplier_payments",
+            "purchase_invoices",
+            "sales",
+            "invoices",
+            "sale_returns",
+            "cash_handovers",
+            "closed_cashier_statements",
+            "debts",
+            "debt_payments",
+            "inventory_reconciliations",
+            "stock_adjustments"
+        )
+        val validDocIdRegex = Regex("^[a-zA-Z0-9_\\-]+$")
+        val timestampKeys = setOf("createdAt", "updatedAt", "lastResetAt")
+
+        return try {
+            val root = JSONObject(trimmed)
+            val dataObj = root.optJSONObject("collections")
+                ?: return Result.failure(IllegalArgumentException("صيغة ملف النسخة الاحتياطية غير صالحة"))
+
+            val nowMillis = System.currentTimeMillis()
+            val pendingWrites = mutableListOf<Pair<DocumentReference, Map<String, Any?>>>()
+
+            for (name in allowedCollections) {
+                val arr = dataObj.optJSONArray(name) ?: continue
+                for (i in 0 until arr.length()) {
+                    val docJson = arr.optJSONObject(i) ?: continue
+                    val docId = docJson.optString("_id").trim()
+                    if (!validDocIdRegex.matches(docId)) continue
+                    val map = linkedMapOf<String, Any?>()
+                    val keys = docJson.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (key == "_id") continue
+                        val rawValue = docJson.opt(key)
+                        map[key] = if (key in timestampKeys && rawValue is Number) {
+                            Timestamp(Date(rawValue.toLong().coerceAtMost(nowMillis)))
+                        } else {
+                            fromJsonValue(rawValue)
+                        }
+                    }
+                    if (map.isNotEmpty()) {
+                        pendingWrites.add(col(name).document(docId) to map)
+                    }
+                }
+            }
+
+            if (pendingWrites.isEmpty()) {
+                return Result.failure(IllegalArgumentException("لا توجد سجلات صالحة للاستعادة في هذا الملف"))
+            }
+
+            val chunkSize = 350
+            for (chunk in pendingWrites.chunked(chunkSize)) {
+                val batch = db.batch()
+                chunk.forEach { (ref, payload) ->
+                    batch.set(ref, payload)
+                }
+                batch.commit().await()
+            }
+            markPending(false)
+            Result.success(pendingWrites.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: org.json.JSONException) {
+            Result.failure(IllegalArgumentException("ملف JSON تالف أو غير صالح: ${e.localizedMessage}"))
+        } catch (e: Exception) {
+            FirestoreErrorHandler.handleFirestoreError(e, OperationType.WRITE, "shops/$shopId")
+            Result.failure(
+                IllegalStateException("تعذر استعادة النسخة الاحتياطية: ${e.localizedMessage ?: "خطأ غير معروف"}", e)
+            )
+        }
+    }
+
+    private fun fromJsonValue(value: Any?): Any? = when (value) {
+        null, JSONObject.NULL -> null
+        is JSONObject -> {
+            val out = linkedMapOf<String, Any?>()
+            val keys = value.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                out[k] = fromJsonValue(value.opt(k))
+            }
+            out
+        }
+        is JSONArray -> {
+            val list = ArrayList<Any?>(value.length())
+            for (i in 0 until value.length()) {
+                list.add(fromJsonValue(value.opt(i)))
+            }
+            list
+        }
+        else -> value
     }
 
     override suspend fun resetAllShopData(
@@ -3122,26 +3267,19 @@ class FirestoreStoreRepository(
             ).await()
 
             productDocIds.clear()
+            latestBarcodesByDocId.clear()
             latestCostsByDocId.clear()
             latestCostsByNumericId.clear()
 
             onProgress(
                 ResetProgress(
-                    stepLabel = "التحقق من تصفير جميع السجلات",
+                    stepLabel = "اكتمل تصفير جميع السجلات بنجاح",
                     completedCollections = targets.size,
                     totalCollections = targets.size
                 )
             )
-            val remaining = StoreDataCounts(
-                products = col("products").get(Source.SERVER).await().size(),
-                invoices = col("invoices").get(Source.SERVER).await().size(),
-                sales = col("sales").get(Source.SERVER).await().size(),
-                purchases = col("supplier_debts").get(Source.SERVER).await().size() +
-                    col("suppliers").get(Source.SERVER).await().size(),
-                debts = col("debts").get(Source.SERVER).await().size(),
-                shifts = col("cash_handovers").get(Source.SERVER).await().size()
-            )
-            Result.success(remaining)
+            // deleteCollectionInBatches already drained every target collection on the server until empty.
+            Result.success(StoreDataCounts())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

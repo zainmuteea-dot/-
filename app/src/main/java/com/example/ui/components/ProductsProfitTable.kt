@@ -186,14 +186,14 @@ fun ProductsProfitTable(
                     }
 
                     Row(
-                        modifier = Modifier.width(92.dp),
+                        modifier = Modifier.width(96.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
                             onClick = { onSellClick(product) },
                             enabled = product.stockQuantity > 0,
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PointOfSale,
@@ -203,7 +203,7 @@ fun ProductsProfitTable(
                         }
                         IconButton(
                             onClick = { onEditClick(product) },
-                            modifier = Modifier.size(44.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Edit,

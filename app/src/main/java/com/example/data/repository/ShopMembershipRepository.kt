@@ -682,11 +682,19 @@ class ShopMembershipRepository(
                         .sortedWith(compareBy<ShopMember> { it.role != UserRole.MANAGER }.thenBy { it.email })
                 )
             } else if (!FirestoreErrorHandler.isQuotaExceeded.value) {
-                val server = colRef.limit(50).get(Source.SERVER).await()
-                emit(
-                    server.documents.mapNotNull { it.toShopMember() }
-                        .sortedWith(compareBy<ShopMember> { it.role != UserRole.MANAGER }.thenBy { it.email })
-                )
+                val server = runCatching { colRef.limit(50).get(Source.SERVER).await() }
+                    .onFailure {
+                        if (FirestoreErrorHandler.isQuotaExceededError(it)) {
+                            FirestoreErrorHandler.markQuotaExceeded()
+                        }
+                    }
+                    .getOrNull()
+                if (server != null) {
+                    emit(
+                        server.documents.mapNotNull { it.toShopMember() }
+                            .sortedWith(compareBy<ShopMember> { it.role != UserRole.MANAGER }.thenBy { it.email })
+                    )
+                }
             }
         }
     }
@@ -702,11 +710,19 @@ class ShopMembershipRepository(
                         .sortedByDescending { it.createdAtMillis }
                 )
             } else if (!FirestoreErrorHandler.isQuotaExceeded.value) {
-                val server = colRef.limit(50).get(Source.SERVER).await()
-                emit(
-                    server.documents.mapNotNull { it.toShopInvite() }
-                        .sortedByDescending { it.createdAtMillis }
-                )
+                val server = runCatching { colRef.limit(50).get(Source.SERVER).await() }
+                    .onFailure {
+                        if (FirestoreErrorHandler.isQuotaExceededError(it)) {
+                            FirestoreErrorHandler.markQuotaExceeded()
+                        }
+                    }
+                    .getOrNull()
+                if (server != null) {
+                    emit(
+                        server.documents.mapNotNull { it.toShopInvite() }
+                            .sortedByDescending { it.createdAtMillis }
+                    )
+                }
             }
         }
     }

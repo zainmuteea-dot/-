@@ -42,6 +42,11 @@ sealed interface CashierProvisionResult {
     data class Failure(val message: String) : CashierProvisionResult
 }
 
+sealed interface PasswordResetResult {
+    data object Sent : PasswordResetResult
+    data class Failure(val message: String) : PasswordResetResult
+}
+
 object EmailAuthHelper {
     private const val TAG = "EmailAuthHelper"
 
@@ -235,6 +240,35 @@ object EmailAuthHelper {
                 runCatching { FirebaseAuth.getInstance(secondaryApp).signOut() }
                 runCatching { secondaryApp.delete() }
             }
+        }
+    }
+
+    suspend fun sendPasswordResetEmail(email: String): PasswordResetResult {
+        val trimmedEmail = email.trim()
+        if (trimmedEmail.isEmpty()) {
+            return PasswordResetResult.Failure("يرجى إدخال البريد الإلكتروني أولاً")
+        }
+        if (!trimmedEmail.contains("@") || !trimmedEmail.contains(".")) {
+            return PasswordResetResult.Failure("صيغة البريد الإلكتروني غير صحيحة")
+        }
+        return try {
+            Firebase.auth.sendPasswordResetEmail(trimmedEmail).await()
+            PasswordResetResult.Sent
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseNetworkException) {
+            Log.w(TAG, "Network error during password reset", e)
+            PasswordResetResult.Failure("تعذر الاتصال بالإنترنت، تحقق من الشبكة وحاول مرة أخرى")
+        } catch (e: FirebaseAuthInvalidUserException) {
+            PasswordResetResult.Failure("لا يوجد حساب مسجل بهذا البريد الإلكتروني")
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            PasswordResetResult.Failure("صيغة البريد الإلكتروني غير صحيحة")
+        } catch (e: FirebaseAuthException) {
+            Log.e(TAG, "FirebaseAuthException during password reset: ${e.errorCode}", e)
+            PasswordResetResult.Failure(mapAuthError(e))
+        } catch (e: Exception) {
+            Log.e(TAG, "Unexpected error during password reset", e)
+            PasswordResetResult.Failure("تعذر إرسال رابط إعادة التعيين: ${e.localizedMessage ?: "تحقق من الإنترنت"}")
         }
     }
 

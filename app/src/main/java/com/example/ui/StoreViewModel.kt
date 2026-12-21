@@ -1459,6 +1459,23 @@ class StoreViewModel(
         }
     }
 
+    fun importBackupJson(jsonContent: String, onResult: (Result<Int>) -> Unit) {
+        if (!isOwner) {
+            val err = SecurityException("استعادة النسخة الاحتياطية متاحة لمالك المتجر فقط")
+            _statusMessage.value = err.message
+            onResult(Result.failure(err))
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.importBackupJson(jsonContent)
+            result.fold(
+                onSuccess = { count -> _statusMessage.value = "تمت استعادة $count سجل من النسخة الاحتياطية بنجاح" },
+                onFailure = { err -> _statusMessage.value = err.message ?: "تعذر استعادة النسخة الاحتياطية" }
+            )
+            onResult(result)
+        }
+    }
+
     fun resetAllShopData(onResult: (Result<StoreDataCounts>) -> Unit) {
         if (!isOwner) {
             val err = SecurityException("تصفير البيانات متاح لمالك المتجر فقط")

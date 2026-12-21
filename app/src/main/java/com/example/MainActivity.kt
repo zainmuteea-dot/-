@@ -36,7 +36,7 @@ import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Button
@@ -333,7 +333,7 @@ private fun AuthenticatedStoreHost(
                     onClick = { scope.launch { EmailAuthHelper.signOut() } },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.Filled.Logout, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = WarningAmber, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.size(6.dp))
                     Text("تسجيل الخروج", color = WarningAmber)
                 }
@@ -878,6 +878,7 @@ fun AlmasnaaStoreApp(
                     isResettingData = isResettingData,
                     resetProgress = resetProgress,
                     onExportBackupJson = viewModel::exportBackupJson,
+                    onImportBackupJson = viewModel::importBackupJson,
                     onResetAllData = viewModel::resetAllShopData,
                     stockAdjustments = uiState.stockAdjustments,
                     onShowMessage = viewModel::showStatusMessage

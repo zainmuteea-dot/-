@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -73,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +90,8 @@ import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.data.firebase.EmailAuthHelper
+import com.example.data.firebase.PasswordResetResult
 import com.example.data.model.CloudSyncStatus
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
@@ -101,6 +105,8 @@ import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.theme.AlertError
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.WarningAmber
+import kotlinx.coroutines.launch
+import org.json.JSONObject
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -127,6 +133,7 @@ fun SettingsScreen(
     isResettingData: Boolean = false,
     resetProgress: ResetProgress? = null,
     onExportBackupJson: ((Result<String>) -> Unit) -> Unit = {},
+    onImportBackupJson: (jsonContent: String, onResult: (Result<Int>) -> Unit) -> Unit = { _, _ -> },
     onResetAllData: ((Result<StoreDataCounts>) -> Unit) -> Unit = {},
     stockAdjustments: List<StockAdjustment> = emptyList(),
     onShowMessage: (String) -> Unit = {},
@@ -135,12 +142,17 @@ fun SettingsScreen(
     BackHandler(enabled = !isResettingData) { onBackClick() }
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val activeRole = shopSession.role
     var showResetDialog by remember { mutableStateOf(false) }
     var showStockAuditDialog by remember { mutableStateOf(false) }
     var resetConfirmText by remember { mutableStateOf("") }
     var isExportingBackup by remember { mutableStateOf(false) }
+    var isImportingBackup by remember { mutableStateOf(false) }
     var pendingBackupJson by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreJson by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreSummary by remember { mutableStateOf<String?>(null) }
+    var resettingEmail by remember { mutableStateOf<String?>(null) }
 
     val createBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -161,6 +173,32 @@ fun SettingsScreen(
             onShowMessage("فشل حفظ النسخة الاحتياطية: ${err.localizedMessage ?: "خطأ غير معروف"}")
         }
         isExportingBackup = false
+    }
+
+    val openBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val content = context.contentResolver.openInputStream(uri)?.use { stream ->
+                stream.bufferedReader(Charsets.UTF_8).readText()
+            } ?: error("تعذر قراءة الملف المختار")
+            val root = JSONObject(content)
+            val cols = root.optJSONObject("collections")
+                ?: error("صيغة ملف النسخة الاحتياطية غير صالحة")
+            var totalRecords = 0
+            val keys = cols.keys()
+            while (keys.hasNext()) {
+                totalRecords += cols.optJSONArray(keys.next())?.length() ?: 0
+            }
+            if (totalRecords <= 0) error("الملف لا يحتوي على أي سجلات للاستعادة")
+            pendingRestoreJson = content
+            pendingRestoreSummary = "سيتم استعادة $totalRecords سجل من ملف النسخة الاحتياطية (تُحدّث السجلات المطابقة وتُضاف المفقودة دون مسح حسابات الموظفين)."
+        }.onFailure { err ->
+            pendingRestoreJson = null
+            pendingRestoreSummary = null
+            onShowMessage(err.localizedMessage ?: "تعذر فتح ملف النسخة الاحتياطية")
+        }
     }
 
     // Invite Employee Form State
@@ -681,17 +719,45 @@ fun SettingsScreen(
                                             }
 
                                             if (member.role != UserRole.MANAGER && member.uid != shopSession.userId) {
-                                                IconButton(
-                                                    onClick = { memberPendingRemoval = member },
-                                                    modifier = Modifier
-                                                        .size(48.dp)
-                                                        .testTag("remove_member_${member.uid}")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.DeleteOutline,
-                                                        contentDescription = "إزالة الموظف",
-                                                        tint = AlertError
-                                                    )
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (resettingEmail != null) return@IconButton
+                                                            resettingEmail = member.email
+                                                            scope.launch {
+                                                                val res = EmailAuthHelper.sendPasswordResetEmail(member.email)
+                                                                resettingEmail = null
+                                                                when (res) {
+                                                                    PasswordResetResult.Sent ->
+                                                                        onShowMessage("تم إرسال رابط إعادة تعيين كلمة المرور إلى ${member.email}")
+                                                                    is PasswordResetResult.Failure ->
+                                                                        onShowMessage(res.message)
+                                                                }
+                                                            }
+                                                        },
+                                                        enabled = resettingEmail == null,
+                                                        modifier = Modifier
+                                                            .size(48.dp)
+                                                            .testTag("reset_password_member_${member.uid}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Key,
+                                                            contentDescription = "إرسال رابط إعادة تعيين كلمة المرور",
+                                                            tint = EmeraldPrimary
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { memberPendingRemoval = member },
+                                                        modifier = Modifier
+                                                            .size(48.dp)
+                                                            .testTag("remove_member_${member.uid}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.DeleteOutline,
+                                                            contentDescription = "إزالة الموظف",
+                                                            tint = AlertError
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -736,17 +802,45 @@ fun SettingsScreen(
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                             }
-                                            TextButton(
-                                                onClick = { onRevokeInvite(invite.email) },
-                                                modifier = Modifier
-                                                    .heightIn(min = 48.dp)
-                                                    .testTag("revoke_invite_${invite.email}")
-                                            ) {
-                                                Text(
-                                                    text = "إلغاء",
-                                                    color = AlertError,
-                                                    fontWeight = FontWeight.Bold
-                                                )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                IconButton(
+                                                    onClick = {
+                                                        if (resettingEmail != null) return@IconButton
+                                                        resettingEmail = invite.email
+                                                        scope.launch {
+                                                            val res = EmailAuthHelper.sendPasswordResetEmail(invite.email)
+                                                            resettingEmail = null
+                                                            when (res) {
+                                                                PasswordResetResult.Sent ->
+                                                                    onShowMessage("تم إرسال رابط إعادة تعيين كلمة المرور إلى ${invite.email}")
+                                                                is PasswordResetResult.Failure ->
+                                                                    onShowMessage(res.message)
+                                                            }
+                                                        }
+                                                    },
+                                                    enabled = resettingEmail == null,
+                                                    modifier = Modifier
+                                                        .size(48.dp)
+                                                        .testTag("reset_password_invite_${invite.email}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Key,
+                                                        contentDescription = "إرسال رابط إعادة تعيين كلمة المرور",
+                                                        tint = EmeraldPrimary
+                                                    )
+                                                }
+                                                TextButton(
+                                                    onClick = { onRevokeInvite(invite.email) },
+                                                    modifier = Modifier
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("revoke_invite_${invite.email}")
+                                                ) {
+                                                    Text(
+                                                        text = "إلغاء",
+                                                        color = AlertError,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1053,6 +1147,98 @@ fun SettingsScreen(
                     }
                 }
 
+                // Strictly Owner-Only Backup & Restore Card
+                if (isOwner && activeRole == UserRole.MANAGER && shopSession.userId == shopSession.shopId) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, EmeraldPrimary.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_restore_card")
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(18.dp)
+                        ) {
+                            Text(
+                                text = "النسخ الاحتياطي والاستعادة",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "احفظ نسخة JSON كاملة من بيانات المتجر أو استعدها عند الحاجة (لا تتأثر حسابات الموظفين أو الصلاحيات).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    if (isExportingBackup || isImportingBackup || isResettingData) return@OutlinedButton
+                                    isExportingBackup = true
+                                    onExportBackupJson { result ->
+                                        result.fold(
+                                            onSuccess = { json ->
+                                                pendingBackupJson = json
+                                                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                                                createBackupLauncher.launch("shop_backup_$stamp.json")
+                                            },
+                                            onFailure = { err ->
+                                                isExportingBackup = false
+                                                onShowMessage(err.message ?: "تعذر تصدير النسخة الاحتياطية")
+                                            }
+                                        )
+                                    }
+                                },
+                                enabled = !isExportingBackup && !isImportingBackup && !isResettingData,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("standalone_export_backup_button")
+                            ) {
+                                if (isExportingBackup) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                } else {
+                                    Icon(imageVector = Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(
+                                    text = if (isExportingBackup) "جاري تجهيز النسخة..." else "تصدير نسخة احتياطية JSON",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Button(
+                                onClick = {
+                                    if (isExportingBackup || isImportingBackup || isResettingData) return@Button
+                                    openBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                enabled = !isExportingBackup && !isImportingBackup && !isResettingData,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = EmeraldPrimary,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("import_backup_json_button")
+                            ) {
+                                if (isImportingBackup) {
+                                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                                } else {
+                                    Icon(imageVector = Icons.Filled.Upload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(modifier = Modifier.size(8.dp))
+                                Text(
+                                    text = if (isImportingBackup) "جاري استعادة البيانات..." else "استعادة من نسخة احتياطية JSON",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Strictly Owner-Only Danger Zone (NEVER rendered for Cashiers or non-owner accounts)
                 if (isOwner && activeRole == UserRole.MANAGER && shopSession.userId == shopSession.shopId) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1139,6 +1325,68 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
+    }
+
+    if (pendingRestoreJson != null && pendingRestoreSummary != null) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!isImportingBackup) {
+                    pendingRestoreJson = null
+                    pendingRestoreSummary = null
+                }
+            },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Upload,
+                    contentDescription = null,
+                    tint = EmeraldPrimary
+                )
+            },
+            title = {
+                Text(
+                    text = "تأكيد استعادة النسخة الاحتياطية",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = pendingRestoreSummary.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val content = pendingRestoreJson ?: return@Button
+                        isImportingBackup = true
+                        onImportBackupJson(content) {
+                            isImportingBackup = false
+                            pendingRestoreJson = null
+                            pendingRestoreSummary = null
+                        }
+                    },
+                    enabled = !isImportingBackup,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EmeraldPrimary,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_restore_backup_button")
+                ) {
+                    Text(if (isImportingBackup) "جاري الاستعادة..." else "نعم، استعادة الآن")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingRestoreJson = null
+                        pendingRestoreSummary = null
+                    },
+                    enabled = !isImportingBackup
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 
     if (showResetDialog && isOwner && activeRole == UserRole.MANAGER && shopSession.userId == shopSession.shopId) {
