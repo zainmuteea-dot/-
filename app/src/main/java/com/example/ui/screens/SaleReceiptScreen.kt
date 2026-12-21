@@ -67,6 +67,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.InvoiceWithItems
 import com.example.data.local.ProductEntity
 import com.example.data.model.ProductCategory
+import com.example.data.model.SaleReturnCalculator
+import com.example.data.model.SaleReturnRecord
 import com.example.ui.components.ProductThumbnail
 import com.example.ui.theme.BrandBackground
 import com.example.ui.theme.BrandBlue
@@ -88,6 +90,7 @@ fun SaleReceiptScreen(
     invoiceWithItems: InvoiceWithItems,
     shopName: String,
     productsById: Map<Long, ProductEntity>,
+    saleReturns: List<SaleReturnRecord> = emptyList(),
     onClose: () -> Unit,
     onStatusMessage: (String) -> Unit
 ) {
@@ -100,6 +103,12 @@ fun SaleReceiptScreen(
     val displayShop = shopName.ifBlank { "متجر المصنعة" }
     val receiptCode = invoice.invoiceNumber.ifBlank { "INV-${invoice.id}" }
     val isDebt = invoice.paymentMethod.equals("DEBT", ignoreCase = true)
+    val hasActiveReturn = remember(invoice.id, saleReturns) {
+        SaleReturnCalculator.invoiceHasActiveReturn(invoice.id, saleReturns)
+    }
+    val returnedTotal = remember(invoice.id, saleReturns) {
+        SaleReturnCalculator.returnedTotalForInvoice(invoice.id, saleReturns)
+    }
 
     var isSavingPdf by remember { mutableStateOf(false) }
     var isSharingImage by remember { mutableStateOf(false) }
@@ -296,6 +305,38 @@ fun SaleReceiptScreen(
                                                 color = BrandNavy,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (hasActiveReturn) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = com.example.ui.theme.InvoiceMismatchRedBg,
+                                    border = BorderStroke(1.dp, com.example.ui.theme.InvoiceMismatchRedBorder),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("receipt_has_return_badge")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "فيها مرتجع",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = com.example.ui.theme.InvoiceMismatchRedInk
+                                        )
+                                        if (returnedTotal > 0.001) {
+                                            Text(
+                                                text = "المرتجع: ${FormatUtils.formatCurrency(returnedTotal)}",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = com.example.ui.theme.InvoiceMismatchRedInk
                                             )
                                         }
                                     }

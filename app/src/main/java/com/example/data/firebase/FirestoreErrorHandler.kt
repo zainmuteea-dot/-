@@ -3,6 +3,10 @@ package com.example.data.firebase
 import android.util.Log
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,12 +21,49 @@ enum class OperationType(val value: String) {
 
 object FirestoreErrorHandler {
     private const val TAG = "FirestoreError"
+    const val QUOTA_EXCEEDED_MESSAGE_AR = "تم تجاوز الحد اليومي المجاني، حاول لاحقاً"
+
+    private val _isQuotaExceeded = MutableStateFlow(false)
+    val isQuotaExceeded: StateFlow<Boolean> = _isQuotaExceeded.asStateFlow()
+
+    fun isQuotaExceededError(throwable: Throwable?): Boolean {
+        var current: Throwable? = throwable
+        var depth = 0
+        while (current != null && depth < 6) {
+            if (current is FirebaseFirestoreException &&
+                current.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED
+            ) {
+                return true
+            }
+            val msg = current.message.orEmpty()
+            if (msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                msg.contains("Quota limit exceeded", ignoreCase = true) ||
+                msg.contains("quota exceeded", ignoreCase = true)
+            ) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
+    }
+
+    fun markQuotaExceeded() {
+        _isQuotaExceeded.value = true
+    }
+
+    fun clearQuotaExceeded() {
+        _isQuotaExceeded.value = false
+    }
 
     fun handleFirestoreError(
         exception: Exception,
         operationType: OperationType,
         path: String?
     ) {
+        if (isQuotaExceededError(exception)) {
+            markQuotaExceeded()
+        }
         val currentUser = Firebase.auth.currentUser
         val providerArray = JSONArray()
         currentUser?.providerData?.forEach { info ->
@@ -40,6 +81,7 @@ object FirestoreErrorHandler {
             put("error", exception.message ?: exception.toString())
             put("operationType", operationType.value)
             put("path", path ?: JSONObject.NULL)
+            put("quotaExceeded", isQuotaExceededError(exception))
             put(
                 "authInfo",
                 JSONObject().apply {

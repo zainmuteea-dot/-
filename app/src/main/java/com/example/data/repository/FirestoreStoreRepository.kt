@@ -112,6 +112,7 @@ class FirestoreStoreRepository(
 ) : StoreDataSource {
     private val idCounter = AtomicLong(1L)
     private val productDocIds = ConcurrentHashMap<Long, String>()
+    private val latestBarcodesByDocId = ConcurrentHashMap<String, Pair<String, String>>() // docId -> (barcode, name)
     private val latestCostsByDocId = ConcurrentHashMap<String, Double>()
     private val latestCostsByNumericId = ConcurrentHashMap<Long, Double>()
 
@@ -168,12 +169,20 @@ class FirestoreStoreRepository(
         documents: List<com.google.firebase.firestore.DocumentSnapshot>,
         costsByDocId: Map<String, Double>
     ): List<ProductEntity> {
-        return documents.mapNotNull { doc ->
+        val freshBarcodes = HashMap<String, Pair<String, String>>(documents.size)
+        val parsed = documents.mapNotNull { doc ->
             val legacyCost = costsByDocId[doc.id] ?: latestCostsByDocId[doc.id]
             doc.toProductEntity(wholesalePriceOverride = legacyCost)?.also { entity ->
                 productDocIds[entity.id] = doc.id
+                val cleanBc = entity.barcode.trim()
+                if (cleanBc.isNotEmpty()) {
+                    freshBarcodes[doc.id] = cleanBc to entity.name
+                }
             }
         }.sortedBy { it.name.lowercase(Locale.getDefault()) }
+        latestBarcodesByDocId.clear()
+        latestBarcodesByDocId.putAll(freshBarcodes)
+        return parsed
     }
 
     // -------------------------------------------------------------------------
@@ -396,9 +405,12 @@ class FirestoreStoreRepository(
         }
         val path = "shops/$shopId/categories"
         return try {
-            val existing = col("categories").get().await()
-                .documents.mapNotNull { it.toShopCategory() }
-                .firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
+            val categoriesSnap = runCatching { col("categories").get(Source.CACHE).await() }
+                .getOrNull()?.takeIf { !it.isEmpty }
+                ?: runCatching { col("categories").get(Source.DEFAULT).await() }.getOrNull()
+            val existing = categoriesSnap?.documents
+                ?.mapNotNull { it.toShopCategory() }
+                ?.firstOrNull { it.name.equals(cleanName, ignoreCase = true) }
             if (existing != null) {
                 return Result.success(existing)
             }
@@ -425,11 +437,29 @@ class FirestoreStoreRepository(
     private suspend fun checkDuplicateBarcode(barcode: String, excludeDocId: String? = null) {
         val cleanBarcode = barcode.trim()
         if (cleanBarcode.isEmpty()) return
-        val matches = col("products")
-            .whereEqualTo("barcode", cleanBarcode)
-            .get()
-            .await()
-        val conflict = matches.documents.firstOrNull { it.id != excludeDocId }
+
+        // 1. Check in-memory map populated by the active products listener (0 Firestore reads!)
+        if (latestBarcodesByDocId.isNotEmpty()) {
+            val conflictEntry = latestBarcodesByDocId.entries.firstOrNull { (docId, pair) ->
+                docId != excludeDocId && pair.first.equals(cleanBarcode, ignoreCase = true)
+            }
+            if (conflictEntry != null) {
+                val existingName = conflictEntry.value.second.ifBlank { "منتج آخر" }
+                throw IllegalArgumentException(
+                    "الباركود ($cleanBarcode) مستخدم بالفعل للمنتج \"$existingName\"، يرجى توليد رقم جديد"
+                )
+            }
+            return
+        }
+
+        // 2. Fallback to local Firestore cache first (0 billed server reads)
+        val cachedMatches = runCatching {
+            col("products").whereEqualTo("barcode", cleanBarcode).get(Source.CACHE).await()
+        }.getOrNull()
+        val matches = cachedMatches ?: runCatching {
+            col("products").whereEqualTo("barcode", cleanBarcode).get(Source.DEFAULT).await()
+        }.getOrNull()
+        val conflict = matches?.documents?.firstOrNull { it.id != excludeDocId }
         if (conflict != null) {
             val existingName = conflict.getString("name").orEmpty().ifBlank { "منتج آخر" }
             throw IllegalArgumentException(
@@ -1836,34 +1866,23 @@ class FirestoreStoreRepository(
         val invoiceId = generateNumericId().toString()
         val invoicePath = "shops/$shopId/purchase_invoices/$invoiceId"
         return try {
-            // Read current shop products so existing matches update stock & wholesale without duplicates.
-            // Falls back to local Firestore cache when temporarily offline so imports queue seamlessly.
-            val existingSnap = try {
+            // Read from local Firestore cache first to avoid full-collection server read spikes.
+            val cachedProductsSnap = runCatching { col("products").get(Source.CACHE).await() }
+                .getOrNull()?.takeIf { !it.isEmpty }
+            val existingSnap = cachedProductsSnap ?: try {
                 col("products").get().await()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 col("products").get(Source.CACHE).await()
             }
-            val categoriesList = try {
-                col("categories").get().await().documents.mapNotNull { it.toShopCategory() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                runCatching {
-                    col("categories").get(Source.CACHE).await().documents.mapNotNull { it.toShopCategory() }
-                }.getOrDefault(emptyList())
-            }
-            val existingByDocId = linkedMapOf<String, ProductEntity>()
-            existingSnap.documents.forEach { doc ->
-                val entity = doc.toProductEntity(
-                    wholesalePriceOverride = latestCostsByDocId[doc.id]
-                ) ?: return@forEach
-                existingByDocId[doc.id] = entity
-                productDocIds[entity.id] = doc.id
-            }
-            val usedBarcodes = existingByDocId.values
-                .map { it.barcode.trim() }
+            val cachedCategoriesSnap = runCatching { col("categories").get(Source.CACHE).await() }
+                .getOrNull()?.takeIf { !it.isEmpty }
+            val categoriesList = (cachedCategoriesSnap ?: runCatching {
+                col("categories").get().await()
+            }.getOrNull())?.documents?.mapNotNull { it.toShopCategory() }.orEmpty()
+            val usedBarcodes = existingSnap.documents
+                .map { it.getString("barcode").orEmpty().trim() }
                 .filter { it.isNotEmpty() }
                 .toMutableSet()
 
@@ -1886,121 +1905,58 @@ class FirestoreStoreRepository(
                 val packPrice = line.originalPackPrice.coerceAtLeast(0.0)
                 val unitLabel = line.purchaseUnit.shortLabel.take(30)
 
-                val matchedEntry = existingByDocId.entries.firstOrNull { (_, existingProd) ->
-                    PurchaseInvoiceCalculator.findMatchingProduct(line, listOf(existingProd)) != null
-                }
-
-                val assignedBarcode: String
-                val matchedExisting: Boolean
-                if (matchedEntry != null) {
-                    matchedExisting = true
-                    val (docId, existingProd) = matchedEntry
-                    assignedBarcode = existingProd.barcode.trim().ifBlank {
-                        line.barcode.trim().ifBlank {
-                            FormatUtils.generateUniqueBarcode(usedBarcodes)
-                        }
-                    }
-                    usedBarcodes.add(assignedBarcode)
-
-                    val prevQty = existingProd.stockQuantity
-                    val nextQty = prevQty + addedUnits
-                    val nextRetail = if (line.retailPrice > 0.0) line.retailPrice else existingProd.retailPrice
-                    val resolvedExistingCatId = existingProd.categoryId.ifBlank {
-                        ShopCategoryMatcher.resolveIdForSave(
-                            explicitCategoryId = null,
-                            rawCategoryName = existingProd.category.ifBlank { cleanCategory },
-                            shopCategories = categoriesList
-                        )
-                    }
-                    val updatedProduct = existingProd.copy(
-                        category = existingProd.category.ifBlank { cleanCategory },
-                        categoryId = resolvedExistingCatId,
-                        wholesalePrice = wholesaleUnitCost,
-                        wholesaleSalePrice = wholesaleUnitCost,
-                        retailPrice = nextRetail,
-                        stockQuantity = nextQty,
-                        barcode = assignedBarcode,
-                        purchasePackSize = packSize,
-                        purchasePackPrice = packPrice,
-                        purchaseUnitLabel = unitLabel
-                    )
-                    existingByDocId[docId] = updatedProduct
-                    val prodRef = col("products").document(docId)
-                    val costRef = col("product_costs").document(docId)
-                    val adjId = generateNumericId().toString()
-                    val adjRef = col("stock_adjustments").document(adjId)
-
-                    pendingOps.add { b ->
-                        b.update(prodRef, productUpdateMap(updatedProduct))
-                        b.set(costRef, productCostCreateMap(wholesaleUnitCost))
-                        b.set(
-                            adjRef,
-                            stockAdjustmentCreateMap(
-                                productId = updatedProduct.id,
-                                productDocId = docId,
-                                productName = updatedProduct.name,
-                                previousQuantity = prevQty,
-                                newQuantity = nextQty,
-                                adjustedByUid = managerUid,
-                                adjustedByName = cleanManagerName,
-                                reason = "إضافة من فاتورة شراء",
-                                createdAtMillis = now
-                            )
-                        )
-                    }
-                    costUpdates.add(Triple(docId, updatedProduct.id, wholesaleUnitCost))
-                    updatedCount++
+                // Every invoice line ALWAYS becomes its own independent product in inventory (never merged).
+                val matchedExisting = false
+                val newDocId = generateNumericId().toString()
+                val newNumericId = newDocId.toLongOrNull() ?: 0L
+                val candidateBarcode = line.barcode.trim()
+                val assignedBarcode = if (candidateBarcode.isNotEmpty() && usedBarcodes.add(candidateBarcode)) {
+                    candidateBarcode
                 } else {
-                    matchedExisting = false
-                    val newDocId = generateNumericId().toString()
-                    val newNumericId = newDocId.toLongOrNull() ?: 0L
-                    assignedBarcode = line.barcode.trim().ifBlank {
-                        FormatUtils.generateUniqueBarcode(usedBarcodes)
-                    }
-                    usedBarcodes.add(assignedBarcode)
-
-                    val resolvedNewCatId = ShopCategoryMatcher.resolveIdForSave(
-                        explicitCategoryId = null,
-                        rawCategoryName = cleanCategory,
-                        shopCategories = categoriesList
-                    )
-                    val newProduct = ProductEntity(
-                        id = newNumericId,
-                        name = cleanName,
-                        category = cleanCategory,
-                        categoryId = resolvedNewCatId,
-                        wholesalePrice = wholesaleUnitCost,
-                        wholesaleSalePrice = wholesaleUnitCost,
-                        retailPrice = line.retailPrice.coerceAtLeast(0.0),
-                        stockQuantity = addedUnits,
-                        barcode = assignedBarcode,
-                        unit = "حبة",
-                        isAvailableForSale = true,
-                        createdAt = now,
-                        addedBy = managerUid,
-                        addedByName = cleanManagerName,
-                        purchasePackSize = packSize,
-                        purchasePackPrice = packPrice,
-                        purchaseUnitLabel = unitLabel
-                    )
-                    productDocIds[newNumericId] = newDocId
-                    val prodRef = col("products").document(newDocId)
-                    val costRef = col("product_costs").document(newDocId)
-
-                    pendingOps.add { b ->
-                        b.set(
-                            prodRef,
-                            productCreateMap(
-                                product = newProduct,
-                                addedBy = managerUid,
-                                addedByName = cleanManagerName
-                            )
-                        )
-                        b.set(costRef, productCostCreateMap(wholesaleUnitCost))
-                    }
-                    costUpdates.add(Triple(newDocId, newNumericId, wholesaleUnitCost))
-                    createdCount++
+                    FormatUtils.generateUniqueBarcode(usedBarcodes).also { usedBarcodes.add(it) }
                 }
+
+                val resolvedNewCatId = ShopCategoryMatcher.resolveIdForSave(
+                    explicitCategoryId = null,
+                    rawCategoryName = cleanCategory,
+                    shopCategories = categoriesList
+                )
+                val newProduct = ProductEntity(
+                    id = newNumericId,
+                    name = cleanName,
+                    category = cleanCategory,
+                    categoryId = resolvedNewCatId,
+                    wholesalePrice = wholesaleUnitCost,
+                    wholesaleSalePrice = wholesaleUnitCost,
+                    retailPrice = line.retailPrice.coerceAtLeast(0.0),
+                    stockQuantity = addedUnits,
+                    barcode = assignedBarcode,
+                    unit = "حبة",
+                    isAvailableForSale = true,
+                    createdAt = now,
+                    addedBy = managerUid,
+                    addedByName = cleanManagerName,
+                    purchasePackSize = packSize,
+                    purchasePackPrice = packPrice,
+                    purchaseUnitLabel = unitLabel
+                )
+                productDocIds[newNumericId] = newDocId
+                val prodRef = col("products").document(newDocId)
+                val costRef = col("product_costs").document(newDocId)
+
+                pendingOps.add { b ->
+                    b.set(
+                        prodRef,
+                        productCreateMap(
+                            product = newProduct,
+                            addedBy = managerUid,
+                            addedByName = cleanManagerName
+                        )
+                    )
+                    b.set(costRef, productCostCreateMap(wholesaleUnitCost))
+                }
+                costUpdates.add(Triple(newDocId, newNumericId, wholesaleUnitCost))
+                createdCount++
 
                 totalUnitsAdded += addedUnits
                 savedLines.add(
@@ -2219,14 +2175,16 @@ class FirestoreStoreRepository(
                 approvedAtMillis = now
             )
 
-            // Resolve authoritative Firestore doc IDs for products
-            val productsSnap = try {
-                col("products").get().await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                col("products").get(Source.CACHE).await()
-            }
+            // Resolve authoritative Firestore doc IDs from local cache first to save daily read quota
+            val productsSnap = runCatching { col("products").get(Source.CACHE).await() }
+                .getOrNull()?.takeIf { !it.isEmpty }
+                ?: try {
+                    col("products").get().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    col("products").get(Source.CACHE).await()
+                }
             val docIdByNumericId = HashMap<Long, String>(productsSnap.documents.size)
             val docIdSet = HashSet<String>(productsSnap.documents.size)
             productsSnap.documents.forEach { doc ->
@@ -2766,8 +2724,13 @@ class FirestoreStoreRepository(
     }
 
     private suspend fun findDebtDocByNumericId(debtId: Long): com.google.firebase.firestore.DocumentSnapshot? {
-        val snap = runCatching { col("debts").get(Source.SERVER).await() }
-            .getOrElse { col("debts").get(Source.DEFAULT).await() }
+        val cachedSnap = runCatching { col("debts").get(Source.CACHE).await() }.getOrNull()
+        cachedSnap?.documents?.firstOrNull {
+            com.example.data.firebase.FirestoreMappers.docIdToLong(it.id) == debtId
+        }?.let { return it }
+
+        val snap = runCatching { col("debts").get(Source.DEFAULT).await() }
+            .getOrElse { col("debts").get(Source.CACHE).await() }
         return snap.documents.firstOrNull { com.example.data.firebase.FirestoreMappers.docIdToLong(it.id) == debtId }
     }
 
@@ -3046,12 +3009,16 @@ class FirestoreStoreRepository(
                 "product_costs",
                 "sales",
                 "invoices",
+                "sale_returns",
                 "cash_handovers",
+                "closed_cashier_statements",
                 "debts",
                 "debt_payments",
                 "suppliers",
                 "supplier_debts",
                 "supplier_payments",
+                "purchase_invoices",
+                "inventory_reconciliations",
                 "categories",
                 "stock_adjustments"
             )
@@ -3121,14 +3088,17 @@ class FirestoreStoreRepository(
             "product_costs" to "مسح أسعار التكلفة",
             "sales" to "مسح سجل المبيعات والأرباح",
             "invoices" to "مسح الفواتير",
+            "sale_returns" to "مسح سجل المرتجعات",
             "cash_handovers" to "مسح الورديات وتسليمات النقدية",
+            "closed_cashier_statements" to "مسح كشوفات الكاشير المقفلة",
             "debts" to "مسح ديون العملاء",
             "debt_payments" to "مسح دفعات العملاء",
             "suppliers" to "مسح الموردين",
             "supplier_debts" to "مسح المشتريات وديون الموردين",
             "supplier_payments" to "مسح دفعات الموردين",
-            "stock_adjustments" to "مسح سجل تعديلات الكمية",
-            "sale_returns" to "مسح سجل المرتجعات"
+            "purchase_invoices" to "مسح سجل فواتير الشراء",
+            "inventory_reconciliations" to "مسح سجل المطابقة والجرد",
+            "stock_adjustments" to "مسح سجل تعديلات الكمية"
         )
         return try {
             targets.forEachIndexed { index, (colName, label) ->

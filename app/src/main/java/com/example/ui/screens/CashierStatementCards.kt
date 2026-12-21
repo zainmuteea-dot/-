@@ -615,6 +615,27 @@ internal fun ClosedCashierStatementCard(
                     color = BrandOrange
                 )
             }
+            if (statement.cashRefundsFromReturns > 0.01 || statement.exchangeCashPaidByCustomers > 0.01) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (statement.cashRefundsFromReturns > 0.01) {
+                        Text(
+                            text = "مرتجع نقدي: -${FormatUtils.formatCurrency(statement.cashRefundsFromReturns)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = AlertError
+                        )
+                    }
+                    if (statement.exchangeCashPaidByCustomers > 0.01) {
+                        Text(
+                            text = "فرق استبدال نقدي: +${FormatUtils.formatCurrency(statement.exchangeCashPaidByCustomers)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = BrandBlue
+                        )
+                    }
+                }
+            }
             if (statement.debtSalesCount > 0) {
                 Text(
                     text = "دين خارج التسليم: ${statement.debtSalesCount} عملية (${FormatUtils.formatCurrency(statement.debtSalesTotal)})",

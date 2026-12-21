@@ -39,10 +39,13 @@ data class StoreDataCounts(
     val sales: Int = 0,
     val purchases: Int = 0,
     val debts: Int = 0,
-    val shifts: Int = 0
+    val shifts: Int = 0,
+    val returns: Int = 0,
+    val reconciliations: Int = 0,
+    val closedStatements: Int = 0
 ) {
     val totalCount: Int
-        get() = products + invoices + sales + purchases + debts + shifts
+        get() = products + invoices + sales + purchases + debts + shifts + returns + reconciliations + closedStatements
 }
 
 data class ResetProgress(
@@ -53,6 +56,10 @@ data class ResetProgress(
 
 interface StoreDataSource {
     val hasPendingWrites: StateFlow<Boolean>
+    val hasMoreProducts: StateFlow<Boolean>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isLoadingProducts: StateFlow<Boolean>
+        get() = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     val products: Flow<List<ProductEntity>>
     val shopCategories: Flow<List<ShopCategory>>
@@ -78,6 +85,22 @@ interface StoreDataSource {
     val suppliersList: Flow<List<SupplierEntity>>
     val supplierDebtsList: Flow<List<SupplierDebtEntity>>
     val supplierPaymentsList: Flow<List<SupplierPaymentEntity>>
+
+    suspend fun loadInitialProducts(forceServer: Boolean = false): Result<List<ProductEntity>> =
+        refreshProductsFromServer()
+
+    suspend fun loadNextProductsPage(): Result<List<ProductEntity>> =
+        Result.success(emptyList())
+
+    suspend fun findProductByBarcode(barcode: String): Result<ProductEntity?> =
+        Result.success(null)
+
+    suspend fun activateSection(section: String, forceServer: Boolean = false) {}
+
+    fun deactivateAllListeners() {}
+
+    suspend fun loadAllProductsForReconciliation(forceServer: Boolean = false): Result<List<ProductEntity>> =
+        refreshProductsFromServer()
 
     suspend fun addShopCategory(name: String): Result<ShopCategory> =
         Result.failure(UnsupportedOperationException("غير مدعوم في التخزين المحلي"))

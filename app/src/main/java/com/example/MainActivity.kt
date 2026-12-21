@@ -208,7 +208,7 @@ private fun AuthenticatedStoreHost(
     val scope = rememberCoroutineScope()
 
     val membershipRepository = remember(user.uid) {
-        ShopMembershipRepository(FirestoreProvider.getDatabase(appContext))
+        ShopMembershipRepository(FirestoreProvider.getDatabase(appContext), appContext)
     }
 
     var resolutionState by remember(user.uid) {
@@ -756,6 +756,7 @@ fun AlmasnaaStoreApp(
                     invoiceWithItems = receiptToShow,
                     shopName = shopSession.shopName,
                     productsById = productsById,
+                    saleReturns = uiState.saleReturns,
                     onClose = viewModel::closeReceipt,
                     onStatusMessage = viewModel::showStatusMessage
                 )

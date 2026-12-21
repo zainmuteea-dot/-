@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import android.content.Context
 import android.util.Log
 import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.firebase.FirestoreMappers.debtCreateMap
@@ -42,14 +43,74 @@ import kotlinx.coroutines.tasks.await
 import java.util.Locale
 
 class ShopMembershipRepository(
-    private val db: FirebaseFirestore
+    private val db: FirebaseFirestore,
+    appContext: Context? = null
 ) {
+    private val sessionPrefs = appContext?.applicationContext?.getSharedPreferences(
+        SESSION_CACHE_PREFS,
+        Context.MODE_PRIVATE
+    )
+
     companion object {
         private const val TAG = "ShopMembershipRepo"
+        private const val SESSION_CACHE_PREFS = "almasnaa_shop_session_cache"
         private const val DEFAULT_SHOP_NAME = "متجر المصنعة"
         private const val KNOWN_OWNER_EMAIL = "zainmuteea@gmail.com"
         private val EMAIL_REGEX = Regex("^[^/\\s@]+@[^/\\s@]+\\.[^/\\s@]+$")
         private val VALID_DOC_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]+$")
+    }
+
+    private fun saveCachedSession(session: ShopSession) {
+        val prefs = sessionPrefs ?: return
+        runCatching {
+            val prefix = "uid_${session.userId}_"
+            prefs.edit()
+                .putString("${prefix}shopId", session.shopId)
+                .putString("${prefix}shopName", session.shopName)
+                .putString("${prefix}role", session.role.firestoreKey)
+                .putString("${prefix}email", session.email)
+                .putString("${prefix}displayName", session.displayName)
+                .putLong("${prefix}savedAt", System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    private fun loadCachedSession(uid: String, email: String, fallbackDisplayName: String): ShopSession? {
+        val prefs = sessionPrefs ?: return null
+        return runCatching {
+            val prefix = "uid_${uid}_"
+            val shopId = prefs.getString("${prefix}shopId", null)?.trim().orEmpty()
+            if (shopId.isEmpty()) return null
+            val roleKey = prefs.getString("${prefix}role", null).orEmpty()
+            val role = UserRole.fromFirestoreKey(roleKey) ?: return null
+            val shopName = prefs.getString("${prefix}shopName", null)?.takeIf { it.isNotBlank() }
+                ?: DEFAULT_SHOP_NAME
+            val savedEmail = prefs.getString("${prefix}email", null)?.trim().orEmpty().ifBlank { email }
+            val savedName = prefs.getString("${prefix}displayName", null)?.trim().orEmpty().ifBlank { fallbackDisplayName }
+            ShopSession(
+                shopId = shopId,
+                shopName = shopName,
+                role = role,
+                userId = uid,
+                email = savedEmail,
+                displayName = savedName
+            )
+        }.getOrNull()
+    }
+
+    private fun clearCachedSession(uid: String) {
+        val prefs = sessionPrefs ?: return
+        runCatching {
+            val prefix = "uid_${uid}_"
+            prefs.edit()
+                .remove("${prefix}shopId")
+                .remove("${prefix}shopName")
+                .remove("${prefix}role")
+                .remove("${prefix}email")
+                .remove("${prefix}displayName")
+                .remove("${prefix}savedAt")
+                .apply()
+        }
     }
 
     /**
@@ -72,10 +133,24 @@ class ShopMembershipRepository(
         }
 
         return try {
-            // 1. Check existing user_shops/{uid} mapping
+            // 1. Check existing user_shops/{uid} mapping (CACHE FIRST to save free-tier reads)
             val userShopSnap = runCatching {
+                db.collection("user_shops").document(uid).get(Source.CACHE).await()
+            }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
                 db.collection("user_shops").document(uid).get(Source.SERVER).await()
-            }.getOrElse {
+            }.getOrElse { ex ->
+                if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
+                    FirestoreErrorHandler.markQuotaExceeded()
+                    loadCachedSession(uid, email, displayName)?.let { cached ->
+                        Log.w(TAG, "Quota exceeded; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
+                        return ShopResolutionState.Active(cached)
+                    }
+                    return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
+                }
+                loadCachedSession(uid, email, displayName)?.let { cached ->
+                    Log.w(TAG, "Offline/read error; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
+                    return ShopResolutionState.Active(cached)
+                }
                 db.collection("user_shops").document(uid).get(Source.DEFAULT).await()
             }
 
@@ -90,8 +165,13 @@ class ShopMembershipRepository(
                         if (pendingInvite != null && pendingInvite.shopId.isNotBlank() && pendingInvite.shopId != uid) {
                             val ownShopIsEmpty = runCatching {
                                 db.collection("shops").document(uid)
-                                    .collection("products").limit(1).get().await().isEmpty
-                            }.getOrDefault(false)
+                                    .collection("products").limit(1).get(Source.CACHE).await().isEmpty
+                            }.getOrElse {
+                                runCatching {
+                                    db.collection("shops").document(uid)
+                                        .collection("products").limit(1).get().await().isEmpty
+                                }.getOrDefault(false)
+                            }
                             if (ownShopIsEmpty) {
                                 Log.i(
                                     TAG,
@@ -108,20 +188,35 @@ class ShopMembershipRepository(
                         }
                     }
 
+                    val memberRef = db.collection("shops").document(shopId)
+                        .collection("members").document(uid)
                     val memberSnap = runCatching {
-                        db.collection("shops").document(shopId)
-                            .collection("members").document(uid)
-                            .get(Source.SERVER).await()
-                    }.getOrElse {
-                        db.collection("shops").document(shopId)
-                            .collection("members").document(uid)
-                            .get(Source.DEFAULT).await()
+                        memberRef.get(Source.CACHE).await()
+                    }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
+                        memberRef.get(Source.SERVER).await()
+                    }.getOrElse { ex ->
+                        if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
+                            FirestoreErrorHandler.markQuotaExceeded()
+                            loadCachedSession(uid, email, displayName)?.let { cached ->
+                                Log.w(TAG, "Quota exceeded on member lookup; resuming cached ShopSession uid=$uid")
+                                return ShopResolutionState.Active(cached)
+                            }
+                            return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
+                        }
+                        loadCachedSession(uid, email, displayName)?.let { cached ->
+                            Log.w(TAG, "Read error on member lookup; resuming cached ShopSession uid=$uid")
+                            return ShopResolutionState.Active(cached)
+                        }
+                        memberRef.get(Source.DEFAULT).await()
                     }
 
                     val member = memberSnap.toShopMember()
                     if (member != null && member.active) {
+                        val shopRef = db.collection("shops").document(shopId)
                         val shopSnap = runCatching {
-                            db.collection("shops").document(shopId).get().await()
+                            shopRef.get(Source.CACHE).await()
+                        }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
+                            shopRef.get().await()
                         }.getOrNull()
                         val shopName = shopSnap?.getString("name")?.takeIf { it.isNotBlank() } ?: DEFAULT_SHOP_NAME
 
@@ -141,13 +236,15 @@ class ShopMembershipRepository(
                             email = email,
                             displayName = member.displayName.ifBlank { displayName }
                         )
+                        saveCachedSession(activeSession)
                         Log.i(
                             TAG,
                             "Resolved ShopSession: uid=$uid email=$email role=${activeSession.role.firestoreKey} shopId=${activeSession.shopId}"
                         )
                         return ShopResolutionState.Active(activeSession)
                     } else {
-                        // Manager removed or deactivated this employee — clean up stale user_shops link
+                        // Manager removed or deactivated this employee — clean up stale user_shops link and cached session
+                        clearCachedSession(uid)
                         runCatching { db.collection("user_shops").document(uid).delete().await() }
                         return ShopResolutionState.Revoked(
                             email = email,
@@ -564,24 +661,42 @@ class ShopMembershipRepository(
 
     fun observeMembers(shopId: String, role: UserRole): Flow<List<ShopMember>> {
         if (role != UserRole.MANAGER) return flowOf(emptyList())
-        return db.collection("shops").document(shopId)
-            .collection("members")
-            .snapshots(MetadataChanges.INCLUDE)
-            .map { snap ->
-                snap.documents.mapNotNull { it.toShopMember() }
-                    .sortedWith(compareBy<ShopMember> { it.role != UserRole.MANAGER }.thenBy { it.email })
+        return kotlinx.coroutines.flow.flow {
+            val colRef = db.collection("shops").document(shopId).collection("members")
+            val cached = runCatching { colRef.limit(50).get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && !cached.isEmpty) {
+                emit(
+                    cached.documents.mapNotNull { it.toShopMember() }
+                        .sortedWith(compareBy<ShopMember> { it.role != UserRole.MANAGER }.thenBy { it.email })
+                )
+            } else if (!FirestoreErrorHandler.isQuotaExceeded.value) {
+                val server = colRef.limit(50).get(Source.SERVER).await()
+                emit(
+                    server.documents.mapNotNull { it.toShopMember() }
+                        .sortedWith(compareBy<ShopMember> { it.role != UserRole.MANAGER }.thenBy { it.email })
+                )
             }
+        }
     }
 
     fun observeInvites(shopId: String, role: UserRole): Flow<List<ShopInvite>> {
         if (role != UserRole.MANAGER) return flowOf(emptyList())
-        return db.collection("shops").document(shopId)
-            .collection("invites")
-            .snapshots(MetadataChanges.INCLUDE)
-            .map { snap ->
-                snap.documents.mapNotNull { it.toShopInvite() }
-                    .sortedByDescending { it.createdAtMillis }
+        return kotlinx.coroutines.flow.flow {
+            val colRef = db.collection("shops").document(shopId).collection("invites")
+            val cached = runCatching { colRef.limit(50).get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && !cached.isEmpty) {
+                emit(
+                    cached.documents.mapNotNull { it.toShopInvite() }
+                        .sortedByDescending { it.createdAtMillis }
+                )
+            } else if (!FirestoreErrorHandler.isQuotaExceeded.value) {
+                val server = colRef.limit(50).get(Source.SERVER).await()
+                emit(
+                    server.documents.mapNotNull { it.toShopInvite() }
+                        .sortedByDescending { it.createdAtMillis }
+                )
             }
+        }
     }
 
     suspend fun inviteCashier(

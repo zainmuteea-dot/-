@@ -419,7 +419,8 @@ service cloud.firestore {
           'totalSalesAmount', 'totalProfitAmount', 'cashSalesAmount',
           'debtSalesCount', 'debtSalesTotal', 'debtCustomerNames',
           'collectedDebtPaymentsCount', 'collectedDebtPaymentsTotal',
-          'returnsCount', 'returnsAmount', 'netSalesAmount',
+          'returnsCount', 'returnsAmount', 'cashRefundsFromReturns', 'exchangeCashPaidByCustomers',
+          'netSalesAmount',
           'expectedHandoverCash', 'actualReceivedCash', 'varianceAmount',
           'varianceStatus', 'notes', 'closedByUid', 'closedByName',
           'closedAtMillis', 'createdAt'
@@ -441,6 +442,8 @@ service cloud.firestore {
         && data.collectedDebtPaymentsTotal is number && data.collectedDebtPaymentsTotal >= 0
         && data.returnsCount is int && data.returnsCount >= 0
         && data.returnsAmount is number && data.returnsAmount >= 0
+        && (!('cashRefundsFromReturns' in data) || (data.cashRefundsFromReturns is number && data.cashRefundsFromReturns >= 0))
+        && (!('exchangeCashPaidByCustomers' in data) || (data.exchangeCashPaidByCustomers is number && data.exchangeCashPaidByCustomers >= 0))
         && data.netSalesAmount is number && data.netSalesAmount >= 0
         && data.expectedHandoverCash is number && data.expectedHandoverCash >= 0
         && data.actualReceivedCash is number && data.actualReceivedCash >= 0
@@ -1375,11 +1378,13 @@ service cloud.firestore {
           && incoming().status == 'draft'
           && isValidInventoryReconciliation(incoming());
 
-        allow delete: if isSignedIn()
+        allow delete: if isShopOwner(shopId) || (
+          isSignedIn()
           && isValidId(shopId)
           && isValidId(reconciliationId)
           && isShopManager(shopId)
-          && existing().status == 'draft';
+          && existing().status == 'draft'
+        );
       }
     }
 
