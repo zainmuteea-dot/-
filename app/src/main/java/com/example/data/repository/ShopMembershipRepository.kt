@@ -215,22 +215,31 @@ class ShopMembershipRepository(
                         .collection("members").document(uid)
                     val memberSnap = runCatching {
                         memberRef.get(Source.CACHE).await()
-                    }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
-                        memberRef.get(Source.SERVER).await()
-                    }.getOrElse { ex ->
-                        if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
-                            FirestoreErrorHandler.markQuotaExceeded()
+                    }.getOrNull()?.takeIf { it.exists() } ?: run {
+                        if (FirestoreErrorHandler.isQuotaExceeded.value) {
                             loadCachedSession(uid, email, displayName)?.let { cached ->
-                                Log.w(TAG, "Quota exceeded on member lookup; resuming cached ShopSession uid=$uid")
+                                Log.w(TAG, "Quota exceeded flag set on member lookup; resuming cached ShopSession uid=$uid")
                                 return ShopResolutionState.Active(cached)
                             }
                             return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
                         }
-                        loadCachedSession(uid, email, displayName)?.let { cached ->
-                            Log.w(TAG, "Read error on member lookup; resuming cached ShopSession uid=$uid")
-                            return ShopResolutionState.Active(cached)
+                        runCatching {
+                            memberRef.get(Source.SERVER).await()
+                        }.getOrElse { ex ->
+                            if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
+                                FirestoreErrorHandler.markQuotaExceeded()
+                                loadCachedSession(uid, email, displayName)?.let { cached ->
+                                    Log.w(TAG, "Quota exceeded on member lookup; resuming cached ShopSession uid=$uid")
+                                    return ShopResolutionState.Active(cached)
+                                }
+                                return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
+                            }
+                            loadCachedSession(uid, email, displayName)?.let { cached ->
+                                Log.w(TAG, "Read error on member lookup; resuming cached ShopSession uid=$uid")
+                                return ShopResolutionState.Active(cached)
+                            }
+                            memberRef.get(Source.DEFAULT).await()
                         }
-                        memberRef.get(Source.DEFAULT).await()
                     }
 
                     val member = memberSnap.toShopMember()
@@ -709,7 +718,8 @@ class ShopMembershipRepository(
                     cached.documents.mapNotNull { it.toShopMember() }
                         .sortedWith(compareBy<ShopMember> { it.role != UserRole.MANAGER }.thenBy { it.email })
                 )
-            } else if (!FirestoreErrorHandler.isQuotaExceeded.value) {
+            }
+            if (!FirestoreErrorHandler.isQuotaExceeded.value) {
                 val server = runCatching { colRef.limit(50).get(Source.SERVER).await() }
                     .onFailure {
                         if (FirestoreErrorHandler.isQuotaExceededError(it)) {
@@ -737,7 +747,8 @@ class ShopMembershipRepository(
                     cached.documents.mapNotNull { it.toShopInvite() }
                         .sortedByDescending { it.createdAtMillis }
                 )
-            } else if (!FirestoreErrorHandler.isQuotaExceeded.value) {
+            }
+            if (!FirestoreErrorHandler.isQuotaExceeded.value) {
                 val server = runCatching { colRef.limit(50).get(Source.SERVER).await() }
                     .onFailure {
                         if (FirestoreErrorHandler.isQuotaExceededError(it)) {

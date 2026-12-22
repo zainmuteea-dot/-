@@ -293,8 +293,15 @@ class StoreViewModel(
                 val firestoreEx = cause as? FirebaseFirestoreException
                 val reported = firestoreEx ?: (cause as? Exception ?: Exception(cause.message))
                 FirestoreErrorHandler.handleFirestoreError(reported, OperationType.LIST, "shops/${shopSession.shopId}/$path")
-                _syncError.value = firestoreEx?.localizedMessage ?: reported.localizedMessage
-                if (attempt < 5L) {
+                val isQuota = FirestoreErrorHandler.isQuotaExceededError(cause)
+                _syncError.value = if (isQuota) {
+                    FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR
+                } else {
+                    firestoreEx?.localizedMessage ?: reported.localizedMessage
+                }
+                if (isQuota) {
+                    false
+                } else if (attempt < 5L) {
                     delay(1500L * (attempt + 1L))
                     true
                 } else {
