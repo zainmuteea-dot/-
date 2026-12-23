@@ -401,10 +401,11 @@ class StoreViewModel(
     private val syncStatusFlow: Flow<CloudSyncStatus> = combine(
         isOnlineFlow,
         repository.hasPendingWrites,
-        _syncError
-    ) { isOnline, hasPending, syncError ->
+        _syncError,
+        FirestoreErrorHandler.isQuotaExceeded
+    ) { isOnline, hasPending, syncError, quotaExceeded ->
         when {
-            !isOnline -> CloudSyncStatus.OFFLINE
+            !isOnline || quotaExceeded -> CloudSyncStatus.OFFLINE
             syncError != null -> CloudSyncStatus.ERROR
             hasPending -> CloudSyncStatus.SYNCING
             else -> CloudSyncStatus.SYNCED

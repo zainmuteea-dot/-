@@ -125,6 +125,50 @@ class ShopMembershipRepository(
         }
     }
 
+    fun loadOfflineFallbackSession(user: FirebaseUser): ShopSession? {
+        val uid = user.uid
+        val email = user.email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val displayName = user.displayName?.trim().orEmpty().ifBlank {
+            email.substringBefore("@").ifBlank { "مستخدم" }
+        }
+        loadCachedSession(uid, email, displayName)?.let { return it }
+        if (email == KNOWN_OWNER_EMAIL) {
+            return ShopSession(
+                shopId = uid,
+                shopName = DEFAULT_SHOP_NAME,
+                role = UserRole.MANAGER,
+                userId = uid,
+                email = email,
+                displayName = displayName.ifBlank { "المدير" }
+            )
+        }
+        return null
+    }
+
+    private suspend fun resolveQuotaFallbackSession(
+        user: FirebaseUser,
+        uid: String,
+        email: String,
+        displayName: String
+    ): ShopSession? {
+        loadCachedSession(uid, email, displayName)?.let { return it }
+        val cachedOwnShop = runCatching {
+            db.collection("shops").document(uid).get(Source.CACHE).await()
+        }.getOrNull()?.takeIf { it.exists() }
+        if (cachedOwnShop != null || email == KNOWN_OWNER_EMAIL) {
+            val shopName = cachedOwnShop?.getString("name")?.takeIf { it.isNotBlank() } ?: DEFAULT_SHOP_NAME
+            return ShopSession(
+                shopId = uid,
+                shopName = shopName,
+                role = UserRole.MANAGER,
+                userId = uid,
+                email = email,
+                displayName = displayName.ifBlank { "المدير" }
+            )
+        }
+        return null
+    }
+
     /**
      * Resolves the signed-in user's authoritative shop membership and role from Firestore.
      * - Existing member: verifies active membership under shops/{shopId}/members/{uid}.
@@ -152,7 +196,7 @@ class ShopMembershipRepository(
 
             val userShopSnap = cachedUserShop ?: run {
                 if (FirestoreErrorHandler.isQuotaExceeded.value) {
-                    loadCachedSession(uid, email, displayName)?.let { cached ->
+                    resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
                         Log.w(TAG, "Quota exceeded flag set; resuming cached ShopSession uid=$uid")
                         return ShopResolutionState.Active(cached)
                     }
@@ -163,13 +207,13 @@ class ShopMembershipRepository(
                 }.getOrElse { ex ->
                     if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
                         FirestoreErrorHandler.markQuotaExceeded()
-                        loadCachedSession(uid, email, displayName)?.let { cached ->
+                        resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
                             Log.w(TAG, "Quota exceeded; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
                             return ShopResolutionState.Active(cached)
                         }
                         return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
                     }
-                    loadCachedSession(uid, email, displayName)?.let { cached ->
+                    resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
                         Log.w(TAG, "Offline/read error; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
                         return ShopResolutionState.Active(cached)
                     }
@@ -217,7 +261,7 @@ class ShopMembershipRepository(
                         memberRef.get(Source.CACHE).await()
                     }.getOrNull()?.takeIf { it.exists() } ?: run {
                         if (FirestoreErrorHandler.isQuotaExceeded.value) {
-                            loadCachedSession(uid, email, displayName)?.let { cached ->
+                            resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
                                 Log.w(TAG, "Quota exceeded flag set on member lookup; resuming cached ShopSession uid=$uid")
                                 return ShopResolutionState.Active(cached)
                             }
@@ -228,13 +272,13 @@ class ShopMembershipRepository(
                         }.getOrElse { ex ->
                             if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
                                 FirestoreErrorHandler.markQuotaExceeded()
-                                loadCachedSession(uid, email, displayName)?.let { cached ->
+                                resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
                                     Log.w(TAG, "Quota exceeded on member lookup; resuming cached ShopSession uid=$uid")
                                     return ShopResolutionState.Active(cached)
                                 }
                                 return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
                             }
-                            loadCachedSession(uid, email, displayName)?.let { cached ->
+                            resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
                                 Log.w(TAG, "Read error on member lookup; resuming cached ShopSession uid=$uid")
                                 return ShopResolutionState.Active(cached)
                             }
@@ -247,15 +291,25 @@ class ShopMembershipRepository(
                         val shopRef = db.collection("shops").document(shopId)
                         val shopSnap = runCatching {
                             shopRef.get(Source.CACHE).await()
-                        }.getOrNull()?.takeIf { it.exists() } ?: runCatching {
-                            shopRef.get().await()
-                        }.getOrNull()
+                        }.getOrNull()?.takeIf { it.exists() } ?: if (FirestoreErrorHandler.isQuotaExceeded.value) {
+                            null
+                        } else {
+                            runCatching { shopRef.get(Source.SERVER).await() }
+                                .onFailure { ex ->
+                                    if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
+                                        FirestoreErrorHandler.markQuotaExceeded()
+                                    }
+                                }
+                                .getOrNull()
+                        }
                         val shopName = shopSnap?.getString("name")?.takeIf { it.isNotBlank() } ?: DEFAULT_SHOP_NAME
 
-                        // One-time non-destructive migration for owner; NEVER re-run after migration completes or after a shop reset.
+                        // One-time non-destructive migration for owner; NEVER re-run after migration completes, reset, or during quota outage.
                         val legacyMigrationDone = shopSnap?.getBoolean("legacyMigrationDone") == true
                         val wasReset = shopSnap?.getTimestamp("lastResetAt") != null
-                        if (member.role == UserRole.MANAGER && shopId == uid && !legacyMigrationDone && !wasReset) {
+                        if (shopSnap != null && !FirestoreErrorHandler.isQuotaExceeded.value &&
+                            member.role == UserRole.MANAGER && shopId == uid && !legacyMigrationDone && !wasReset
+                        ) {
                             runCatching { migrateLegacyUserDataNonDestructive(uid, shopId) }
                                 .onFailure { Log.w(TAG, "Non-fatal legacy migration check issue", it) }
                         }
@@ -324,7 +378,8 @@ class ShopMembershipRepository(
         } catch (e: Exception) {
             FirestoreErrorHandler.handleFirestoreError(e, OperationType.GET, "user_shops/$uid")
             if (FirestoreErrorHandler.isQuotaExceededError(e)) {
-                loadCachedSession(uid, email, displayName)?.let { cached ->
+                FirestoreErrorHandler.markQuotaExceeded()
+                resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
                     Log.w(TAG, "Quota exceeded in outer catch; resuming cached ShopSession uid=$uid")
                     return ShopResolutionState.Active(cached)
                 }
@@ -429,7 +484,7 @@ class ShopMembershipRepository(
         )
         batch.commit().await()
 
-        return ShopSession(
+        val session = ShopSession(
             shopId = invite.shopId,
             shopName = invite.shopName.ifBlank { DEFAULT_SHOP_NAME },
             role = UserRole.CASHIER,
@@ -437,6 +492,8 @@ class ShopMembershipRepository(
             email = email,
             displayName = resolvedName
         )
+        saveCachedSession(session)
+        return session
     }
 
     private suspend fun createShopAndMigrateLegacy(
@@ -511,7 +568,7 @@ class ShopMembershipRepository(
                 .onFailure { Log.w(TAG, "Legacy data migration partial failure (retryable next login)", it) }
         }
 
-        return ShopSession(
+        val session = ShopSession(
             shopId = uid,
             shopName = safeShopName,
             role = UserRole.MANAGER,
@@ -519,6 +576,8 @@ class ShopMembershipRepository(
             email = email,
             displayName = safeDisplayName
         )
+        saveCachedSession(session)
+        return session
     }
 
     private suspend fun hasLegacyUserCollections(uid: String): Boolean {

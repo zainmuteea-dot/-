@@ -33,36 +33,36 @@ class FirestoreSupplierDelegate(
 
     val suppliersFlow: Flow<List<SupplierEntity>> =
         if (isManager) {
-            repo.col("suppliers")
-                .snapshots()
-                .map { snap ->
-                    snap.documents.mapNotNull { it.toSupplierEntity() }
-                        .sortedBy { it.name.lowercase() }
-                }
+            with(repo) {
+                col("suppliers").snapshotsWithCacheFallback()
+            }.map { snap ->
+                snap.documents.mapNotNull { it.toSupplierEntity() }
+                    .sortedBy { it.name.lowercase() }
+            }
         } else {
             flowOf(emptyList())
         }
 
     val supplierDebtsFlow: Flow<List<SupplierDebtEntity>> =
         if (isManager) {
-            repo.col("supplier_debts")
-                .snapshots()
-                .map { snap ->
-                    snap.documents.mapNotNull { it.toSupplierDebtEntity() }
-                        .sortedWith(compareBy<SupplierDebtEntity> { it.isSettled }.thenBy { it.dueDateMillis })
-                }
+            with(repo) {
+                col("supplier_debts").snapshotsWithCacheFallback()
+            }.map { snap ->
+                snap.documents.mapNotNull { it.toSupplierDebtEntity() }
+                    .sortedWith(compareBy<SupplierDebtEntity> { it.isSettled }.thenBy { it.dueDateMillis })
+            }
         } else {
             flowOf(emptyList())
         }
 
     val supplierPayments: Flow<List<SupplierPaymentEntity>> =
         if (isManager) {
-            repo.col("supplier_payments")
-                .snapshots()
-                .map { snap ->
-                    snap.documents.mapNotNull { it.toSupplierPaymentEntity() }
-                        .sortedByDescending { it.paidAt }
-                }
+            with(repo) {
+                col("supplier_payments").snapshotsWithCacheFallback()
+            }.map { snap ->
+                snap.documents.mapNotNull { it.toSupplierPaymentEntity() }
+                    .sortedByDescending { it.paidAt }
+            }
         } else {
             flowOf(emptyList())
         }

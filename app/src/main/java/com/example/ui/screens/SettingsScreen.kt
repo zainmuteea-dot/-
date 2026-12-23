@@ -38,9 +38,11 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Visibility
@@ -87,6 +89,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -417,6 +420,13 @@ fun SettingsScreen(
                                 },
                                 label = { Text("اسم الموظف (اختياري)") },
                                 placeholder = { Text("مثال: أحمد الكاشير") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Person,
+                                        contentDescription = null,
+                                        tint = EmeraldPrimary
+                                    )
+                                },
                                 singleLine = true,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -431,6 +441,13 @@ fun SettingsScreen(
                                 },
                                 label = { Text("البريد الإلكتروني للموظف") },
                                 placeholder = { Text("cashier@example.com") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Email,
+                                        contentDescription = null,
+                                        tint = EmeraldPrimary
+                                    )
+                                },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                                 modifier = Modifier
@@ -444,10 +461,17 @@ fun SettingsScreen(
                                     employeePassword = it
                                     inviteValidationError = null
                                 },
-                                label = { Text("كلمة المرور للكاشير (اختياري)") },
+                                label = { Text("كلمة المرور للكاشير (لإنشاء الحساب مباشرة)") },
                                 placeholder = { Text("6 أحرف أو أكثر") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.Lock,
+                                        contentDescription = null,
+                                        tint = EmeraldPrimary
+                                    )
+                                },
                                 supportingText = {
-                                    Text("6 أحرف على الأقل لإنشاء الحساب فوراً — لا تُحفظ كلمة المرور في قاعدة البيانات")
+                                    Text("ينشئ المدير حساب الكاشير بهذه الكلمة فوراً — لا تُحفظ كلمة المرور في قاعدة البيانات (اختيارية إن كان للبريد حساب مسبق)")
                                 },
                                 singleLine = true,
                                 visualTransformation = if (showEmployeePassword) {
@@ -457,22 +481,42 @@ fun SettingsScreen(
                                 },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                                 trailingIcon = {
-                                    IconButton(
-                                        onClick = { showEmployeePassword = !showEmployeePassword },
-                                        modifier = Modifier.testTag("toggle_employee_password_visibility")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (showEmployeePassword) {
-                                                Icons.Filled.VisibilityOff
-                                            } else {
-                                                Icons.Filled.Visibility
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = {
+                                                val chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789"
+                                                val rng = SecureRandom()
+                                                employeePassword = buildString(8) {
+                                                    repeat(8) { append(chars[rng.nextInt(chars.length)]) }
+                                                }
+                                                showEmployeePassword = true
+                                                inviteValidationError = null
                                             },
-                                            contentDescription = if (showEmployeePassword) {
-                                                "إخفاء كلمة المرور"
-                                            } else {
-                                                "إظهار كلمة المرور"
-                                            }
-                                        )
+                                            modifier = Modifier.testTag("generate_employee_password_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Key,
+                                                contentDescription = "توليد كلمة مرور عشوائية",
+                                                tint = EmeraldPrimary
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { showEmployeePassword = !showEmployeePassword },
+                                            modifier = Modifier.testTag("toggle_employee_password_visibility")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (showEmployeePassword) {
+                                                    Icons.Filled.VisibilityOff
+                                                } else {
+                                                    Icons.Filled.Visibility
+                                                },
+                                                contentDescription = if (showEmployeePassword) {
+                                                    "إخفاء كلمة المرور"
+                                                } else {
+                                                    "إظهار كلمة المرور"
+                                                }
+                                            )
+                                        }
                                     }
                                 },
                                 modifier = Modifier
@@ -569,7 +613,9 @@ fun SettingsScreen(
                                                 onShowMessage("تم نسخ بيانات دخول الكاشير")
                                             },
                                             shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.testTag("copy_cashier_credentials_button")
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("copy_cashier_credentials_button")
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Filled.ContentCopy,

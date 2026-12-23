@@ -26,6 +26,9 @@ object FirestoreErrorHandler {
     private val _isQuotaExceeded = MutableStateFlow(false)
     val isQuotaExceeded: StateFlow<Boolean> = _isQuotaExceeded.asStateFlow()
 
+    private val _retryTick = MutableStateFlow(0)
+    val retryTick: StateFlow<Int> = _retryTick.asStateFlow()
+
     fun isQuotaExceededError(throwable: Throwable?): Boolean {
         var current: Throwable? = throwable
         var depth = 0
@@ -54,6 +57,7 @@ object FirestoreErrorHandler {
 
     fun clearQuotaExceeded() {
         _isQuotaExceeded.value = false
+        _retryTick.value = _retryTick.value + 1
     }
 
     fun handleFirestoreError(

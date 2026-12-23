@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
@@ -385,36 +386,87 @@ private fun AuthenticatedStoreHost(
         }
 
         is ShopResolutionState.Error -> {
+            val isQuotaError = state.message == FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR
+            val offlineFallbackSession = remember(user.uid, state.message) {
+                if (isQuotaError) membershipRepository.loadOfflineFallbackSession(user) else null
+            }
             ShopResolutionCardShell {
                 Icon(
-                    imageVector = Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = AlertError,
+                    imageVector = if (isQuotaError) Icons.Filled.CloudOff else Icons.Filled.ErrorOutline,
+                    contentDescription = if (isQuotaError) "تجاوز الحد اليومي" else "خطأ في التحميل",
+                    tint = if (isQuotaError) WarningAmber else AlertError,
                     modifier = Modifier.size(48.dp)
                 )
                 Text(
-                    text = "تعذر تحميل بيانات المتجر",
+                    text = if (isQuotaError) "تم تجاوز الحد اليومي المجاني" else "تعذر تحميل بيانات المتجر",
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
                 )
                 Text(
-                    text = state.message,
+                    text = when {
+                        isQuotaError && offlineFallbackSession != null ->
+                            "يمكنك المتابعة الآن لتصفح البيانات المحفوظة محلياً على هذا الجهاز، وستتم المزامنة تلقائياً بعد تجدد الحصة."
+                        isQuotaError ->
+                            "لا توجد بيانات متجر محفوظة محلياً لهذا الحساب على هذا الجهاز بعد. يرجى إعادة المحاولة بعد تجدد الحصة اليومية."
+                        else -> state.message
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
-                Button(
-                    onClick = {
-                        FirestoreErrorHandler.clearQuotaExceeded()
-                        retryTrigger++
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color.White),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) {
-                    Text("إعادة المحاولة")
+                if (offlineFallbackSession != null) {
+                    Button(
+                        onClick = {
+                            FirestoreErrorHandler.markQuotaExceeded()
+                            resolutionState = ShopResolutionState.Active(offlineFallbackSession)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color.White),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("browse_offline_cache_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CloudOff,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Text(
+                            text = "التصفح من الذاكرة المحلية",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            FirestoreErrorHandler.clearQuotaExceeded()
+                            retryTrigger++
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("quota_retry_button")
+                    ) {
+                        Text("إعادة المحاولة")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            FirestoreErrorHandler.clearQuotaExceeded()
+                            retryTrigger++
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary, contentColor = Color.White),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("quota_retry_button")
+                    ) {
+                        Text("إعادة المحاولة")
+                    }
                 }
                 TextButton(
                     onClick = { scope.launch { EmailAuthHelper.signOut() } },
@@ -583,6 +635,7 @@ fun AlmasnaaStoreApp(
     val resetProgress by viewModel.resetProgress.collectAsStateWithLifecycle()
     val aiUiState by aiViewModel.uiState.collectAsStateWithLifecycle()
     val aiMessages by aiViewModel.messages.collectAsStateWithLifecycle()
+    val isQuotaExceeded by FirestoreErrorHandler.isQuotaExceeded.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val allowedTabs = activeRole.allowedTabs
@@ -1060,6 +1113,51 @@ fun AlmasnaaStoreApp(
                         }
 
                         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            if (isQuotaExceeded) {
+                                Surface(
+                                    color = WarningAmber.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                        .testTag("quota_exceeded_browse_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.CloudOff,
+                                            contentDescription = "تجاوز الحد اليومي",
+                                            tint = WarningAmber,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = "تجاوز الحد اليومي — يتم التصفح من البيانات المحفوظة محلياً",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { FirestoreErrorHandler.clearQuotaExceeded() },
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("quota_banner_retry_button")
+                                        ) {
+                                            Text(
+                                                text = "تحديث",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = WarningAmber
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             if (activeRole == UserRole.MANAGER && uiState.pendingCashHandoversCount > 0) {
                                 Surface(
                                     onClick = { showManagerHandoversScreen = true },

@@ -91,6 +91,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,6 +100,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -167,6 +171,36 @@ class FirestoreStoreRepository(
                 FirestoreErrorHandler.markQuotaExceeded()
             }
             cached ?: query.get(Source.DEFAULT).await()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal fun Query.snapshotsWithCacheFallback(
+        metadataChanges: MetadataChanges = MetadataChanges.EXCLUDE
+    ): Flow<QuerySnapshot> = FirestoreErrorHandler.retryTick.flatMapLatest {
+        flow {
+            val cached = runCatching { get(Source.CACHE).await() }.getOrNull()
+            if (cached != null && (!cached.isEmpty || FirestoreErrorHandler.isQuotaExceeded.value || !isOnlineProvider())) {
+                emit(cached)
+            }
+            if (FirestoreErrorHandler.isQuotaExceeded.value) {
+                return@flow
+            }
+            try {
+                emitAll(snapshots(metadataChanges))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (FirestoreErrorHandler.isQuotaExceededError(e)) {
+                    FirestoreErrorHandler.markQuotaExceeded()
+                    val fallback = runCatching { get(Source.CACHE).await() }.getOrNull()
+                    if (fallback != null && (!fallback.isEmpty || cached == null)) {
+                        emit(fallback)
+                    }
+                    return@flow
+                }
+                throw e
+            }
         }
     }
 
@@ -256,7 +290,7 @@ class FirestoreStoreRepository(
     // -------------------------------------------------------------------------
     private val nonBlockingCostsFlow: Flow<Map<String, Double>> =
         col("product_costs")
-            .snapshots()
+            .snapshotsWithCacheFallback()
             .map { snap ->
                 val map = HashMap<String, Double>(snap.documents.size)
                 snap.documents.forEach { doc ->
@@ -284,7 +318,7 @@ class FirestoreStoreRepository(
 
     private fun observeShopProducts(): Flow<List<ProductEntity>> {
         val sharedProductsFlow = col("products")
-            .snapshots(MetadataChanges.INCLUDE)
+            .snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
             .onStart {
                 Log.i(
                     "FirestoreStoreRepo",
@@ -311,7 +345,7 @@ class FirestoreStoreRepository(
     override val products: Flow<List<ProductEntity>> = observeShopProducts()
 
     override val shopCategories: Flow<List<ShopCategory>> = col("categories")
-        .snapshots()
+        .snapshotsWithCacheFallback()
         .map { snap ->
             snap.documents.mapNotNull { it.toShopCategory() }
                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
@@ -321,7 +355,7 @@ class FirestoreStoreRepository(
     override val stockAdjustments: Flow<List<StockAdjustment>> =
         if (userRole == UserRole.MANAGER) {
             col("stock_adjustments")
-                .snapshots(MetadataChanges.INCLUDE)
+                .snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
                 .map { snap ->
                     if (snap.metadata.hasPendingWrites()) markPending(true)
                     snap.documents.mapNotNull { it.toStockAdjustment() }
@@ -335,7 +369,7 @@ class FirestoreStoreRepository(
     // can accurately display returns/cancelled deductions and net sales.
     override val allSalesIncludingReturns: Flow<List<SaleEntity>> =
         combine(
-            col("sales").snapshots(MetadataChanges.INCLUDE),
+            col("sales").snapshotsWithCacheFallback(MetadataChanges.INCLUDE),
             nonBlockingCostsFlow,
             products
         ) { snap, costsByDoc, latestProducts ->
@@ -376,9 +410,9 @@ class FirestoreStoreRepository(
     // Invoices: Manager reads all shop invoices; Cashier reads ONLY their own invoices (aligned with firestore.rules)
     override val invoicesWithItems: Flow<List<InvoiceWithItems>> =
         (if (userRole == UserRole.MANAGER) {
-            col("invoices").snapshots(MetadataChanges.INCLUDE)
+            col("invoices").snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         } else {
-            col("invoices").whereEqualTo("cashierUid", userId).snapshots(MetadataChanges.INCLUDE)
+            col("invoices").whereEqualTo("cashierUid", userId).snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         }).map { snap ->
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toInvoiceWithItems() }
@@ -388,9 +422,9 @@ class FirestoreStoreRepository(
     // Cash Handovers: Manager reads all shop handovers; Cashier reads ONLY their own handovers
     override val cashHandovers: Flow<List<CashHandover>> =
         (if (userRole == UserRole.MANAGER) {
-            col("cash_handovers").snapshots(MetadataChanges.INCLUDE)
+            col("cash_handovers").snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         } else {
-            col("cash_handovers").whereEqualTo("cashierUid", userId).snapshots(MetadataChanges.INCLUDE)
+            col("cash_handovers").whereEqualTo("cashierUid", userId).snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         }).map { snap ->
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toCashHandover() }
@@ -400,9 +434,9 @@ class FirestoreStoreRepository(
     // Immutable Closed Cashier Statements: Manager reads all; Cashier reads ONLY own statements
     override val closedCashierStatements: Flow<List<ClosedCashierStatement>> =
         (if (userRole == UserRole.MANAGER) {
-            col("closed_cashier_statements").snapshots(MetadataChanges.INCLUDE)
+            col("closed_cashier_statements").snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         } else {
-            col("closed_cashier_statements").whereEqualTo("cashierUid", userId).snapshots(MetadataChanges.INCLUDE)
+            col("closed_cashier_statements").whereEqualTo("cashierUid", userId).snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         }).map { snap ->
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toClosedCashierStatement() }
@@ -412,7 +446,7 @@ class FirestoreStoreRepository(
     // Manager-Only Purchase Invoices History (OCR + Manual)
     override val purchaseInvoices: Flow<List<PurchaseInvoiceRecord>> =
         if (userRole == UserRole.MANAGER) {
-            col("purchase_invoices").snapshots(MetadataChanges.INCLUDE).map { snap ->
+            col("purchase_invoices").snapshotsWithCacheFallback(MetadataChanges.INCLUDE).map { snap ->
                 markPending(snap.metadata.hasPendingWrites())
                 snap.documents.mapNotNull { it.toPurchaseInvoiceRecord() }
                     .sortedByDescending { it.invoiceDateMillis }
@@ -424,7 +458,7 @@ class FirestoreStoreRepository(
     // Manager-Only Inventory Reconciliations (drafts + immutable approved history)
     override val inventoryReconciliations: Flow<List<InventoryReconciliationRecord>> =
         if (userRole == UserRole.MANAGER) {
-            col("inventory_reconciliations").snapshots(MetadataChanges.INCLUDE).map { snap ->
+            col("inventory_reconciliations").snapshotsWithCacheFallback(MetadataChanges.INCLUDE).map { snap ->
                 markPending(snap.metadata.hasPendingWrites())
                 snap.documents.mapNotNull { it.toInventoryReconciliationRecord() }
                     .sortedByDescending { if (it.isApproved) it.approvedAtMillis else it.updatedAtMillis }
@@ -435,14 +469,14 @@ class FirestoreStoreRepository(
 
     // Sale Returns (Shared read for duplicate-return protection & statements; Manager-only void)
     override val saleReturns: Flow<List<SaleReturnRecord>> =
-        col("sale_returns").snapshots(MetadataChanges.INCLUDE).map { snap ->
+        col("sale_returns").snapshotsWithCacheFallback(MetadataChanges.INCLUDE).map { snap ->
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toSaleReturnRecord() }
                 .sortedByDescending { it.createdAtMillis }
         }
 
     override val debts: Flow<List<DebtEntity>> = col("debts")
-        .snapshots(MetadataChanges.INCLUDE)
+        .snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         .map { snap ->
             if (snap.metadata.hasPendingWrites()) markPending(true)
             snap.documents.mapNotNull { it.toDebtEntity() }
@@ -450,7 +484,7 @@ class FirestoreStoreRepository(
         }
 
     override val debtPayments: Flow<List<DebtPaymentEntity>> = col("debt_payments")
-        .snapshots()
+        .snapshotsWithCacheFallback()
         .map { snap ->
             snap.documents.mapNotNull { it.toDebtPaymentEntity() }
                 .sortedByDescending { it.paidAt }
