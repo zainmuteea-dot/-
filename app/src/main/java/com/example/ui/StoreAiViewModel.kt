@@ -64,15 +64,25 @@ sealed interface AiUiState {
 
 class StoreAiViewModel : ViewModel() {
 
-    private val systemInstructionText =
+    private val managerSystemInstructionText =
         "أنت المساعد الذكي لمتجر المصنعة في اليمن (متخصص في الأدوات المكتبية والإلكترونيات وألعاب الأطفال). " +
             "تعمل بعملة الريال اليمني (ر.ي). قدّم إجابات عملية، منظمة بنقاط قصيرة وواضحة باللغة العربية، " +
             "واعتمد على بيانات المخزون والمبيعات والديون المرفقة في السؤال عند توفرها دون اختلاق أرقام غير موجودة."
 
-    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+    private val cashierSystemInstructionText =
+        "أنت المساعد الذكي لكاشير متجر المصنعة في اليمن (متخصص في الأدوات المكتبية والإلكترونيات وألعاب الأطفال). " +
+            "تعمل بعملة الريال اليمني (ر.ي). ساعد الكاشير في معرفة أسعار البيع بالتجزئة، توفر الأصناف والنواقص، " +
+            "متابعة ديون العملاء، واقتراح بدائل وحزم بيعية لزيادة المبيعات بإجابات عربية قصيرة وعملية. " +
+            "لا تخترع أرقاماً غير موجودة، ولا تذكر أو تناقش أسعار التكلفة/الجملة أو الأرباح أو بيانات الموردين لأنها خاصة بالإدارة فقط."
+
+    private fun createModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemInstruction: String
+    ): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
-            systemInstruction = content { text(systemInstructionText) },
+            systemInstruction = content { text(systemInstruction) },
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
@@ -80,14 +90,29 @@ class StoreAiViewModel : ViewModel() {
             }
         )
 
-    private val primaryModel by lazy {
+    private val managerPrimaryModel by lazy {
         // gemini-4-hydrogen defaults to HIGH and rejects MINIMAL with HTTP 400; LOW minimizes latency safely.
-        createModel(modelName = PRIMARY_MODEL, level = ThinkingLevel.LOW)
+        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, managerSystemInstructionText)
     }
 
-    private val fallbackModel by lazy {
-        createModel(modelName = FALLBACK_MODEL, level = ThinkingLevel.MINIMAL)
+    private val managerFallbackModel by lazy {
+        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, managerSystemInstructionText)
     }
+
+    private val cashierPrimaryModel by lazy {
+        createModel(PRIMARY_MODEL, ThinkingLevel.LOW, cashierSystemInstructionText)
+    }
+
+    private val cashierFallbackModel by lazy {
+        createModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, cashierSystemInstructionText)
+    }
+
+    private fun modelsForRole(canViewProfits: Boolean): Pair<GenerativeModel, GenerativeModel> =
+        if (canViewProfits) {
+            managerPrimaryModel to managerFallbackModel
+        } else {
+            cashierPrimaryModel to cashierFallbackModel
+        }
 
     private val _uiState = MutableStateFlow<AiUiState>(AiUiState.Idle)
     val uiState: StateFlow<AiUiState> = _uiState.asStateFlow()
@@ -97,6 +122,14 @@ class StoreAiViewModel : ViewModel() {
 
     private val chatHistory = mutableListOf<Content>()
     private var nextMessageId = 1L
+    private var lastCanViewProfits: Boolean? = null
+
+    fun syncRole(canViewProfits: Boolean) {
+        if (lastCanViewProfits != null && lastCanViewProfits != canViewProfits) {
+            clearConversation()
+        }
+        lastCanViewProfits = canViewProfits
+    }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
@@ -114,10 +147,12 @@ class StoreAiViewModel : ViewModel() {
     }
 
     private suspend fun <T> runWithFallback(
+        canViewProfits: Boolean,
         block: suspend (GenerativeModel) -> T
     ): T {
+        val (primary, fallback) = modelsForRole(canViewProfits)
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
             Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
@@ -131,7 +166,7 @@ class StoreAiViewModel : ViewModel() {
         }
 
         _uiState.value = AiUiState.Loading
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
     private fun mapAiErrorMessage(e: Exception): String {
@@ -192,11 +227,14 @@ class StoreAiViewModel : ViewModel() {
     fun sendMessage(
         userPrompt: String,
         storeState: StoreUiState,
-        isNetworkAvailable: Boolean = true
+        isNetworkAvailable: Boolean = true,
+        canViewProfits: Boolean = true
     ) {
         val trimmed = userPrompt.trim()
         if (trimmed.isEmpty()) return
         if (_uiState.value is AiUiState.Loading || _uiState.value is AiUiState.Streaming) return
+
+        syncRole(canViewProfits)
 
         if (!isNetworkAvailable) {
             _uiState.value = AiUiState.Error("المساعد يحتاج اتصال بالإنترنت")
@@ -210,13 +248,13 @@ class StoreAiViewModel : ViewModel() {
         )
         _messages.value = _messages.value + userMsg
 
-        val groundedPrompt = buildGroundedPrompt(trimmed, storeState)
+        val groundedPrompt = buildGroundedPrompt(trimmed, storeState, canViewProfits)
         val snapshotHistory = chatHistory.toList()
 
         viewModelScope.launch {
             _uiState.value = AiUiState.Loading
             try {
-                val replyText = runWithFallback { model ->
+                val replyText = runWithFallback(canViewProfits = canViewProfits) { model ->
                     val chat = model.startChat(history = snapshotHistory)
                     val accumulatedText = StringBuilder()
                     chat.sendMessageStream(groundedPrompt).collect { chunk ->
@@ -265,19 +303,15 @@ class StoreAiViewModel : ViewModel() {
         }
     }
 
-    private fun buildGroundedPrompt(userQuestion: String, state: StoreUiState): String {
+    private fun buildGroundedPrompt(
+        userQuestion: String,
+        state: StoreUiState,
+        canViewProfits: Boolean
+    ): String {
         val lowStockPreview = state.lowStockProducts
             .take(8)
             .joinToString("، ") { "${it.name} (${it.stockQuantity} قطعة)" }
             .ifBlank { "لا توجد نواقص حالياً" }
-
-        val topProfitPreview = state.allProducts
-            .sortedByDescending { it.totalExpectedProfit }
-            .take(6)
-            .joinToString("، ") {
-                "${it.name}: جملة ${FormatUtils.formatNumber(it.wholesalePrice)} / تجزئة ${FormatUtils.formatNumber(it.retailPrice)} / ربح القطعة ${FormatUtils.formatNumber(it.unitProfit)}"
-            }
-            .ifBlank { "لا توجد أصناف مسجلة بعد" }
 
         val unpaidDebtsPreview = state.debts
             .filter { !it.isPaid }
@@ -287,18 +321,46 @@ class StoreAiViewModel : ViewModel() {
             }
             .ifBlank { "لا توجد ديون غير مسددة" }
 
-        return buildString {
-            appendLine("[ملخص بيانات متجر المصنعة الحالية]")
-            appendLine("- عدد الأصناف: ${state.totalProductsCount} | إجمالي القطع: ${state.totalUnitsInStock}")
-            appendLine("- قيمة المخزون بسعر الجملة: ${FormatUtils.formatCurrency(state.totalStockValue)}")
-            appendLine("- الربح المتوقع من المخزون: ${FormatUtils.formatCurrency(state.totalExpectedProfit)}")
-            appendLine("- المبيعات المسجلة: ${state.totalSalesCount} عملية | الأرباح المحققة: ${FormatUtils.formatCurrency(state.totalRealizedProfit)}")
-            appendLine("- النواقص (< 5 قطع): $lowStockPreview")
-            appendLine("- أبرز الأصناف: $topProfitPreview")
-            appendLine("- الديون المستحقة: ${FormatUtils.formatCurrency(state.totalUnpaidDebts)} (${state.unpaidDebtsCount} غير مسدد، ${state.overdueDebtsCount} متأخر) | تفاصيل: $unpaidDebtsPreview")
-            appendLine()
-            append("سؤال التاجر: ")
-            append(userQuestion)
+        return if (canViewProfits) {
+            val topProfitPreview = state.allProducts
+                .sortedByDescending { it.totalExpectedProfit }
+                .take(6)
+                .joinToString("، ") {
+                    "${it.name}: جملة ${FormatUtils.formatNumber(it.wholesalePrice)} / تجزئة ${FormatUtils.formatNumber(it.retailPrice)} / ربح القطعة ${FormatUtils.formatNumber(it.unitProfit)}"
+                }
+                .ifBlank { "لا توجد أصناف مسجلة بعد" }
+
+            buildString {
+                appendLine("[ملخص بيانات متجر المصنعة الحالية]")
+                appendLine("- عدد الأصناف: ${state.totalProductsCount} | إجمالي القطع: ${state.totalUnitsInStock}")
+                appendLine("- قيمة المخزون بسعر الجملة: ${FormatUtils.formatCurrency(state.totalStockValue)}")
+                appendLine("- الربح المتوقع من المخزون: ${FormatUtils.formatCurrency(state.totalExpectedProfit)}")
+                appendLine("- المبيعات المسجلة: ${state.totalSalesCount} عملية | الأرباح المحققة: ${FormatUtils.formatCurrency(state.totalRealizedProfit)}")
+                appendLine("- النواقص (< 5 قطع): $lowStockPreview")
+                appendLine("- أبرز الأصناف: $topProfitPreview")
+                appendLine("- الديون المستحقة: ${FormatUtils.formatCurrency(state.totalUnpaidDebts)} (${state.unpaidDebtsCount} غير مسدد، ${state.overdueDebtsCount} متأخر) | تفاصيل: $unpaidDebtsPreview")
+                appendLine()
+                append("سؤال التاجر: ")
+                append(userQuestion)
+            }
+        } else {
+            val retailProductsPreview = state.allProducts
+                .take(12)
+                .joinToString("، ") {
+                    "${it.name}: سعر البيع ${FormatUtils.formatNumber(it.retailPrice)} ر.ي (المتوفر: ${it.stockQuantity} ${it.unit})"
+                }
+                .ifBlank { "لا توجد أصناف مسجلة بعد" }
+
+            buildString {
+                appendLine("[ملخص بيانات الكاشير - أسعار البيع والتوفر والديون فقط بدون أي تكاليف أو أرباح]")
+                appendLine("- عدد الأصناف: ${state.totalProductsCount} | إجمالي القطع: ${state.totalUnitsInStock}")
+                appendLine("- النواقص (< 5 قطع): $lowStockPreview")
+                appendLine("- عينة أسعار البيع بالتجزئة: $retailProductsPreview")
+                appendLine("- ديون العملاء غير المسددة: ${FormatUtils.formatCurrency(state.totalUnpaidDebts)} (${state.unpaidDebtsCount} غير مسدد، ${state.overdueDebtsCount} متأخر) | تفاصيل: $unpaidDebtsPreview")
+                appendLine()
+                append("سؤال الكاشير: ")
+                append(userQuestion)
+            }
         }
     }
 }

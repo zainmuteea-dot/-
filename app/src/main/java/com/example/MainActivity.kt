@@ -737,7 +737,12 @@ fun AlmasnaaStoreApp(
     }
 
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var showCashierAiScreen by remember { mutableStateOf(false) }
     var showManagerHandoversScreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeRole.canViewProfits) {
+        aiViewModel.syncRole(activeRole.canViewProfits)
+    }
     var showCashierStatementScreen by remember { mutableStateOf(false) }
     var showSoldProductsScreen by remember { mutableStateOf(false) }
     var showPurchaseInvoiceScreen by remember { mutableStateOf(false) }
@@ -795,8 +800,12 @@ fun AlmasnaaStoreApp(
         showSuppliersScreen = false
     }
 
+    BackHandler(enabled = showCashierAiScreen && !showSettingsScreen && !showSaleReturnScreen && !showReconciliationScreen && !showPurchaseInvoiceScreen && !showCashierStatementScreen && !showSoldProductsScreen && !showManagerHandoversScreen && !showSuppliersScreen) {
+        showCashierAiScreen = false
+    }
+
     BackHandler(
-        enabled = !showSettingsScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen &&
+        enabled = !showSettingsScreen && !showCashierAiScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -1021,6 +1030,27 @@ fun AlmasnaaStoreApp(
                 )
             }
 
+            showCashierAiScreen -> {
+                AiAssistantScreen(
+                    storeState = uiState,
+                    aiUiState = aiUiState,
+                    messages = aiMessages,
+                    onSendPrompt = { prompt ->
+                        aiViewModel.sendMessage(
+                            userPrompt = prompt,
+                            storeState = uiState,
+                            isNetworkAvailable = isInternetAvailable(context.applicationContext),
+                            canViewProfits = activeRole.canViewProfits
+                        )
+                    },
+                    onClearChat = aiViewModel::clearConversation,
+                    onDismissError = aiViewModel::dismissError,
+                    canViewProfits = activeRole.canViewProfits,
+                    showBackButton = true,
+                    onBackClick = { showCashierAiScreen = false }
+                )
+            }
+
             else -> {
                 val showFab = when (selectedTab) {
                     AppTab.INVENTORY, AppTab.PROFIT_TABLE -> activeRole.canManageInventory
@@ -1054,7 +1084,8 @@ fun AlmasnaaStoreApp(
                                 }
                             },
                             unreadNotificationsCount = unreadNotificationsCount,
-                            onOpenNotificationsClick = openNotificationsSheet
+                            onOpenNotificationsClick = openNotificationsSheet,
+                            onOpenAiAssistantClick = { showCashierAiScreen = true }
                         )
                     },
                     bottomBar = {
@@ -1375,22 +1406,22 @@ fun AlmasnaaStoreApp(
                                     }
 
                                     AppTab.AI_ASSISTANT -> {
-                                        if (activeRole.canViewProfits) {
-                                            AiAssistantScreen(
-                                                storeState = uiState,
-                                                aiUiState = aiUiState,
-                                                messages = aiMessages,
-                                                onSendPrompt = { prompt ->
-                                                    aiViewModel.sendMessage(
-                                                        userPrompt = prompt,
-                                                        storeState = uiState,
-                                                        isNetworkAvailable = isInternetAvailable(context.applicationContext)
-                                                    )
-                                                },
-                                                onClearChat = aiViewModel::clearConversation,
-                                                onDismissError = aiViewModel::dismissError
-                                            )
-                                        }
+                                        AiAssistantScreen(
+                                            storeState = uiState,
+                                            aiUiState = aiUiState,
+                                            messages = aiMessages,
+                                            onSendPrompt = { prompt ->
+                                                aiViewModel.sendMessage(
+                                                    userPrompt = prompt,
+                                                    storeState = uiState,
+                                                    isNetworkAvailable = isInternetAvailable(context.applicationContext),
+                                                    canViewProfits = activeRole.canViewProfits
+                                                )
+                                            },
+                                            onClearChat = aiViewModel::clearConversation,
+                                            onDismissError = aiViewModel::dismissError,
+                                            canViewProfits = activeRole.canViewProfits
+                                        )
                                     }
 
                                     AppTab.CASHIER_ADD_PRODUCT -> {

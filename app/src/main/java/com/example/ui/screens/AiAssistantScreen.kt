@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -8,10 +9,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -22,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
@@ -30,13 +34,17 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,7 +73,7 @@ private data class QuickPromptItem(
     val prompt: String
 )
 
-private val QUICK_PROMPTS = listOf(
+private val MANAGER_QUICK_PROMPTS = listOf(
     QuickPromptItem(
         label = "تحليل المخزون والنواقص",
         prompt = "حلل حالة المخزون الحالية وحدد أولويات إعادة الطلب للأصناف الناقصة."
@@ -84,6 +92,26 @@ private val QUICK_PROMPTS = listOf(
     )
 )
 
+private val CASHIER_QUICK_PROMPTS = listOf(
+    QuickPromptItem(
+        label = "الأصناف الناقصة",
+        prompt = "ما هي الأصناف الناقصة حالياً التي يجب إبلاغ المدير لإعادة طلبها؟"
+    ),
+    QuickPromptItem(
+        label = "أسعار البيع وتوفر الأصناف",
+        prompt = "اعرض لي ملخصاً سريعاً لأسعار البيع بالتجزئة وتوفر الأصناف المتاحة حالياً."
+    ),
+    QuickPromptItem(
+        label = "متابعة ديون العملاء",
+        prompt = "اقترح رسالة لطيفة وواضحة لتذكير العملاء بالديون المستحقة."
+    ),
+    QuickPromptItem(
+        label = "أفكار لزيادة المبيعات",
+        prompt = "اقترح بدائل وحزماً بيعية تساعدني ككاشير في إقناع الزبون وزيادة قيمة الفاتورة."
+    )
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AiAssistantScreen(
     storeState: StoreUiState,
@@ -92,11 +120,19 @@ fun AiAssistantScreen(
     onSendPrompt: (String) -> Unit,
     onClearChat: () -> Unit,
     onDismissError: () -> Unit,
+    canViewProfits: Boolean = true,
+    showBackButton: Boolean = false,
+    onBackClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val isBusy = aiUiState is AiUiState.Loading || aiUiState is AiUiState.Streaming
+    val quickPrompts = if (canViewProfits) MANAGER_QUICK_PROMPTS else CASHIER_QUICK_PROMPTS
+
+    if (showBackButton) {
+        BackHandler(onBack = onBackClick)
+    }
 
     LaunchedEffect(messages.size, aiUiState) {
         val totalItems = messages.size + if (isBusy) 1 else 0
@@ -105,8 +141,9 @@ fun AiAssistantScreen(
         }
     }
 
+    val screenContent: @Composable (Modifier) -> Unit = { contentModifier ->
     Box(
-        modifier = modifier.fillMaxSize(),
+        modifier = contentModifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
         Column(
@@ -182,7 +219,11 @@ fun AiAssistantScreen(
                                                 color = Color.White
                                             )
                                             Text(
-                                                text = "تحليل فوري للمخزون والأرباح والديون",
+                                                text = if (canViewProfits) {
+                                                    "تحليل فوري للمخزون والأرباح والديون"
+                                                } else {
+                                                    "مساعد سريع للأسعار والتوفر والديون والمبيعات"
+                                                },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = Color.White.copy(alpha = 0.88f)
                                             )
@@ -227,7 +268,7 @@ fun AiAssistantScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(QUICK_PROMPTS) { item ->
+                        items(quickPrompts) { item ->
                             AssistChip(
                                 onClick = {
                                     if (!isBusy) {
@@ -452,6 +493,43 @@ fun AiAssistantScreen(
                 }
             }
         }
+    }
+    }
+
+    if (showBackButton) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = "المساعد الذكي",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onBackClick,
+                            modifier = Modifier.testTag("ai_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "رجوع"
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
+                )
+            },
+            modifier = modifier
+        ) { innerPadding ->
+            screenContent(Modifier.padding(innerPadding))
+        }
+    } else {
+        screenContent(modifier)
     }
 }
 

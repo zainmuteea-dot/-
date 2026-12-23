@@ -87,6 +87,7 @@ fun StoreRoleTopBar(
     onOpenHandoversClick: () -> Unit = {},
     unreadNotificationsCount: Int = 0,
     onOpenNotificationsClick: () -> Unit = {},
+    onOpenAiAssistantClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val syncColor = when (syncStatus) {
@@ -253,6 +254,17 @@ fun StoreRoleTopBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        IconButton(
+                            onClick = onOpenAiAssistantClick,
+                            modifier = Modifier.testTag("open_cashier_ai_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = "المساعد الذكي",
+                                tint = BrandOrange,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
                         NotificationBellIconButton(
                             unreadCount = unreadNotificationsCount,
                             onClick = onOpenNotificationsClick
