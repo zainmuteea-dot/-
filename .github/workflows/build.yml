@@ -14,15 +14,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-
-      - name: Configure GEMINI_API_KEY from GitHub Secrets
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: |
-          if [ -n "$GEMINI_API_KEY" ]; then
-            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > .env
-          fi
+          java-version: '21'
 
       - name: Configure real google-services.json
         env:
@@ -65,7 +57,6 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - run: rm -f app/src/main/java/com/example/ai/AppCheckInit.kt
       - run: chmod +x gradlew
       - run: ./gradlew assembleDebug
       - run: ./gradlew :app:testDebugUnitTest
