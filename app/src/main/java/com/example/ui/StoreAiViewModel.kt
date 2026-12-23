@@ -169,7 +169,7 @@ class StoreAiViewModel : ViewModel() {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
-    private fun mapAiErrorMessage(e: Exception): String {
+    internal fun mapAiErrorMessage(e: Exception): String {
         val raw = listOfNotNull(
             e.message,
             e.cause?.message,
@@ -303,7 +303,7 @@ class StoreAiViewModel : ViewModel() {
         }
     }
 
-    private fun buildGroundedPrompt(
+    internal fun buildGroundedPrompt(
         userQuestion: String,
         state: StoreUiState,
         canViewProfits: Boolean
