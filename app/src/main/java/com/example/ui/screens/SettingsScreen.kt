@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -83,6 +84,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -93,6 +95,10 @@ import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.example.BuildConfig
+import com.example.ai.getAppCheckDebugToken
+import com.example.ai.isValidAppCheckDebugToken
+import com.example.ai.saveAppCheckDebugToken
 import com.example.data.firebase.EmailAuthHelper
 import com.example.data.firebase.PasswordResetResult
 import com.example.data.model.CloudSyncStatus
@@ -1368,6 +1374,15 @@ fun SettingsScreen(
                     }
                 }
 
+                // Debug-only App Check Debug Token Card (NEVER rendered in Release builds)
+                if (BuildConfig.DEBUG) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    AppCheckDebugTokenCard(
+                        context = context,
+                        onShowMessage = onShowMessage
+                    )
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
             }
         }
@@ -1733,3 +1748,177 @@ fun SettingsScreen(
         )
     }
 }
+
+@Composable
+private fun AppCheckDebugTokenCard(
+    context: Context,
+    onShowMessage: (String) -> Unit
+) {
+    var currentToken by remember { mutableStateOf(getAppCheckDebugToken(context)) }
+    var customTokenInput by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 2.dp,
+        border = BorderStroke(1.dp, WarningAmber.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("appcheck_debug_token_card")
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Key,
+                    contentDescription = null,
+                    tint = WarningAmber,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "App Check Debug Token",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            Text(
+                text = "انسخ هذا الرمز وأضفه في Firebase Console ← App Check ← Apps ← Manage debug tokens لتفعيل المساعد الذكي في نسخة التجربة بدون Android Studio.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SelectionContainer {
+                    Text(
+                        text = currentToken.ifBlank { "تعذر قراءة التوكن" },
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            Button(
+                onClick = {
+                    val tokenToCopy = currentToken.ifBlank { getAppCheckDebugToken(context) }
+                    currentToken = tokenToCopy
+                    if (tokenToCopy.isNotBlank()) {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(
+                            ClipData.newPlainText("App Check Debug Token", tokenToCopy)
+                        )
+                        onShowMessage("تم نسخ App Check Debug Token")
+                    } else {
+                        onShowMessage("لا يوجد توكن للنسخ حالياً")
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EmeraldPrimary,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("copy_appcheck_debug_token_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(
+                    text = "نسخ التوكن",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+            Text(
+                text = "أو الصق توكن تم إنشاؤه من Firebase Console:",
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            OutlinedTextField(
+                value = customTokenInput,
+                onValueChange = {
+                    customTokenInput = it
+                    validationError = null
+                },
+                label = { Text("Custom Debug Token (UUID)") },
+                placeholder = { Text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") },
+                singleLine = true,
+                isError = validationError != null,
+                supportingText = validationError?.let { err -> { Text(err) } },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_appcheck_debug_token_input")
+            )
+
+            OutlinedButton(
+                onClick = {
+                    val trimmed = customTokenInput.trim()
+                    if (!isValidAppCheckDebugToken(trimmed)) {
+                        validationError = "يرجى إدخال رمز UUID صحيح (مثال: 123a4567-b89c-12d3-e456-789012345678)"
+                        return@OutlinedButton
+                    }
+                    val saved = saveAppCheckDebugToken(context, trimmed)
+                    if (saved) {
+                        currentToken = trimmed
+                        customTokenInput = ""
+                        validationError = null
+                        onShowMessage("تم حفظ التوكن — أعد تشغيل التطبيق لتفعيله")
+                    } else {
+                        validationError = "تعذر حفظ التوكن، حاول مرة أخرى."
+                    }
+                },
+                enabled = customTokenInput.isNotBlank(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("save_appcheck_debug_token_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Save,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text(
+                    text = "حفظ التوكن",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            }
+
+            Text(
+                text = "تنبيه: هذا القسم يظهر في نسخة التجربة (Debug) فقط — لا تشارك التوكن علناً.",
+                style = MaterialTheme.typography.labelSmall,
+                color = WarningAmber
+            )
+        }
+    }
+}
+

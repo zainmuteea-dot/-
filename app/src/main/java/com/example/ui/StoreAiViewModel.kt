@@ -3,6 +3,7 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.ui.util.FormatUtils
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import java.net.ConnectException
+import java.net.UnknownHostException
 
 private const val TAG = "StoreAiViewModel"
 private const val PRIMARY_MODEL = "gemini-4-hydrogen"
@@ -131,10 +134,74 @@ class StoreAiViewModel : ViewModel() {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
     }
 
-    fun sendMessage(userPrompt: String, storeState: StoreUiState) {
+    private fun mapAiErrorMessage(e: Exception): String {
+        val raw = listOfNotNull(
+            e.message,
+            e.cause?.message,
+            e.localizedMessage
+        ).joinToString(" ").lowercase()
+
+        val isAppCheckFailure =
+            "app check" in raw ||
+                "appcheck" in raw ||
+                "token is invalid" in raw ||
+                ("403" in raw && ("token" in raw || "firebase" in raw))
+
+        if (isAppCheckFailure) {
+            return if (BuildConfig.DEBUG) {
+                "رمز التحقق (App Check) غير مسجل في Firebase. افتح الإعدادات ← App Check Debug Token وانسخ الرمز، ثم أضفه في Firebase Console ← App Check ← Apps ← Manage debug tokens وأعد المحاولة."
+            } else {
+                "رمز التحقق (App Check) غير صالح أو غير مفعّل لهذا التطبيق. يرجى التحقق من إعدادات App Check في Firebase Console ثم المحاولة مرة أخرى."
+            }
+        }
+
+        val isNetworkFailure =
+            e is UnknownHostException ||
+                e is ConnectException ||
+                "unknown host" in raw ||
+                "unable to resolve host" in raw ||
+                "no address associated" in raw ||
+                "network is unreachable" in raw ||
+                "failed to connect" in raw ||
+                "no internet" in raw
+
+        if (isNetworkFailure) {
+            return "المساعد يحتاج اتصال بالإنترنت"
+        }
+
+        val isQuotaFailure =
+            e is QuotaExceededException ||
+                "resource_exhausted" in raw ||
+                "resource exhausted" in raw ||
+                "quota" in raw ||
+                "rate limit" in raw ||
+                "too many requests" in raw ||
+                "429" in raw
+
+        if (isQuotaFailure) {
+            return "تم تجاوز الحد اليومي المجاني للمساعد الذكي — تتجدد الحصة غداً تلقائياً (البيانات المحلية محفوظة كما هي)."
+        }
+
+        if ("403" in raw || "permission_denied" in raw || "permission denied" in raw) {
+            return "تعذر التحقق من صلاحية الوصول للمساعد الذكي. تحقق من إعدادات App Check وFirebase AI Logic في Firebase Console."
+        }
+
+        return "تعذر الاتصال بالمساعد الذكي حالياً. يرجى التحقق من الإنترنت والمحاولة مرة أخرى."
+    }
+
+    fun sendMessage(
+        userPrompt: String,
+        storeState: StoreUiState,
+        isNetworkAvailable: Boolean = true
+    ) {
         val trimmed = userPrompt.trim()
         if (trimmed.isEmpty()) return
         if (_uiState.value is AiUiState.Loading || _uiState.value is AiUiState.Streaming) return
+
+        if (!isNetworkAvailable) {
+            _uiState.value = AiUiState.Error("المساعد يحتاج اتصال بالإنترنت")
+            return
+        }
 
         val userMsg = AiChatMessage(
             id = nextMessageId++,
@@ -181,9 +248,7 @@ class StoreAiViewModel : ViewModel() {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Firebase AI generation failed", e)
-                _uiState.value = AiUiState.Error(
-                    e.localizedMessage ?: "تعذر الاتصال بالمساعد الذكي. يرجى التحقق من الإنترنت والمحاولة مرة أخرى."
-                )
+                _uiState.value = AiUiState.Error(mapAiErrorMessage(e))
             }
         }
     }

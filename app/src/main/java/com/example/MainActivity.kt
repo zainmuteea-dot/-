@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -1377,7 +1380,13 @@ fun AlmasnaaStoreApp(
                                                 storeState = uiState,
                                                 aiUiState = aiUiState,
                                                 messages = aiMessages,
-                                                onSendPrompt = { aiViewModel.sendMessage(it, uiState) },
+                                                onSendPrompt = { prompt ->
+                                                    aiViewModel.sendMessage(
+                                                        userPrompt = prompt,
+                                                        storeState = uiState,
+                                                        isNetworkAvailable = isInternetAvailable(context.applicationContext)
+                                                    )
+                                                },
                                                 onClearChat = aiViewModel::clearConversation,
                                                 onDismissError = aiViewModel::dismissError
                                             )
@@ -1626,3 +1635,11 @@ fun AlmasnaaStoreApp(
     }
     }
 }
+
+private fun isInternetAvailable(context: Context): Boolean = runCatching {
+    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        ?: return@runCatching false
+    val network = cm.activeNetwork ?: return@runCatching false
+    val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+}.getOrDefault(false)
