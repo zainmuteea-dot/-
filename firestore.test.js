@@ -2011,6 +2011,264 @@ test("Stock adjustment audit log RBAC: Manager creates/reads immutable logs; Cas
   );
 });
 
+test("Debt payments receivedByUid hardening: Cashier cannot spoof receivedByUid; Manager can restore historical cashier payment", async () => {
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const shopRef = mDb.collection("shops").doc(MANAGER_UID);
+  const cShopRef = cDb.collection("shops").doc(MANAGER_UID);
+  const ts = pastDate(2000);
+
+  const basePayment = {
+    debtId: 101,
+    customerName: "سالم العميل",
+    amountPaid: 50,
+    paymentMethod: "CASH",
+    referenceNumber: "REF-1",
+    notes: "دفعة",
+    paidAt: Date.now() - 1000,
+    createdAt: ts,
+  };
+
+  // Cashier cannot spoof Manager's receivedByUid
+  await assertFails(
+    cShopRef.collection("debt_payments").doc("dp_spoof").set({
+      ...basePayment,
+      receivedByUid: MANAGER_UID,
+      receivedByName: "المدير",
+    })
+  );
+
+  // Cashier can create with own receivedByUid
+  await assertSucceeds(
+    cShopRef.collection("debt_payments").doc("dp_cashier_ok").set({
+      ...basePayment,
+      receivedByUid: CASHIER_UID,
+      receivedByName: "علي كاشير",
+    })
+  );
+
+  // Cashier can create legacy record omitting receivedByUid
+  await assertSucceeds(
+    cShopRef.collection("debt_payments").doc("dp_legacy_ok").set({
+      ...basePayment,
+    })
+  );
+
+  // Manager can restore historical cashier payment record from backup
+  await assertSucceeds(
+    shopRef.collection("debt_payments").doc("dp_mgr_restore").set({
+      ...basePayment,
+      receivedByUid: CASHIER_UID,
+      receivedByName: "علي كاشير",
+    })
+  );
+});
+
+test("Invoice update return link hardening: Cashier must link own active sale_return with matching invoiceNumber", async () => {
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const mShop = mDb.collection("shops").doc(MANAGER_UID);
+  const cShop = cDb.collection("shops").doc(MANAGER_UID);
+  const ts = pastDate(3000);
+
+  await assertSucceeds(
+    cShop.collection("invoices").doc("inv_chk_1").set({
+      invoiceNumber: "INV-1001",
+      customerName: "زبون",
+      paymentMethod: "CASH",
+      subtotal: 100,
+      discount: 0,
+      totalAmount: 100,
+      itemCount: 1,
+      cashierName: "علي كاشير",
+      cashierUid: CASHIER_UID,
+      notes: "",
+      items: [{ productName: "قلم", quantity: 1, unitPrice: 100 }],
+      createdAtMillis: Date.now() - 2000,
+      createdAt: ts,
+    })
+  );
+
+  const baseReturn = {
+    invoiceId: 1,
+    customerName: "زبون",
+    customerPhone: "",
+    reason: "damaged",
+    notes: "",
+    refundMethod: "CASH",
+    items: [{ productId: 1, productName: "قلم", quantity: 1, unitPrice: 100 }],
+    replacementItems: [],
+    totalReturnAmount: 100,
+    replacementTotalAmount: 0,
+    totalCostLoss: 0,
+    totalProfitImpact: -20,
+    cashRefundAmount: 100,
+    exchangeCashPaidByCustomer: 0,
+    debtId: 0,
+    debtDeductedAmount: 0,
+    status: "active",
+    createdAtMillis: Date.now() - 1000,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // Seed a return created by Manager for INV-1001
+  await assertSucceeds(
+    mShop.collection("sale_returns").doc("ret_mgr_1").set({
+      ...baseReturn,
+      returnNumber: "RET-MGR-1",
+      invoiceNumber: "INV-1001",
+      createdByUid: MANAGER_UID,
+      createdByName: "المدير",
+    })
+  );
+
+  // Cashier DENIED linking a return created by Manager
+  await assertFails(
+    cShop.collection("invoices").doc("inv_chk_1").update({
+      hasReturn: true,
+      returnedTotal: 100,
+      lastReturnId: "ret_mgr_1",
+    })
+  );
+
+  // Cashier DENIED linking own return with mismatched invoiceNumber
+  const wrongBatch = cDb.batch();
+  wrongBatch.set(cShop.collection("sale_returns").doc("ret_wrong_inv"), {
+    ...baseReturn,
+    returnNumber: "RET-WRONG-1",
+    invoiceNumber: "INV-9999",
+    createdByUid: CASHIER_UID,
+    createdByName: "علي كاشير",
+  });
+  wrongBatch.update(cShop.collection("invoices").doc("inv_chk_1"), {
+    hasReturn: true,
+    returnedTotal: 100,
+    lastReturnId: "ret_wrong_inv",
+  });
+  await assertFails(wrongBatch.commit());
+
+  // Cashier ALLOWED linking own active return with matching invoiceNumber
+  const okBatch = cDb.batch();
+  okBatch.set(cShop.collection("sale_returns").doc("ret_ok_1"), {
+    ...baseReturn,
+    returnNumber: "RET-OK-1",
+    invoiceNumber: "INV-1001",
+    createdByUid: CASHIER_UID,
+    createdByName: "علي كاشير",
+  });
+  okBatch.update(cShop.collection("invoices").doc("inv_chk_1"), {
+    hasReturn: true,
+    returnedTotal: 100,
+    lastReturnId: "ret_ok_1",
+  });
+  await assertSucceeds(okBatch.commit());
+});
+
+test("Products Tier 2C EXCHANGE hardening: Cashier cannot drop stock below existing - quantitySold or omit replacementItems", async () => {
+  await bootstrapShopAndCashier();
+  const mDb = managerDb();
+  const cDb = cashierDb();
+  const mShop = mDb.collection("shops").doc(MANAGER_UID);
+  const cShop = cDb.collection("shops").doc(MANAGER_UID);
+  const ts = pastDate(3000);
+
+  await assertSucceeds(
+    mShop.collection("products").doc("exch_p1").set({
+      name: "صنف استبدال",
+      category: "STATIONERY",
+      retailPrice: 100,
+      stockQuantity: 10,
+      barcode: "6298880001",
+      imagePath: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  const saleBase = {
+    productId: 1,
+    productName: "صنف استبدال",
+    quantitySold: 2,
+    unitWholesalePrice: 60,
+    unitRetailPrice: 100,
+    totalAmount: 200,
+    totalProfit: 80,
+    cashierName: "علي كاشير",
+    cashierUid: CASHIER_UID,
+    soldAt: Date.now() - 1000,
+    createdAt: ts,
+  };
+
+  const exchReturnBase = {
+    returnNumber: "RET-EXCH-1",
+    invoiceId: 1,
+    invoiceNumber: "INV-2001",
+    customerName: "زبون",
+    customerPhone: "",
+    reason: "wrong_variant",
+    notes: "",
+    refundMethod: "EXCHANGE",
+    items: [{ productId: 1, productName: "صنف استبدال", quantity: 1, unitPrice: 100 }],
+    replacementItems: [{ productId: 1, productName: "صنف استبدال", quantity: 2, unitPrice: 100 }],
+    totalReturnAmount: 100,
+    replacementTotalAmount: 200,
+    totalCostLoss: 0,
+    totalProfitImpact: 40,
+    cashRefundAmount: 0,
+    exchangeCashPaidByCustomer: 100,
+    debtId: 0,
+    debtDeductedAmount: 0,
+    status: "active",
+    createdByUid: CASHIER_UID,
+    createdByName: "علي كاشير",
+    createdAtMillis: Date.now() - 1000,
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  // DENIED: dropping stock from 10 to 5 when sale.quantitySold is 2 (min allowed is 8)
+  const overDropBatch = cDb.batch();
+  overDropBatch.set(cShop.collection("sale_returns").doc("ret_exch_bad1"), exchReturnBase);
+  overDropBatch.set(cShop.collection("sales").doc("sale_exch_bad1"), saleBase);
+  overDropBatch.update(cShop.collection("products").doc("exch_p1"), {
+    stockQuantity: 5,
+    lastReturnId: "ret_exch_bad1",
+    lastSaleId: "sale_exch_bad1",
+    updatedAt: pastDate(500),
+  });
+  await assertFails(overDropBatch.commit());
+
+  // DENIED: empty replacementItems in EXCHANGE
+  const emptyReplBatch = cDb.batch();
+  emptyReplBatch.set(cShop.collection("sale_returns").doc("ret_exch_bad2"), {
+    ...exchReturnBase,
+    replacementItems: [],
+  });
+  emptyReplBatch.set(cShop.collection("sales").doc("sale_exch_bad2"), saleBase);
+  emptyReplBatch.update(cShop.collection("products").doc("exch_p1"), {
+    stockQuantity: 9,
+    lastReturnId: "ret_exch_bad2",
+    lastSaleId: "sale_exch_bad2",
+    updatedAt: pastDate(500),
+  });
+  await assertFails(emptyReplBatch.commit());
+
+  // ALLOWED: stock 10 -> 9 (>= 10 - 2 = 8) with non-empty replacementItems
+  const okBatch = cDb.batch();
+  okBatch.set(cShop.collection("sale_returns").doc("ret_exch_ok"), exchReturnBase);
+  okBatch.set(cShop.collection("sales").doc("sale_exch_ok"), saleBase);
+  okBatch.update(cShop.collection("products").doc("exch_p1"), {
+    stockQuantity: 9,
+    lastReturnId: "ret_exch_ok",
+    lastSaleId: "sale_exch_ok",
+    updatedAt: pastDate(500),
+  });
+  await assertSucceeds(okBatch.commit());
+});
+
 
 
 

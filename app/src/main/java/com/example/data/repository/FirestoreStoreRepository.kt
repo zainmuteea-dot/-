@@ -89,8 +89,12 @@ import com.google.firebase.firestore.snapshots
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
@@ -98,6 +102,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -127,7 +132,9 @@ class FirestoreStoreRepository(
     private fun resolveProductDocId(productId: Long): String =
         productDocIds[productId] ?: productId.toString()
 
-    private suspend fun getDocCacheFirst(ref: DocumentReference): DocumentSnapshot {
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    internal suspend fun getDocCacheFirst(ref: DocumentReference): DocumentSnapshot {
         val cached = runCatching { ref.get(Source.CACHE).await() }.getOrNull()
         if (cached != null && cached.exists()) return cached
         if (FirestoreErrorHandler.isQuotaExceeded.value || !isOnlineProvider()) {
@@ -145,7 +152,7 @@ class FirestoreStoreRepository(
         }
     }
 
-    private suspend fun getQueryCacheFirst(query: Query): QuerySnapshot {
+    internal suspend fun getQueryCacheFirst(query: Query): QuerySnapshot {
         val cached = runCatching { query.get(Source.CACHE).await() }.getOrNull()
         if (cached != null && !cached.isEmpty) return cached
         if (FirestoreErrorHandler.isQuotaExceeded.value || !isOnlineProvider()) {
@@ -160,6 +167,22 @@ class FirestoreStoreRepository(
                 FirestoreErrorHandler.markQuotaExceeded()
             }
             cached ?: query.get(Source.DEFAULT).await()
+        }
+    }
+
+    internal suspend fun deleteDocsInBatches(
+        docs: List<DocumentSnapshot>,
+        extraDeleteRef: DocumentReference? = null,
+        opPath: String
+    ) {
+        val allRefs = ArrayList<DocumentReference>(docs.size + if (extraDeleteRef != null) 1 else 0)
+        docs.forEach { allRefs.add(it.reference) }
+        if (extraDeleteRef != null) allRefs.add(extraDeleteRef)
+        if (allRefs.isEmpty()) return
+        for (chunk in allRefs.chunked(400)) {
+            val batch = db.batch()
+            chunk.forEach { ref -> batch.delete(ref) }
+            batch.commit().awaitOrQueueOffline(OperationType.DELETE, opPath)
         }
     }
 
@@ -233,7 +256,7 @@ class FirestoreStoreRepository(
     // -------------------------------------------------------------------------
     private val nonBlockingCostsFlow: Flow<Map<String, Double>> =
         col("product_costs")
-            .snapshots(MetadataChanges.INCLUDE)
+            .snapshots()
             .map { snap ->
                 val map = HashMap<String, Double>(snap.documents.size)
                 snap.documents.forEach { doc ->
@@ -253,6 +276,11 @@ class FirestoreStoreRepository(
                 )
                 emit(latestCostsByDocId.toMap())
             }
+            .shareIn(
+                scope = repoScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
 
     private fun observeShopProducts(): Flow<List<ProductEntity>> {
         val sharedProductsFlow = col("products")
@@ -273,13 +301,17 @@ class FirestoreStoreRepository(
             nonBlockingCostsFlow
         ) { docs, costs ->
             parseProductSnapshots(docs, costs)
-        }
+        }.shareIn(
+            scope = repoScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+            replay = 1
+        )
     }
 
     override val products: Flow<List<ProductEntity>> = observeShopProducts()
 
     override val shopCategories: Flow<List<ShopCategory>> = col("categories")
-        .snapshots(MetadataChanges.INCLUDE)
+        .snapshots()
         .map { snap ->
             snap.documents.mapNotNull { it.toShopCategory() }
                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
@@ -331,7 +363,11 @@ class FirestoreStoreRepository(
                     sale
                 }
             }.sortedByDescending { it.soldAt }
-        }
+        }.shareIn(
+            scope = repoScope,
+            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+            replay = 1
+        )
 
     // Active (non-cancelled, non-returned) sales used by profit summaries, sold products, and notifications.
     override val allSales: Flow<List<SaleEntity>> =
@@ -414,7 +450,7 @@ class FirestoreStoreRepository(
         }
 
     override val debtPayments: Flow<List<DebtPaymentEntity>> = col("debt_payments")
-        .snapshots(MetadataChanges.INCLUDE)
+        .snapshots()
         .map { snap ->
             snap.documents.mapNotNull { it.toDebtPaymentEntity() }
                 .sortedByDescending { it.paidAt }
@@ -1016,9 +1052,9 @@ class FirestoreStoreRepository(
         return try {
             val productRef = col("products").document(docId)
             val wholesaleCost = latestCostsByDocId[docId] ?: runCatching {
-                col("product_costs").document(docId).get().await().toProductCostValue()
+                getDocCacheFirst(col("product_costs").document(docId)).toProductCostValue()
             }.getOrNull()
-            val current = productRef.get().await().toProductEntity(wholesalePriceOverride = wholesaleCost)
+            val current = getDocCacheFirst(productRef).toProductEntity(wholesalePriceOverride = wholesaleCost)
                 ?: throw IllegalStateException("الصنف غير موجود")
             if (current.stockQuantity < quantitySold) {
                 throw IllegalStateException("الكمية المتوفرة في المخزون غير كافية (${current.stockQuantity})")
@@ -1420,12 +1456,12 @@ class FirestoreStoreRepository(
         val docId = generateNumericId().toString()
         val path = "shops/$shopId/cash_handovers/$docId"
         return try {
-            // Re-verify remaining cash balance before creating handover
-            val myInvoices = col("invoices").whereEqualTo("cashierUid", uid).get().await()
+            // Re-verify remaining cash balance using cache-first queries to protect read quota
+            val myInvoices = getQueryCacheFirst(col("invoices").whereEqualTo("cashierUid", uid))
                 .documents.mapNotNull { it.toInvoiceWithItems() }
             val myCashSales = myInvoices.sumOf { it.invoice.effectiveCashAmount }
 
-            val allDebtPaymentsSnap = col("debt_payments").get().await()
+            val allDebtPaymentsSnap = getQueryCacheFirst(col("debt_payments"))
                 .documents.mapNotNull { it.toDebtPaymentEntity() }
             val myCollectedDebtCash = CashierStatementCalculator.allCashDebtRepaymentsCollectedByCashier(
                 debtPayments = allDebtPaymentsSnap,
@@ -1433,7 +1469,7 @@ class FirestoreStoreRepository(
                 cashierName = cashierName
             )
 
-            val myHandovers = col("cash_handovers").whereEqualTo("cashierUid", uid).get().await()
+            val myHandovers = getQueryCacheFirst(col("cash_handovers").whereEqualTo("cashierUid", uid))
                 .documents.mapNotNull { it.toCashHandover() }
             val confirmedTotal = myHandovers
                 .filter { it.status == CashHandoverStatus.CONFIRMED }
@@ -1489,7 +1525,7 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/cash_handovers/$handoverId"
         return try {
             val ref = col("cash_handovers").document(handoverId)
-            val current = ref.get().await().toCashHandover()
+            val current = getDocCacheFirst(ref).toCashHandover()
                 ?: return Result.failure(IllegalStateException("طلب التسليم غير موجود"))
             if (current.status != CashHandoverStatus.PENDING) {
                 return Result.failure(IllegalStateException("لا يمكن تعديل عملية تسليم بعد تأكيدها أو رفضها"))
@@ -1530,7 +1566,7 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/cash_handovers/$handoverId"
         return try {
             val ref = col("cash_handovers").document(handoverId)
-            val current = ref.get().await().toCashHandover()
+            val current = getDocCacheFirst(ref).toCashHandover()
                 ?: return Result.failure(IllegalStateException("طلب التسليم غير موجود"))
             if (current.status != CashHandoverStatus.PENDING) {
                 return Result.failure(IllegalStateException("لا يمكن تعديل عملية تسليم بعد تأكيدها أو رفضها"))
@@ -1650,7 +1686,7 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/debts/$debtId"
         return try {
             val debtRef = col("debts").document(debtId.toString())
-            val current = debtRef.get().await().toDebtEntity()
+            val current = getDocCacheFirst(debtRef).toDebtEntity()
                 ?: throw IllegalStateException("سجل الدين غير موجود")
             val remaining = current.remainingAmount
             if (remaining <= 0.0 || current.isPaid) {
@@ -1726,14 +1762,13 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/debt_payments/$paymentId"
         return try {
             val paymentRef = col("debt_payments").document(paymentId.toString())
-            val payment = paymentRef.get().await().toDebtPaymentEntity() ?: return Result.success(Unit)
+            val payment = getDocCacheFirst(paymentRef).toDebtPaymentEntity() ?: return Result.success(Unit)
             val debtRef = col("debts").document(payment.debtId.toString())
-            val debt = debtRef.get().await().toDebtEntity()
+            val debt = getDocCacheFirst(debtRef).toDebtEntity()
 
-            val remainingPayments = col("debt_payments")
-                .whereEqualTo("debtId", payment.debtId)
-                .get()
-                .await()
+            val remainingPayments = getQueryCacheFirst(
+                col("debt_payments").whereEqualTo("debtId", payment.debtId)
+            )
                 .documents
                 .mapNotNull { it.toDebtPaymentEntity() }
                 .filter { it.id != paymentId }
@@ -1778,7 +1813,7 @@ class FirestoreStoreRepository(
         val path = "shops/$shopId/debts/$debtId"
         return try {
             val debtRef = col("debts").document(debtId.toString())
-            val current = debtRef.get().await().toDebtEntity() ?: return Result.success(Unit)
+            val current = getDocCacheFirst(debtRef).toDebtEntity() ?: return Result.success(Unit)
             val batch = db.batch()
 
             if (isPaid) {
@@ -1813,10 +1848,9 @@ class FirestoreStoreRepository(
                     )
                 )
             } else {
-                val payments = col("debt_payments")
-                    .whereEqualTo("debtId", current.id)
-                    .get()
-                    .await()
+                val payments = getQueryCacheFirst(
+                    col("debt_payments").whereEqualTo("debtId", current.id)
+                )
                     .documents
                     .mapNotNull { it.toDebtPaymentEntity() }
                     .sortedByDescending { it.paidAt }
@@ -1862,15 +1896,14 @@ class FirestoreStoreRepository(
         }
         val path = "shops/$shopId/debts/$debtId"
         return try {
-            val childPayments = col("debt_payments")
-                .whereEqualTo("debtId", debtId)
-                .get()
-                .await()
-                .documents
-            val batch = db.batch()
-            childPayments.forEach { batch.delete(it.reference) }
-            batch.delete(col("debts").document(debtId.toString()))
-            batch.commit().awaitOrQueueOffline(OperationType.DELETE, path)
+            val childPayments = getQueryCacheFirst(
+                col("debt_payments").whereEqualTo("debtId", debtId)
+            ).documents
+            deleteDocsInBatches(
+                docs = childPayments,
+                extraDeleteRef = col("debts").document(debtId.toString()),
+                opPath = path
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

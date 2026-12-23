@@ -71,6 +71,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
@@ -336,11 +337,13 @@ class StoreViewModel(
             MutableStateFlow(emptyList())
         }
 
-    private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
-        repository.allSales.resilientState("sales", emptyList())
-
     private val sharedAllSalesWithReturnsFlow: StateFlow<List<SaleEntity>> =
         repository.allSalesIncludingReturns.resilientState("sales", emptyList())
+
+    private val sharedSalesFlow: StateFlow<List<SaleEntity>> =
+        sharedAllSalesWithReturnsFlow
+            .map { list -> list.filter { !it.isReturnedOrCancelled } }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val sharedClosedStatementsFlow: StateFlow<List<ClosedCashierStatement>> =
         repository.closedCashierStatements.resilientState("closed_cashier_statements", emptyList())

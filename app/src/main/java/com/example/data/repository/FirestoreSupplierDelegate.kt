@@ -17,7 +17,6 @@ import com.example.data.local.SupplierPaymentEntity
 import com.example.data.local.SupplierWithDebts
 import com.example.data.model.DebtPaymentMethod
 import com.example.data.model.UserRole
-import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -35,7 +34,7 @@ class FirestoreSupplierDelegate(
     val suppliersFlow: Flow<List<SupplierEntity>> =
         if (isManager) {
             repo.col("suppliers")
-                .snapshots(MetadataChanges.INCLUDE)
+                .snapshots()
                 .map { snap ->
                     snap.documents.mapNotNull { it.toSupplierEntity() }
                         .sortedBy { it.name.lowercase() }
@@ -47,7 +46,7 @@ class FirestoreSupplierDelegate(
     val supplierDebtsFlow: Flow<List<SupplierDebtEntity>> =
         if (isManager) {
             repo.col("supplier_debts")
-                .snapshots(MetadataChanges.INCLUDE)
+                .snapshots()
                 .map { snap ->
                     snap.documents.mapNotNull { it.toSupplierDebtEntity() }
                         .sortedWith(compareBy<SupplierDebtEntity> { it.isSettled }.thenBy { it.dueDateMillis })
@@ -59,7 +58,7 @@ class FirestoreSupplierDelegate(
     val supplierPayments: Flow<List<SupplierPaymentEntity>> =
         if (isManager) {
             repo.col("supplier_payments")
-                .snapshots(MetadataChanges.INCLUDE)
+                .snapshots()
                 .map { snap ->
                     snap.documents.mapNotNull { it.toSupplierPaymentEntity() }
                         .sortedByDescending { it.paidAt }
@@ -163,24 +162,18 @@ class FirestoreSupplierDelegate(
         }
         val path = "shops/${repo.shopId}/suppliers/$supplierId"
         return try {
-            val debts = repo.col("supplier_debts")
-                .whereEqualTo("supplierId", supplierId)
-                .get()
-                .await()
-                .documents
-            val payments = repo.col("supplier_payments")
-                .whereEqualTo("supplierId", supplierId)
-                .get()
-                .await()
-                .documents
+            val debts = repo.getQueryCacheFirst(
+                repo.col("supplier_debts").whereEqualTo("supplierId", supplierId)
+            ).documents
+            val payments = repo.getQueryCacheFirst(
+                repo.col("supplier_payments").whereEqualTo("supplierId", supplierId)
+            ).documents
 
-            val batch = repo.db.batch()
-            payments.forEach { batch.delete(it.reference) }
-            debts.forEach { batch.delete(it.reference) }
-            batch.delete(repo.col("suppliers").document(supplierId.toString()))
-            with(repo) {
-                batch.commit().awaitOrQueueOffline(OperationType.DELETE, path)
-            }
+            repo.deleteDocsInBatches(
+                docs = payments + debts,
+                extraDeleteRef = repo.col("suppliers").document(supplierId.toString()),
+                opPath = path
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -238,17 +231,14 @@ class FirestoreSupplierDelegate(
         }
         val path = "shops/${repo.shopId}/supplier_debts/$debtId"
         return try {
-            val payments = repo.col("supplier_payments")
-                .whereEqualTo("supplierDebtId", debtId)
-                .get()
-                .await()
-                .documents
-            val batch = repo.db.batch()
-            payments.forEach { batch.delete(it.reference) }
-            batch.delete(repo.col("supplier_debts").document(debtId.toString()))
-            with(repo) {
-                batch.commit().awaitOrQueueOffline(OperationType.DELETE, path)
-            }
+            val payments = repo.getQueryCacheFirst(
+                repo.col("supplier_payments").whereEqualTo("supplierDebtId", debtId)
+            ).documents
+            repo.deleteDocsInBatches(
+                docs = payments,
+                extraDeleteRef = repo.col("supplier_debts").document(debtId.toString()),
+                opPath = path
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -277,7 +267,7 @@ class FirestoreSupplierDelegate(
         val path = "shops/${repo.shopId}/supplier_debts/$supplierDebtId"
         return try {
             val debtRef = repo.col("supplier_debts").document(supplierDebtId.toString())
-            val current = debtRef.get().await().toSupplierDebtEntity()
+            val current = repo.getDocCacheFirst(debtRef).toSupplierDebtEntity()
                 ?: throw IllegalStateException("حساب الدين للمورد غير موجود")
             val remaining = current.remainingAmount
             if (remaining <= 0.0 || current.isSettled) {
@@ -352,14 +342,13 @@ class FirestoreSupplierDelegate(
         val path = "shops/${repo.shopId}/supplier_payments/$paymentId"
         return try {
             val payRef = repo.col("supplier_payments").document(paymentId.toString())
-            val payment = payRef.get().await().toSupplierPaymentEntity() ?: return Result.success(Unit)
+            val payment = repo.getDocCacheFirst(payRef).toSupplierPaymentEntity() ?: return Result.success(Unit)
             val debtRef = repo.col("supplier_debts").document(payment.supplierDebtId.toString())
-            val debt = debtRef.get().await().toSupplierDebtEntity()
+            val debt = repo.getDocCacheFirst(debtRef).toSupplierDebtEntity()
 
-            val remainingPayments = repo.col("supplier_payments")
-                .whereEqualTo("supplierDebtId", payment.supplierDebtId)
-                .get()
-                .await()
+            val remainingPayments = repo.getQueryCacheFirst(
+                repo.col("supplier_payments").whereEqualTo("supplierDebtId", payment.supplierDebtId)
+            )
                 .documents
                 .mapNotNull { it.toSupplierPaymentEntity() }
                 .filter { it.id != paymentId }

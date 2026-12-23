@@ -450,11 +450,14 @@ class ShopMembershipRepository(
         val safeDisplayName = displayName.trim().take(120).ifBlank { "المدير" }
 
         val shopRef = db.collection("shops").document(uid)
-        val shopExists = runCatching { shopRef.get().await().exists() }.getOrDefault(false)
+        val shopExists = runCatching { shopRef.get(Source.CACHE).await().exists() }.getOrDefault(false) ||
+            runCatching { shopRef.get().await().exists() }.getOrDefault(false)
         val memberRef = shopRef.collection("members").document(uid)
-        val memberExists = runCatching { memberRef.get().await().exists() }.getOrDefault(false)
+        val memberExists = runCatching { memberRef.get(Source.CACHE).await().exists() }.getOrDefault(false) ||
+            runCatching { memberRef.get().await().exists() }.getOrDefault(false)
         val linkRef = db.collection("user_shops").document(uid)
-        val linkExists = runCatching { linkRef.get().await().exists() }.getOrDefault(false)
+        val linkExists = runCatching { linkRef.get(Source.CACHE).await().exists() }.getOrDefault(false) ||
+            runCatching { linkRef.get().await().exists() }.getOrDefault(false)
 
         if (!shopExists || !memberExists || !linkExists) {
             val batch = db.batch()

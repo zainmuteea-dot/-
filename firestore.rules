@@ -890,72 +890,86 @@ service cloud.firestore {
             )
           );
 
+        function matchesCashierExchangeDocs(shopId, retId, saleId) {
+          let retPath = /databases/$(database)/documents/shops/$(shopId)/sale_returns/$(retId);
+          let salePath = /databases/$(database)/documents/shops/$(shopId)/sales/$(saleId);
+          return !exists(retPath)
+            && existsAfter(retPath)
+            && getAfter(retPath).data.createdByUid == request.auth.uid
+            && getAfter(retPath).data.status == 'active'
+            && getAfter(retPath).data.refundMethod == 'EXCHANGE'
+            && getAfter(retPath).data.replacementItems.size() >= 1
+            && !exists(salePath)
+            && existsAfter(salePath)
+            && getAfter(salePath).data.cashierUid == request.auth.uid
+            && incoming().stockQuantity >= (existing().stockQuantity - getAfter(salePath).data.quantitySold);
+        }
+
+        function matchesCashierSaleDoc(shopId, saleId) {
+          let salePath = /databases/$(database)/documents/shops/$(shopId)/sales/$(saleId);
+          return !exists(salePath)
+            && existsAfter(salePath)
+            && getAfter(salePath).data.cashierUid == request.auth.uid
+            && getAfter(salePath).data.quantitySold == (existing().stockQuantity - incoming().stockQuantity);
+        }
+
+        function matchesCashierReturnDoc(shopId, retId) {
+          let retPath = /databases/$(database)/documents/shops/$(shopId)/sale_returns/$(retId);
+          return !exists(retPath)
+            && existsAfter(retPath)
+            && getAfter(retPath).data.createdByUid == request.auth.uid
+            && getAfter(retPath).data.status == 'active';
+        }
+
+        function checkCashierProductUpdate(shopId) {
+          let affected = incoming().diff(existing()).affectedKeys();
+          return incoming().stockQuantity is int
+            && incoming().stockQuantity >= 0
+            && isValidTimestamp(incoming().updatedAt)
+            && (
+              (
+                affected.hasOnly(['stockQuantity', 'lastSaleId', 'updatedAt'])
+                && incoming().stockQuantity < existing().stockQuantity
+                && ('lastSaleId' in incoming())
+                && isValidId(incoming().lastSaleId)
+                && matchesCashierSaleDoc(shopId, incoming().lastSaleId)
+              ) || (
+                affected.hasOnly(['stockQuantity', 'lastReturnId', 'updatedAt'])
+                && incoming().stockQuantity > existing().stockQuantity
+                && ('lastReturnId' in incoming())
+                && isValidId(incoming().lastReturnId)
+                && matchesCashierReturnDoc(shopId, incoming().lastReturnId)
+              ) || (
+                affected.hasOnly(['stockQuantity', 'lastReturnId', 'lastSaleId', 'updatedAt'])
+                && ('lastReturnId' in incoming())
+                && isValidId(incoming().lastReturnId)
+                && ('lastSaleId' in incoming())
+                && isValidId(incoming().lastSaleId)
+                && matchesCashierExchangeDocs(shopId, incoming().lastReturnId, incoming().lastSaleId)
+              )
+            );
+        }
+
         allow update: if isSignedIn()
           && isValidId(shopId)
           && isValidId(productId)
-          && isValidShopProduct(incoming())
           && incoming().createdAt == existing().createdAt
+          && exists(memberPath(shopId))
+          && get(memberPath(shopId)).data.active == true
           && (
-            // Tier 1: Manager can edit all mutable product fields (including shared wholesalePrice)
             (
-              isShopManager(shopId)
+              get(memberPath(shopId)).data.role == 'manager'
+              && isValidShopProduct(incoming())
               && isCloudImageUrlOrEmpty(incoming().imagePath)
-              && (!('imageUrl' in incoming()) || isCloudImageUrlOrEmpty(incoming().imageUrl))
-              && (!('imageBase64' in incoming()) || isValidImageBase64OrEmpty(incoming().imageBase64))
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'name', 'category', 'retailPrice', 'wholesalePrice', 'stockQuantity',
                 'barcode', 'imagePath', 'imageUrl', 'imageBase64', 'packSize', 'packPrice',
                 'purchasePackSize', 'purchasePackPrice', 'purchaseUnitLabel', 'categoryId',
                 'unit', 'description', 'isAvailableForSale', 'lastSaleId', 'lastReturnId', 'updatedAt'
               ])
-            ) ||
-            // Tier 2A: Cashier can deduct stockQuantity ONLY atomically with a newly recorded sale doc.
-            // Any direct stock edit (up or down, even on cashier-added products) is STRICTLY DENIED.
-            (
-              isShopCashier(shopId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lastSaleId', 'updatedAt'])
-              && incoming().stockQuantity < existing().stockQuantity
-              && incoming().stockQuantity >= 0
-              && ('lastSaleId' in incoming())
-              && incoming().lastSaleId is string
-              && isValidId(incoming().lastSaleId)
-              && !exists(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
-              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.cashierUid == request.auth.uid
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.quantitySold == (existing().stockQuantity - incoming().stockQuantity)
-            ) ||
-            // Tier 2B: Cashier can increment stockQuantity ONLY atomically with a newly recorded active sale_returns doc.
-            (
-              isShopCashier(shopId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lastReturnId', 'updatedAt'])
-              && incoming().stockQuantity > existing().stockQuantity
-              && ('lastReturnId' in incoming())
-              && incoming().lastReturnId is string
-              && isValidId(incoming().lastReturnId)
-              && !exists(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
-              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.createdByUid == request.auth.uid
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.status == 'active'
-            ) ||
-            // Tier 2C: Cashier can adjust stockQuantity (up, down, or unchanged) ONLY atomically with a newly created active EXCHANGE sale_returns doc and matching sale doc.
-            (
-              isShopCashier(shopId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'lastReturnId', 'lastSaleId', 'updatedAt'])
-              && incoming().stockQuantity >= 0
-              && ('lastReturnId' in incoming())
-              && incoming().lastReturnId is string
-              && isValidId(incoming().lastReturnId)
-              && !exists(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
-              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.createdByUid == request.auth.uid
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.status == 'active'
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.refundMethod == 'EXCHANGE'
-              && ('lastSaleId' in incoming())
-              && incoming().lastSaleId is string
-              && isValidId(incoming().lastSaleId)
-              && !exists(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
-              && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId))
-              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sales/$(incoming().lastSaleId)).data.cashierUid == request.auth.uid
+            ) || (
+              get(memberPath(shopId)).data.role == 'cashier'
+              && checkCashierProductUpdate(shopId)
             )
           );
 
@@ -1062,6 +1076,12 @@ service cloud.firestore {
               && incoming().hasReturn == true
               && incoming().lastReturnId is string && isValidId(incoming().lastReturnId)
               && existsAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId))
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.status == 'active'
+              && getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.invoiceNumber == existing().invoiceNumber
+              && (
+                isShopManager(shopId) ||
+                getAfter(/databases/$(database)/documents/shops/$(shopId)/sale_returns/$(incoming().lastReturnId)).data.createdByUid == request.auth.uid
+              )
             ) || (
               isShopManager(shopId)
               && incoming().hasReturn == false
@@ -1242,7 +1262,13 @@ service cloud.firestore {
           && isValidId(shopId)
           && isValidId(paymentId)
           && isValidDebtPayment(incoming())
-          && isShopMember(shopId);
+          && (
+            isShopManager(shopId) ||
+            (
+              isShopCashier(shopId)
+              && (!('receivedByUid' in incoming()) || incoming().receivedByUid == request.auth.uid)
+            )
+          );
 
         allow update: if false;
 
