@@ -290,38 +290,36 @@ class FirestoreStoreRepository(
     // Legacy product_costs is merged as a non-blocking enrichment stream
     // with onStart + catch so it can NEVER stall or hide products.
     // -------------------------------------------------------------------------
+    // Aligned with firestore.rules: product_costs is readable by active shop members
+    // (Manager & Cashier) and writable by Manager only. Non-blocking with onStart + catch
+    // so it can never stall or hide products even when quota is exceeded.
     private val nonBlockingCostsFlow: Flow<Map<String, Double>> =
-        if (userRole == UserRole.MANAGER) {
-            col("product_costs")
-                .snapshotsWithCacheFallback()
-                .map { snap ->
-                    val map = HashMap<String, Double>(snap.documents.size)
-                    snap.documents.forEach { doc ->
-                        val cost = doc.toProductCostValue()
-                        map[doc.id] = cost
-                        latestCostsByDocId[doc.id] = cost
-                        doc.id.toLongOrNull()?.let { latestCostsByNumericId[it] = cost }
-                    }
-                    map as Map<String, Double>
+        col("product_costs")
+            .snapshotsWithCacheFallback()
+            .map { snap ->
+                val map = HashMap<String, Double>(snap.documents.size)
+                snap.documents.forEach { doc ->
+                    val cost = doc.toProductCostValue()
+                    map[doc.id] = cost
+                    latestCostsByDocId[doc.id] = cost
+                    doc.id.toLongOrNull()?.let { latestCostsByNumericId[it] = cost }
                 }
-                .onStart { emit(latestCostsByDocId.toMap()) }
-                .catch { ex ->
-                    Log.w(
-                        "FirestoreStoreRepo",
-                        "Non-fatal product_costs listener fallback for shopId=$shopId",
-                        ex
-                    )
-                    emit(latestCostsByDocId.toMap())
-                }
-                .shareIn(
-                    scope = repoScope,
-                    started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-                    replay = 1
+                map as Map<String, Double>
+            }
+            .onStart { emit(latestCostsByDocId.toMap()) }
+            .catch { ex ->
+                Log.w(
+                    "FirestoreStoreRepo",
+                    "Non-fatal product_costs listener fallback for shopId=$shopId",
+                    ex
                 )
-        } else {
-            // Cashiers do not have Firestore read access to product_costs; never attach a listener.
-            flowOf(emptyMap())
-        }
+                emit(latestCostsByDocId.toMap())
+            }
+            .shareIn(
+                scope = repoScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
 
     private fun observeShopProducts(): Flow<List<ProductEntity>> {
         val sharedProductsFlow = col("products")

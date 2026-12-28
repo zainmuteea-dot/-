@@ -48,7 +48,7 @@ class OfflineProductsCacheTest {
     )
 
     @Test
-    fun `cashier cache preserves sellable product fields and zeroes wholesalePrice`() {
+    fun `cashier cache preserves sellable product fields and wholesalePrice offline`() {
         val cache = OfflineProductsCache(tempFolder.root)
         val largeValidBase64 = "A".repeat(80_000)
 
@@ -62,8 +62,9 @@ class OfflineProductsCacheTest {
         assertEquals(1, loaded.size)
         val item = loaded.first()
         assertEquals("دفتر مدرسي 100 ورقة", item.name)
-        assertEquals(0.0, item.wholesalePrice, 0.0)
+        assertEquals(250.0, item.wholesalePrice, 0.0)
         assertEquals(450.0, item.retailPrice, 0.0)
+        assertEquals(200.0, item.unitProfit, 0.0)
         assertEquals(18, item.stockQuantity)
         assertEquals("629100001234", item.barcode)
         assertEquals(largeValidBase64, item.imageBase64)
@@ -86,11 +87,11 @@ class OfflineProductsCacheTest {
 
         assertEquals(1, cashA.size)
         assertEquals("قلم", cashA.first().name)
-        assertEquals(0.0, cashA.first().wholesalePrice, 0.0)
+        assertEquals(300.0, cashA.first().wholesalePrice, 0.0)
 
         assertEquals(1, cashB.size)
         assertEquals("لعبة", cashB.first().name)
-        assertEquals(0.0, cashB.first().wholesalePrice, 0.0)
+        assertEquals(900.0, cashB.first().wholesalePrice, 0.0)
 
         cache.clearShop("shop-A")
         assertTrue(cache.loadProducts("shop-A", UserRole.MANAGER).isEmpty())

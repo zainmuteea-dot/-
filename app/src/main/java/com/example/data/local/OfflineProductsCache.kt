@@ -21,8 +21,8 @@ import java.io.FileOutputStream
  * Security invariants:
  * - Separate files per (shopId, role) with strict filename sanitization and
  *   canonical-path confinement inside baseDir/offline_cache/.
- * - For UserRole.CASHIER, wholesalePrice is always persisted as 0.0 so Manager
- *   cost data is never written to Cashier cache files.
+ * - Preserves wholesalePrice for both Manager and Cashier to stay consistent with
+ *   firestore.rules, SalesScreen, CashierProductCard, and ShopRbacSecurityTest.
  */
 class OfflineProductsCache(baseDir: File) {
 
@@ -63,7 +63,7 @@ class OfflineProductsCache(baseDir: File) {
                         out.writeLong(p.id)
                         out.writeUTF(p.name)
                         out.writeUTF(p.category)
-                        out.writeDouble(if (role.canViewProfits) p.wholesalePrice else 0.0)
+                        out.writeDouble(p.wholesalePrice)
                         out.writeDouble(p.retailPrice)
                         out.writeInt(p.stockQuantity)
                         out.writeUTF(p.barcode)
@@ -138,7 +138,7 @@ class OfflineProductsCache(baseDir: File) {
                                     id = id,
                                     name = name,
                                     category = category,
-                                    wholesalePrice = if (role.canViewProfits) rawWholesale else 0.0,
+                                    wholesalePrice = rawWholesale,
                                     retailPrice = retailPrice,
                                     stockQuantity = stockQuantity,
                                     barcode = barcode,
