@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Edit
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Inventory
 import androidx.compose.material.icons.filled.PointOfSale
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material3.Button
@@ -46,6 +48,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -53,11 +56,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.local.ProductEntity
 import com.example.data.model.CategoryFilter
 import com.example.data.model.InventoryViewMode
 import com.example.data.repository.SaleResult
 import com.example.ui.StoreUiState
+import com.example.ui.theme.WarningAmber
 import com.example.ui.components.BarcodeBadge
 import com.example.ui.components.CategoryBadge
 import com.example.ui.components.ProductThumbnail
@@ -687,11 +693,19 @@ private fun EmptyInventoryCard(
     onAddProductClick: () -> Unit,
     onResetFilters: () -> Unit
 ) {
+    val isQuotaExceeded by FirestoreErrorHandler.isQuotaExceeded.collectAsStateWithLifecycle()
+    val showQuotaEmpty = !hasAnyProducts && isQuotaExceeded
+
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(
+            1.dp,
+            if (showQuotaEmpty) WarningAmber.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(if (showQuotaEmpty) "inventory_quota_empty_card" else "inventory_empty_card")
     ) {
         Column(
             modifier = Modifier
@@ -701,53 +715,87 @@ private fun EmptyInventoryCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = if (showQuotaEmpty) {
+                    WarningAmber.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.size(64.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Filled.Inventory,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        imageVector = if (showQuotaEmpty) Icons.Filled.CloudOff else Icons.Filled.Inventory,
+                        contentDescription = if (showQuotaEmpty) "تجاوز الحد اليومي" else null,
+                        tint = if (showQuotaEmpty) WarningAmber else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(32.dp)
                     )
                 }
             }
             Text(
-                text = if (hasAnyProducts) "لا توجد أصناف مطابقة للبحث" else "مخزون متجر المصنعة فارغ حالياً",
-                style = MaterialTheme.typography.titleMedium,
+                text = when {
+                    showQuotaEmpty -> "تعذّر قراءة المنتجات (تجاوز الحد اليومي)"
+                    hasAnyProducts -> "لا توجد أصناف مطابقة للبحث"
+                    else -> "مخزون متجر المصنعة فارغ حالياً"
+                },
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = if (hasAnyProducts) {
-                    "جرّب تغيير كلمة البحث أو اختيار قسم آخر"
-                } else {
-                    "أضف أول صنف في قسم الأدوات المكتبية أو الإلكترونيات أو ألعاب الأطفال لبدء حساب الأرباح والمبيعات."
+                text = when {
+                    showQuotaEmpty ->
+                        "قاعدة البيانات في Firebase تجاوزت الحد المجاني/المشترك حالياً ولا توجد نسخة محلية للمنتجات على هذا الجهاز بعد. ستظهر المنتجات تلقائياً بعد تجدد الحصة اليومية أو ترقية الخطة في Firebase Console."
+                    hasAnyProducts -> "جرّب تغيير كلمة البحث أو اختيار قسم آخر"
+                    else -> "أضف أول صنف في قسم الأدوات المكتبية أو الإلكترونيات أو ألعاب الأطفال لبدء حساب الأرباح والمبيعات."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(4.dp))
-            if (hasAnyProducts) {
-                OutlinedButton(
-                    onClick = onResetFilters,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Text("إظهار جميع الأصناف")
+            when {
+                showQuotaEmpty -> {
+                    Button(
+                        onClick = { FirestoreErrorHandler.clearQuotaExceeded() },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("inventory_quota_retry_button")
+                    ) {
+                        Icon(Icons.Filled.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("إعادة المحاولة الآن")
+                    }
+                    OutlinedButton(
+                        onClick = onAddProductClick,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("إضافة صنف جديد")
+                    }
                 }
-            } else {
-                Button(
-                    onClick = onAddProductClick,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.height(48.dp)
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("إضافة صنف جديد")
+                hasAnyProducts -> {
+                    OutlinedButton(
+                        onClick = onResetFilters,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("إظهار جميع الأصناف")
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = onAddProductClick,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("إضافة صنف جديد")
+                    }
                 }
             }
         }

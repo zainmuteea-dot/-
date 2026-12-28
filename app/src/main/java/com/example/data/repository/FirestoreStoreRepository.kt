@@ -122,7 +122,8 @@ class FirestoreStoreRepository(
     internal val userRole: UserRole,
     private val imageStorage: ProductImageUploader,
     internal val isOnlineProvider: () -> Boolean,
-    private val offlineProductsCache: OfflineProductsCache? = null
+    private val offlineProductsCache: OfflineProductsCache? = null,
+    private val offlineProductsFallbackProvider: (suspend () -> List<ProductEntity>)? = null
 ) : StoreDataSource {
     private val idCounter = AtomicLong(1L)
     private val productDocIds = ConcurrentHashMap<Long, String>()
@@ -349,14 +350,27 @@ class FirestoreStoreRepository(
                 cache?.clearProducts(shopId)
                 emptyList()
             } else {
-                // Quota exceeded / offline / empty Firestore LRU cache: serve durable local product mirror.
-                cache?.loadProducts(shopId, userRole).orEmpty()
+                // Quota exceeded / offline / empty Firestore LRU cache: serve durable local product mirror,
+                // and if empty, fall back to any legacy local Room catalog on this device.
+                val mirrored = cache?.loadProducts(shopId, userRole).orEmpty()
+                if (mirrored.isNotEmpty()) {
+                    mirrored
+                } else if (FirestoreErrorHandler.isQuotaExceeded.value || !isOnlineProvider()) {
+                    offlineProductsFallbackProvider?.invoke().orEmpty()
+                } else {
+                    emptyList()
+                }
             }
         }
             .onStart {
                 val mirrored = offlineProductsCache?.loadProducts(shopId, userRole).orEmpty()
                 if (mirrored.isNotEmpty()) {
                     emit(mirrored)
+                } else if (FirestoreErrorHandler.isQuotaExceeded.value || !isOnlineProvider()) {
+                    val legacy = offlineProductsFallbackProvider?.invoke().orEmpty()
+                    if (legacy.isNotEmpty()) {
+                        emit(legacy)
+                    }
                 }
             }
             .shareIn(

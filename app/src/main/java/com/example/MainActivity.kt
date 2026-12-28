@@ -560,7 +560,16 @@ private fun ShopWorkspaceHost(
                     userRole = shopSession.role,
                     imageStorage = imageStorage,
                     isOnlineProvider = { networkMonitor.isOnline.value },
-                    offlineProductsCache = OfflineProductsCache(appContext.filesDir)
+                    offlineProductsCache = OfflineProductsCache(appContext.filesDir),
+                    offlineProductsFallbackProvider = if (shopSession.role == UserRole.MANAGER && shopSession.shopId == shopSession.userId) {
+                        {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    StoreDatabase.getInstance(appContext).productDao().getAllProducts().first()
+                                }.getOrDefault(emptyList())
+                            }
+                        }
+                    } else null
                 )
                 StoreViewModel(
                     repository = repository,
@@ -1256,7 +1265,11 @@ fun AlmasnaaStoreApp(
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Text(
-                                            text = "تجاوز الحد اليومي — يتم التصفح من البيانات المحفوظة محلياً",
+                                            text = if (uiState.allProducts.isEmpty()) {
+                                                "تم تجاوز الحد اليومي في Firebase — لا توجد نسخة محلية للمنتجات على هذا الجهاز بعد"
+                                            } else {
+                                                "تجاوز الحد اليومي — يتم التصفح من البيانات المحفوظة محلياً"
+                                            },
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.weight(1f)

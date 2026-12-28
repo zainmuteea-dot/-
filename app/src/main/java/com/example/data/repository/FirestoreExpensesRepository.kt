@@ -2,16 +2,23 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.data.firebase.FirestoreErrorHandler
 import com.example.data.model.ExpenseCategory
 import com.example.data.model.ExpenseRecord
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -89,42 +96,74 @@ class FirestoreExpensesRepository(
     private fun expensesCollection() =
         db.collection("shops").document(shopId).collection("expenses")
 
+    private fun parseDocs(docs: List<DocumentSnapshot>): List<ExpenseRecord> =
+        docs.mapNotNull { doc ->
+            val title = doc.getString("title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            ExpenseRecord(
+                id = doc.id,
+                title = title,
+                category = doc.getString("category") ?: ExpenseCategory.OTHER.storageKey,
+                amount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0,
+                notes = doc.getString("notes").orEmpty(),
+                paidAtMillis = (doc.get("paidAtMillis") as? Number)?.toLong() ?: 0L,
+                createdByUid = doc.getString("createdByUid").orEmpty(),
+                createdByName = doc.getString("createdByName").orEmpty(),
+                createdAtMillis = (doc.get("createdAtMillis") as? Number)?.toLong()
+                    ?: (doc.get("createdAt") as? Timestamp)?.toDate()?.time
+                    ?: 0L
+            )
+        }.sortedByDescending { it.paidAtMillis }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeExpenses(): Flow<List<ExpenseRecord>> {
         if (!isManager || shopId.isBlank() || userId.isBlank()) {
             return flowOf(emptyList())
         }
-        return expensesCollection()
-            .snapshots(MetadataChanges.INCLUDE)
-            .map { snap ->
-                val list = snap.documents.mapNotNull { doc ->
-                    val title = doc.getString("title")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    ExpenseRecord(
-                        id = doc.id,
-                        title = title,
-                        category = doc.getString("category") ?: ExpenseCategory.OTHER.storageKey,
-                        amount = (doc.get("amount") as? Number)?.toDouble() ?: 0.0,
-                        notes = doc.getString("notes").orEmpty(),
-                        paidAtMillis = (doc.get("paidAtMillis") as? Number)?.toLong() ?: 0L,
-                        createdByUid = doc.getString("createdByUid").orEmpty(),
-                        createdByName = doc.getString("createdByName").orEmpty(),
-                        createdAtMillis = (doc.get("createdAtMillis") as? Number)?.toLong()
-                            ?: (doc.get("createdAt") as? Timestamp)?.toDate()?.time
-                            ?: 0L
+        return FirestoreErrorHandler.retryTick.flatMapLatest {
+            flow {
+                val mirror = readCache()
+                if (mirror.isNotEmpty()) {
+                    emit(mirror)
+                }
+                val cachedSnap = runCatching { expensesCollection().get(Source.CACHE).await() }.getOrNull()
+                if (cachedSnap != null && !cachedSnap.isEmpty) {
+                    val cachedList = parseDocs(cachedSnap.documents)
+                    if (cachedList.isNotEmpty()) {
+                        writeCache(cachedList)
+                        emit(cachedList)
+                    }
+                }
+                if (FirestoreErrorHandler.isQuotaExceeded.value) {
+                    if (mirror.isEmpty() && (cachedSnap == null || cachedSnap.isEmpty)) {
+                        emit(emptyList())
+                    }
+                    return@flow
+                }
+                try {
+                    emitAll(
+                        expensesCollection()
+                            .snapshots(MetadataChanges.INCLUDE)
+                            .map { snap ->
+                                val list = parseDocs(snap.documents)
+                                if (list.isNotEmpty() || (!snap.metadata.isFromCache && !snap.metadata.hasPendingWrites() && !FirestoreErrorHandler.isQuotaExceeded.value)) {
+                                    writeCache(list)
+                                    list
+                                } else {
+                                    readCache()
+                                }
+                            }
                     )
-                }.sortedByDescending { it.paidAtMillis }
-                if (list.isNotEmpty() || (!snap.metadata.isFromCache && !snap.metadata.hasPendingWrites())) {
-                    writeCache(list)
-                    list
-                } else {
-                    readCache()
+                } catch (err: CancellationException) {
+                    throw err
+                } catch (err: Exception) {
+                    if (FirestoreErrorHandler.isQuotaExceededError(err)) {
+                        FirestoreErrorHandler.markQuotaExceeded()
+                    }
+                    Log.w("FirestoreExpensesRepo", "Falling back to offline expenses cache: ${err.message}")
+                    emit(readCache())
                 }
             }
-            .onStart { emit(readCache()) }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                Log.w("FirestoreExpensesRepo", "Falling back to offline expenses cache: ${err.message}")
-                emit(readCache())
-            }
+        }
     }
 
     suspend fun addExpense(
