@@ -98,12 +98,14 @@ import com.example.data.local.SupplierEntity
 import com.example.data.local.SupplierPaymentEntity
 import com.example.data.model.AppTab
 import com.example.data.model.CloudSyncStatus
+import com.example.data.model.CurrencyPreferences
 import com.example.data.model.DevicePinLockStorage
 import com.example.data.model.SaleNotificationPrefsStore
 import com.example.data.model.SaleNotificationsMapper
 import com.example.data.model.ShopResolutionState
 import com.example.data.model.ShopSession
 import com.example.data.model.UserRole
+import com.example.data.repository.FirestoreExpensesRepository
 import com.example.data.repository.FirestoreStoreRepository
 import com.example.data.repository.ProductImageStorage
 import com.example.data.repository.ShopMembershipRepository
@@ -134,6 +136,7 @@ import com.example.ui.screens.CashierHandoverScreen
 import com.example.ui.screens.CashierStatementScreen
 import com.example.ui.screens.DebtsScreen
 import com.example.ui.screens.EmailAuthScreen
+import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.InventoryReconciliationScreen
 import com.example.ui.screens.InventoryScreen
 import com.example.ui.screens.ManagerCashHandoversScreen
@@ -150,9 +153,13 @@ import com.example.ui.theme.AlmasnaaStoreTheme
 import com.example.ui.theme.BrandOrange
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.WarningAmber
+import com.example.ui.util.AppNotificationManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -162,6 +169,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
+        CurrencyPreferences.load(this)
         enableEdgeToEdge()
         setContent {
             AlmasnaaStoreTheme {
@@ -739,8 +747,40 @@ fun AlmasnaaStoreApp(
     }
 
     var showSettingsScreen by remember { mutableStateOf(false) }
+    var showExpensesScreen by remember { mutableStateOf(false) }
+    var isSavingExpense by remember { mutableStateOf(false) }
     var showCashierAiScreen by remember { mutableStateOf(false) }
     var showManagerHandoversScreen by remember { mutableStateOf(false) }
+    val appScope = rememberCoroutineScope()
+
+    val expensesRepository = remember(shopSession.shopId, shopSession.userId, activeRole) {
+        FirestoreExpensesRepository(
+            context = context.applicationContext,
+            db = FirestoreProvider.getDatabase(context.applicationContext),
+            shopId = shopSession.shopId,
+            userId = shopSession.userId,
+            userDisplayName = shopSession.displayName.ifBlank { shopSession.email },
+            isManager = activeRole == UserRole.MANAGER
+        )
+    }
+    val expenses by remember(expensesRepository) {
+        expensesRepository.observeExpenses()
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    LaunchedEffect(uiState.allProducts.size, uiState.overdueDebtsCount, uiState.syncStatus) {
+        if (uiState.allProducts.isNotEmpty() || uiState.overdueDebtsCount > 0 || uiState.syncStatus == CloudSyncStatus.SYNCED) {
+            val notifPrefs = AppNotificationManager.loadPreferences(context)
+            val lowCount = uiState.allProducts.count { it.stockQuantity <= notifPrefs.lowStockThreshold }
+            val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            AppNotificationManager.notifyDailySummaryIfNeeded(
+                context = context.applicationContext,
+                shopName = shopSession.shopName,
+                lowStockCount = lowCount,
+                overdueDebtsCount = uiState.overdueDebtsCount,
+                todayKey = todayKey
+            )
+        }
+    }
 
     LaunchedEffect(shopSession.userId, activeRole.canViewProfits) {
         aiViewModel.syncSession(shopSession.userId, activeRole.canViewProfits)
@@ -773,41 +813,45 @@ fun AlmasnaaStoreApp(
     var payingSupplierDebt by remember { mutableStateOf<SupplierDebtEntity?>(null) }
     var deletingSupplierPayment by remember { mutableStateOf<SupplierPaymentEntity?>(null) }
 
-    BackHandler(enabled = showSaleReturnScreen && !showSettingsScreen) {
+    BackHandler(enabled = showExpensesScreen && !showSettingsScreen) {
+        showExpensesScreen = false
+    }
+
+    BackHandler(enabled = showSaleReturnScreen && !showSettingsScreen && !showExpensesScreen) {
         showSaleReturnScreen = false
         preselectedReturnInvoice = null
     }
 
-    BackHandler(enabled = showReconciliationScreen && !showSettingsScreen && !showSaleReturnScreen) {
+    BackHandler(enabled = showReconciliationScreen && !showSettingsScreen && !showExpensesScreen && !showSaleReturnScreen) {
         showReconciliationScreen = false
     }
 
-    BackHandler(enabled = showPurchaseInvoiceScreen && !showSettingsScreen && !showReconciliationScreen && !showSaleReturnScreen) {
+    BackHandler(enabled = showPurchaseInvoiceScreen && !showSettingsScreen && !showExpensesScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showPurchaseInvoiceScreen = false
     }
 
-    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
+    BackHandler(enabled = showCashierStatementScreen && !showSettingsScreen && !showExpensesScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showCashierStatementScreen = false
     }
 
-    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
+    BackHandler(enabled = showSoldProductsScreen && !showSettingsScreen && !showExpensesScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showSoldProductsScreen = false
     }
 
-    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
+    BackHandler(enabled = showManagerHandoversScreen && !showSettingsScreen && !showExpensesScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showManagerHandoversScreen = false
     }
 
-    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
+    BackHandler(enabled = showSuppliersScreen && !showSettingsScreen && !showExpensesScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen) {
         showSuppliersScreen = false
     }
 
-    BackHandler(enabled = showCashierAiScreen && !showSettingsScreen && !showSaleReturnScreen && !showReconciliationScreen && !showPurchaseInvoiceScreen && !showCashierStatementScreen && !showSoldProductsScreen && !showManagerHandoversScreen && !showSuppliersScreen) {
+    BackHandler(enabled = showCashierAiScreen && !showSettingsScreen && !showExpensesScreen && !showSaleReturnScreen && !showReconciliationScreen && !showPurchaseInvoiceScreen && !showCashierStatementScreen && !showSoldProductsScreen && !showManagerHandoversScreen && !showSuppliersScreen) {
         showCashierAiScreen = false
     }
 
     BackHandler(
-        enabled = !showSettingsScreen && !showCashierAiScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen &&
+        enabled = !showSettingsScreen && !showExpensesScreen && !showCashierAiScreen && !showSuppliersScreen && !showManagerHandoversScreen && !showSoldProductsScreen && !showCashierStatementScreen && !showPurchaseInvoiceScreen && !showReconciliationScreen && !showSaleReturnScreen &&
             allowedTabs.isNotEmpty() && selectedTab != allowedTabs.first()
     ) {
         viewModel.selectTab(allowedTabs.first())
@@ -924,6 +968,44 @@ fun AlmasnaaStoreApp(
                     currentUserDisplayName = shopSession.displayName.ifBlank { shopSession.email },
                     shopName = shopSession.shopName,
                     onBackClick = { showSoldProductsScreen = false }
+                )
+            }
+
+            showExpensesScreen && activeRole == UserRole.MANAGER -> {
+                ExpensesScreen(
+                    expenses = expenses,
+                    shopName = shopSession.shopName,
+                    isSaving = isSavingExpense,
+                    onAddExpense = { title, category, amount, notes, onDone ->
+                        isSavingExpense = true
+                        appScope.launch {
+                            val result = expensesRepository.addExpense(
+                                title = title,
+                                category = category,
+                                amount = amount,
+                                notes = notes
+                            )
+                            isSavingExpense = false
+                            result.onSuccess {
+                                viewModel.showStatusMessage("تم تسجيل المصروف بنجاح")
+                            }.onFailure { err ->
+                                viewModel.showStatusMessage(err.message ?: "تعذّر حفظ المصروف")
+                            }
+                            onDone(result)
+                        }
+                    },
+                    onDeleteExpense = { expenseId, onDone ->
+                        appScope.launch {
+                            val result = expensesRepository.deleteExpense(expenseId)
+                            result.onSuccess {
+                                viewModel.showStatusMessage("تم حذف المصروف")
+                            }.onFailure { err ->
+                                viewModel.showStatusMessage(err.message ?: "تعذّر حذف المصروف")
+                            }
+                            onDone(result)
+                        }
+                    },
+                    onBackClick = { showExpensesScreen = false }
                 )
             }
 
@@ -1349,6 +1431,10 @@ fun AlmasnaaStoreApp(
                                             ProfitTableScreen(
                                                 uiState = uiState,
                                                 shopName = shopSession.shopName,
+                                                expenses = expenses,
+                                                onOpenExpenses = if (activeRole == UserRole.MANAGER) {
+                                                    { showExpensesScreen = true }
+                                                } else null,
                                                 onAddProductClick = {
                                                     editingProduct = null
                                                     showProductForm = true

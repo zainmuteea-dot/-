@@ -7,6 +7,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.random.Random
 
+import com.example.data.model.CurrencyPreferences
+
 object FormatUtils {
     private val symbols = DecimalFormatSymbols(Locale.US)
     private val wholeOrDecimalFormat = DecimalFormat("#,##0.##", symbols)
@@ -14,11 +16,19 @@ object FormatUtils {
     private val dateFormat = SimpleDateFormat("yyyy/MM/dd", Locale.US)
     private val dateTimeFormat = SimpleDateFormat("yyyy/MM/dd • hh:mm a", Locale.US)
 
-    fun currencyLabel(): String = "ر.ي"
+    fun currencyLabel(): String = CurrencyPreferences.currentConfig.activeCurrency.symbolArabic
 
     fun formatCurrency(amount: Double): String {
+        return CurrencyPreferences.currentConfig.format(amount)
+    }
+
+    fun formatCurrencyInYer(amount: Double): String {
         val formatted = wholeOrDecimalFormat.format(amount)
         return "$formatted ر.ي"
+    }
+
+    fun formatSecondaryEquivalentOrNull(amountInYer: Double): String? {
+        return CurrencyPreferences.currentConfig.formatSecondaryEquivalentOrNull(amountInYer)
     }
 
     fun formatPlainDecimal(amount: Double): String {

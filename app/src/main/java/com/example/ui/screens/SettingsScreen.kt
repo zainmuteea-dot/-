@@ -102,6 +102,7 @@ import com.example.ai.saveAppCheckDebugToken
 import com.example.data.firebase.EmailAuthHelper
 import com.example.data.firebase.PasswordResetResult
 import com.example.data.model.CloudSyncStatus
+import com.example.data.model.CurrencyConfig
 import com.example.data.model.ShopInvite
 import com.example.data.model.ShopMember
 import com.example.data.model.ShopSession
@@ -110,6 +111,9 @@ import com.example.data.model.UserRole
 import com.example.data.repository.InviteCashierResult
 import com.example.data.repository.ResetProgress
 import com.example.data.repository.StoreDataCounts
+import com.example.ui.components.BluetoothPrinterSettingsCard
+import com.example.ui.components.MultiCurrencySettingsCard
+import com.example.ui.components.SmartNotificationsSettingsCard
 import com.example.ui.components.emeraldAmbientBackdrop
 import com.example.ui.theme.AlertError
 import com.example.ui.theme.EmeraldPrimary
@@ -145,6 +149,7 @@ fun SettingsScreen(
     onImportBackupJson: (jsonContent: String, onResult: (Result<Int>) -> Unit) -> Unit = { _, _ -> },
     onResetAllData: ((Result<StoreDataCounts>) -> Unit) -> Unit = {},
     stockAdjustments: List<StockAdjustment> = emptyList(),
+    onCurrencyChanged: (CurrencyConfig) -> Unit = {},
     onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -276,6 +281,21 @@ fun SettingsScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                MultiCurrencySettingsCard(
+                    onCurrencyChanged = onCurrencyChanged,
+                    onShowMessage = onShowMessage
+                )
+
+                BluetoothPrinterSettingsCard(
+                    shopName = shopSession.shopName,
+                    onShowMessage = onShowMessage
+                )
+
+                SmartNotificationsSettingsCard(
+                    shopName = shopSession.shopName,
+                    onShowMessage = onShowMessage
+                )
+
                 // 1. Manager Account & Device Lock Card
                 Surface(
                     shape = RoundedCornerShape(22.dp),

@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,9 +35,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,7 +84,9 @@ import com.example.ui.theme.BrandOrange
 import com.example.ui.theme.BrandOrangeTint
 import com.example.ui.theme.BrandOutline
 import com.example.ui.theme.BrandSurface
+import com.example.ui.util.BluetoothThermalPrinter
 import com.example.ui.util.FormatUtils
+import com.example.ui.util.PairedPrinterInfo
 import com.example.ui.util.ReceiptExporter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -112,6 +119,96 @@ fun SaleReceiptScreen(
 
     var isSavingPdf by remember { mutableStateOf(false) }
     var isSharingImage by remember { mutableStateOf(false) }
+    var isThermalPrinting by remember { mutableStateOf(false) }
+    var showPrinterPicker by remember { mutableStateOf(false) }
+    var pairedPrinters by remember { mutableStateOf<List<PairedPrinterInfo>>(emptyList()) }
+
+    fun sendToPrinter(address: String, name: String) {
+        if (isThermalPrinting) return
+        isThermalPrinting = true
+        val prefs = BluetoothThermalPrinter.loadPreferences(context)
+        scope.launch {
+            val bytes = BluetoothThermalPrinter.buildEscPosReceiptBytes(
+                invoiceWithItems = invoiceWithItems,
+                shopName = displayShop,
+                paperWidth = prefs.paperWidth
+            )
+            val result = withContext(Dispatchers.IO) {
+                BluetoothThermalPrinter.sendBytesToPrinter(context, address, bytes)
+            }
+            isThermalPrinting = false
+            result.onSuccess {
+                onStatusMessage("تمت طباعة السند عبر $name")
+            }.onFailure { err ->
+                onStatusMessage("تعذرت الطباعة الحرارية: ${err.message ?: "تحقق من الطابعة"}")
+            }
+        }
+    }
+
+    fun startThermalPrintFlow() {
+        val prefs = BluetoothThermalPrinter.loadPreferences(context)
+        if (prefs.defaultAddress.isNotBlank()) {
+            sendToPrinter(prefs.defaultAddress, prefs.defaultName.ifBlank { "الطابعة الافتراضية" })
+            return
+        }
+        BluetoothThermalPrinter.listPairedPrinters(context)
+            .onSuccess { list ->
+                pairedPrinters = list
+                showPrinterPicker = true
+            }
+            .onFailure { err ->
+                onStatusMessage(err.message ?: "تعذر الوصول إلى طابعات البلوتوث")
+            }
+    }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants.values.all { it }) {
+            startThermalPrintFlow()
+        } else {
+            onStatusMessage("يرجى منح صلاحية البلوتوث للطباعة الحرارية.")
+        }
+    }
+
+    if (showPrinterPicker) {
+        AlertDialog(
+            onDismissRequest = { showPrinterPicker = false },
+            title = { Text("اختر الطابعة الحرارية") },
+            text = {
+                if (pairedPrinters.isEmpty()) {
+                    Text("لا توجد طابعة بلوتوث مقترنة. قم بإقران الطابعة من إعدادات البلوتوث أولاً.")
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pairedPrinters.forEach { printer ->
+                            Surface(
+                                onClick = {
+                                    val oldPrefs = BluetoothThermalPrinter.loadPreferences(context)
+                                    BluetoothThermalPrinter.savePreferences(
+                                        context,
+                                        oldPrefs.copy(defaultAddress = printer.address, defaultName = printer.name)
+                                    )
+                                    showPrinterPicker = false
+                                    sendToPrinter(printer.address, printer.name)
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(printer.name, fontWeight = FontWeight.Bold)
+                                    Text(printer.address, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showPrinterPicker = false }) { Text("إغلاق") }
+            }
+        )
+    }
 
     Box(
         modifier = Modifier
@@ -529,6 +626,15 @@ fun SaleReceiptScreen(
                                             color = BrandOrange,
                                             modifier = Modifier.testTag("receipt_total_amount")
                                         )
+                                        FormatUtils.formatSecondaryEquivalentOrNull(invoice.totalAmount)?.let { eq ->
+                                            Text(
+                                                text = "≈ $eq",
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = BrandMutedText
+                                            )
+                                        }
                                         Box(
                                             modifier = Modifier
                                                 .width(72.dp)
@@ -811,6 +917,50 @@ fun SaleReceiptScreen(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+                onClick = {
+                    val perms = BluetoothThermalPrinter.requiredPermissions()
+                    if (perms.isEmpty() || BluetoothThermalPrinter.hasConnectPermission(context)) {
+                        startThermalPrintFlow()
+                    } else {
+                        btPermissionLauncher.launch(perms)
+                    }
+                },
+                enabled = !isThermalPrinting,
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.2.dp, BrandBlue),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = BrandBlueTint.copy(alpha = 0.45f),
+                    contentColor = BrandBlue
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("receipt_thermal_print_button")
+            ) {
+                if (isThermalPrinting) {
+                    CircularProgressIndicator(
+                        color = BrandBlue,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Print,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "طباعة حرارية (بلوتوث ESC/POS)",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
                 }
             }
         }

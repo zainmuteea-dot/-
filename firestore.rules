@@ -633,6 +633,26 @@ service cloud.firestore {
         && (!('voidedAtMillis' in data) || (data.voidedAtMillis is int && data.voidedAtMillis >= 0));
     }
 
+    function isValidExpense(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'amount', 'notes', 'paidAtMillis',
+          'createdByUid', 'createdByName', 'createdAtMillis', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'category', 'amount', 'notes', 'paidAtMillis',
+          'createdByUid', 'createdByName', 'createdAtMillis', 'createdAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 150
+        && data.category is string && data.category in ['rent', 'electricity', 'salaries', 'supplies', 'transport', 'maintenance', 'other']
+        && data.amount is number && data.amount > 0
+        && data.notes is string && data.notes.size() <= 500
+        && data.paidAtMillis is int && data.paidAtMillis > 0
+        && data.createdByUid is string && data.createdByUid == request.auth.uid
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAtMillis is int && data.createdAtMillis > 0
+        && isValidTimestamp(data.createdAt);
+    }
+
     // =========================================================================
     // User -> Shop Link (Server-Enforced Role Assignment)
     // =========================================================================
@@ -1411,6 +1431,25 @@ service cloud.firestore {
           && isShopManager(shopId)
           && existing().status == 'draft'
         );
+      }
+
+      // Manager-Only Operational Shop Expenses
+      match /expenses/{expenseId} {
+        allow get: if isSignedIn() && isValidId(shopId) && isValidId(expenseId) && isShopManager(shopId);
+        allow list: if isSignedIn() && isValidId(shopId) && isShopManager(shopId);
+
+        allow create: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(expenseId)
+          && isShopManager(shopId)
+          && isValidExpense(incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn()
+          && isValidId(shopId)
+          && isValidId(expenseId)
+          && isShopManager(shopId);
       }
     }
 

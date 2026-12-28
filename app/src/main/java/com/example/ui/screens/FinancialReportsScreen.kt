@@ -72,6 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AccountStatementBuilder
+import com.example.data.model.ExpenseCalculator
+import com.example.data.model.ExpenseRecord
 import com.example.data.model.FinancialReportCalculator
 import com.example.data.model.ReportPeriodMode
 import com.example.ui.StoreUiState
@@ -93,12 +95,16 @@ fun FinancialReportsScreen(
     uiState: StoreUiState,
     modifier: Modifier = Modifier,
     shopName: String = "متجر المصنعة",
+    expenses: List<ExpenseRecord> = emptyList(),
+    onOpenExpenses: (() -> Unit)? = null,
     onOpenAccountStatement: (() -> Unit)? = null,
     onOpenCashierStatement: (() -> Unit)? = null,
     topHeaderContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     val report = uiState.financialReport
+    val expenseSummary = remember(expenses) { ExpenseCalculator.summarize(expenses) }
+    val netProfitAfterExpenses = report.allTimeProfit - expenseSummary.allTimeTotal
     var periodMode by remember { mutableStateOf(ReportPeriodMode.DAILY) }
 
     val nowMillis = remember { System.currentTimeMillis() }
@@ -515,6 +521,115 @@ fun FinancialReportsScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Operational Expenses & Real Net Profit Card (Manager only when callback provided or expenses present)
+            if (onOpenExpenses != null || expenses.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("financial_expenses_summary_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ReceiptLong,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "المصروفات التشغيلية وصافي الربح الحقيقي",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "الربح التراكمي بعد خصم إيجارات ورواتب وكهرباء ومصروفات المتجر",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ExpenseStatMiniBox(
+                                    label = "مصروفات اليوم",
+                                    value = FormatUtils.formatCurrency(expenseSummary.todayTotal),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ExpenseStatMiniBox(
+                                    label = "مصروفات الشهر",
+                                    value = FormatUtils.formatCurrency(expenseSummary.thisMonthTotal),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                ExpenseStatMiniBox(
+                                    label = "إجمالي المصروفات",
+                                    value = FormatUtils.formatCurrency(expenseSummary.allTimeTotal),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ExpenseStatMiniBox(
+                                    label = "صافي الربح بعد المصروفات",
+                                    value = FormatUtils.formatCurrency(netProfitAfterExpenses),
+                                    isHighlight = true,
+                                    isNegative = netProfitAfterExpenses < 0.0,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            if (onOpenExpenses != null) {
+                                OutlinedButton(
+                                    onClick = onOpenExpenses,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("open_expenses_from_report_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ReceiptLong,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "إدارة المصروفات التشغيلية (${expenseSummary.count})",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
                                 }
                             }
                         }
@@ -1084,3 +1199,49 @@ private fun ReportSectionCard(
         }
     }
 }
+
+@Composable
+private fun ExpenseStatMiniBox(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    isHighlight: Boolean = false,
+    isNegative: Boolean = false
+) {
+    val bgColor = when {
+        isNegative -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+        isHighlight -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+    }
+    val valueColor = when {
+        isNegative -> MaterialTheme.colorScheme.error
+        isHighlight -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bgColor,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+

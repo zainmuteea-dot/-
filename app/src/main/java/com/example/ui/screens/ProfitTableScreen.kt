@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ProductEntity
 import com.example.data.model.CategoryIdentity
+import com.example.data.model.ExpenseRecord
 import com.example.data.model.ProductCategory
 import com.example.data.model.ShopCategoryMatcher
 import com.example.ui.StoreUiState
@@ -71,6 +72,8 @@ fun ProfitTableScreen(
     onEditProductClick: (ProductEntity) -> Unit,
     modifier: Modifier = Modifier,
     shopName: String = "متجر المصنعة",
+    expenses: List<ExpenseRecord> = emptyList(),
+    onOpenExpenses: (() -> Unit)? = null,
     onOpenCashierStatement: (() -> Unit)? = null
 ) {
     var tabMode by remember { mutableStateOf(ProfitTabMode.REPORTS) }
@@ -85,6 +88,8 @@ fun ProfitTableScreen(
             uiState = uiState,
             modifier = modifier,
             shopName = shopName,
+            expenses = expenses,
+            onOpenExpenses = onOpenExpenses,
             onOpenAccountStatement = { tabMode = ProfitTabMode.STATEMENT },
             onOpenCashierStatement = onOpenCashierStatement,
             topHeaderContent = {
