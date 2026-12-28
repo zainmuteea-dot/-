@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -35,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -43,6 +47,7 @@ import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.DebtWithPayments
 import com.example.data.local.SaleEntity
 import com.example.data.model.DebtPaymentMethod
+import com.example.data.model.DebtReminderHelper
 import com.example.ui.dialogs.paymentMethodIcon
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.theme.WarningAmberOnContainer
@@ -94,8 +99,10 @@ internal fun DebtCard(
     onReopenClick: () -> Unit,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    shopName: String = "متجر المصنعة"
 ) {
+    val context = LocalContext.current
     val debt = debtWithPayments.debt
     val payments = debtWithPayments.payments.sortedByDescending { it.paidAt }
     val remaining = debt.remainingAmount
@@ -389,6 +396,39 @@ internal fun DebtCard(
                         Icon(Icons.Filled.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("تسجيل سداد")
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val reminderText = DebtReminderHelper.buildDebtReminderText(debt, shopName)
+                            val cleanPhone = DebtReminderHelper.sanitizeWhatsAppPhone(debt.customerPhone)
+                            val sendFallback = {
+                                val fallback = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_TEXT, reminderText)
+                                }
+                                context.startActivity(Intent.createChooser(fallback, "إرسال تذكير بالسداد"))
+                            }
+                            if (cleanPhone != null) {
+                                val waUri = Uri.parse(
+                                    "https://wa.me/$cleanPhone?text=${Uri.encode(reminderText)}"
+                                )
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, waUri))
+                                }.onFailure { sendFallback() }
+                            } else {
+                                sendFallback()
+                            }
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("remind_debt_whatsapp_button_${debt.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = "تذكير واتساب بالسداد",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
 

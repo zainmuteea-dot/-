@@ -86,6 +86,7 @@ fun DebtsScreen(
     canManageSuppliers: Boolean = true,
     canDeleteRecords: Boolean = true,
     canEditDebt: Boolean = true,
+    shopName: String = "متجر المصنعة",
     modifier: Modifier = Modifier
 ) {
     var mode by remember { mutableStateOf(DebtsTabMode.DEBTS) }
@@ -509,6 +510,7 @@ fun DebtsScreen(
                                 onReopenClick = { onToggleDebtPaid(debt) },
                                 onEditClick = { onEditDebtClick(debt) },
                                 onDeleteClick = { onDeleteDebtClick(debt) },
+                                shopName = shopName,
                                 modifier = Modifier.animateItem()
                             )
                         }

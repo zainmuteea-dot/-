@@ -922,6 +922,7 @@ fun AlmasnaaStoreApp(
                     uiState = uiState,
                     isManager = activeRole == UserRole.MANAGER,
                     currentUserDisplayName = shopSession.displayName.ifBlank { shopSession.email },
+                    shopName = shopSession.shopName,
                     onBackClick = { showSoldProductsScreen = false }
                 )
             }
@@ -1347,6 +1348,7 @@ fun AlmasnaaStoreApp(
                                         if (activeRole.canViewProfits) {
                                             ProfitTableScreen(
                                                 uiState = uiState,
+                                                shopName = shopSession.shopName,
                                                 onAddProductClick = {
                                                     editingProduct = null
                                                     showProductForm = true
@@ -1355,6 +1357,9 @@ fun AlmasnaaStoreApp(
                                                 onEditProductClick = { product ->
                                                     editingProduct = product
                                                     showProductForm = true
+                                                },
+                                                onOpenCashierStatement = {
+                                                    showCashierStatementScreen = true
                                                 }
                                             )
                                         }
@@ -1403,7 +1408,8 @@ fun AlmasnaaStoreApp(
                                             canViewProfits = activeRole.canViewProfits,
                                             canManageSuppliers = activeRole.canManageSuppliers,
                                             canDeleteRecords = activeRole.canDeleteRecords,
-                                            canEditDebt = activeRole.canManageInventory
+                                            canEditDebt = activeRole.canManageInventory,
+                                            shopName = shopSession.shopName
                                         )
                                     }
 

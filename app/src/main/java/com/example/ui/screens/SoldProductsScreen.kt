@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -37,8 +38,11 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingBag
+import androidx.compose.material.icons.filled.TableView
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.FilterChip
@@ -46,6 +50,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -60,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -88,6 +94,7 @@ import com.example.ui.theme.BrandSurface
 import com.example.ui.theme.SoftBorder
 import com.example.ui.theme.WarningAmber
 import com.example.ui.util.FormatUtils
+import com.example.ui.util.SoldProductsExporter
 
 @Composable
 fun SoldProductsScreen(
@@ -95,9 +102,11 @@ fun SoldProductsScreen(
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier,
     isManager: Boolean = true,
-    currentUserDisplayName: String = ""
+    currentUserDisplayName: String = "",
+    shopName: String = "متجر المصنعة"
 ) {
     BackHandler(onBack = onBackClick)
+    val context = LocalContext.current
 
     var activeTab by remember { mutableStateOf(SoldScreenTab.SOLD) }
     var selectedPeriod by remember { mutableStateOf(SoldPeriodFilter.ALL) }
@@ -264,6 +273,96 @@ fun SoldProductsScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    // Export & Share Action Row (PDF / Excel CSV / Text)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val result = if (activeTab == SoldScreenTab.SOLD) {
+                                    SoldProductsExporter.createSoldPdfUri(context, soldReport, shopName, selectedPeriod.arabicLabel)
+                                } else {
+                                    SoldProductsExporter.createRemainingPdfUri(context, remainingReport, shopName)
+                                }
+                                result.onSuccess { uri ->
+                                    SoldProductsExporter.shareFile(
+                                        context = context,
+                                        uri = uri,
+                                        mimeType = "application/pdf",
+                                        title = "تصدير ${activeTab.arabicLabel} (PDF)"
+                                    )
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "تعذّر التصدير: ${err.message ?: "خطأ"}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_sold_pdf_button")
+                        ) {
+                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("PDF", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val (prefix, csv) = if (activeTab == SoldScreenTab.SOLD) {
+                                    "sold_products" to SoldProductsExporter.buildSoldCsvContent(soldReport, shopName, selectedPeriod.arabicLabel)
+                                } else {
+                                    "remaining_products" to SoldProductsExporter.buildRemainingCsvContent(remainingReport, shopName)
+                                }
+                                SoldProductsExporter.createCsvUri(context, prefix, csv).onSuccess { uri ->
+                                    SoldProductsExporter.shareFile(
+                                        context = context,
+                                        uri = uri,
+                                        mimeType = "text/csv",
+                                        title = "تصدير ${activeTab.arabicLabel} (Excel)"
+                                    )
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "تعذّر التصدير: ${err.message ?: "خطأ"}", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("export_sold_csv_button")
+                        ) {
+                            Icon(Icons.Filled.TableView, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Excel", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), maxLines = 1)
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                val text = if (activeTab == SoldScreenTab.SOLD) {
+                                    SoldProductsExporter.buildSoldShareText(soldReport, shopName, selectedPeriod.arabicLabel)
+                                } else {
+                                    SoldProductsExporter.buildRemainingShareText(remainingReport, shopName)
+                                }
+                                SoldProductsExporter.shareText(context, text, "مشاركة ${activeTab.arabicLabel}")
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("share_sold_text_button")
+                        ) {
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("مشاركة", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), maxLines = 1)
                         }
                     }
                 }

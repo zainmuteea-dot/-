@@ -11,7 +11,9 @@ import java.util.Locale
 
 enum class ReportPeriodMode(val arabicLabel: String) {
     DAILY("يومي (آخر 7 أيام)"),
-    MONTHLY("شهري (آخر 6 أشهر)")
+    MONTHLY("شهري (آخر 6 أشهر)"),
+    YEARLY("سنوي (12 شهراً)"),
+    CUSTOM("فترة مخصصة")
 }
 
 enum class ProfitLogFilter(val arabicLabel: String) {
@@ -64,6 +66,39 @@ data class PaymentCollectionMetric(
     val count: Int
 )
 
+data class CashierPerformanceMetric(
+    val cashierKey: String,
+    val displayName: String,
+    val salesCount: Int,
+    val unitsSold: Int,
+    val revenue: Double,
+    val cost: Double,
+    val profit: Double,
+    val sharePercent: Double
+) {
+    val marginPercent: Double
+        get() = if (revenue > 0.0) (profit / revenue) * 100.0 else 0.0
+}
+
+data class CustomRangeReportSummary(
+    val startMillis: Long,
+    val endMillis: Long,
+    val label: String,
+    val revenue: Double,
+    val cost: Double,
+    val profit: Double,
+    val salesCount: Int,
+    val unitsSold: Int,
+    val returnedAmount: Double,
+    val buckets: List<FinancialPeriodBucket>,
+    val cashierPerformance: List<CashierPerformanceMetric>,
+    val topProducts: List<TopProductMetric>,
+    val categoryBreakdown: List<CategorySalesMetric>
+) {
+    val marginPercent: Double
+        get() = if (revenue > 0.0) (profit / revenue) * 100.0 else 0.0
+}
+
 /**
  * Detailed breakdown of a single sale's profit math so the store owner can clearly see
  * wholesale cost, retail gross, discount impact, unit profit, net profit, and margin %.
@@ -110,10 +145,12 @@ data class FinancialReportSnapshot(
     val creditInvoicesTotal: Double = 0.0,
     val dailyBuckets: List<FinancialPeriodBucket> = emptyList(),
     val monthlyBuckets: List<FinancialPeriodBucket> = emptyList(),
+    val yearlyBuckets: List<FinancialPeriodBucket> = emptyList(),
     val categoryBreakdown: List<CategorySalesMetric> = emptyList(),
     val topProducts: List<TopProductMetric> = emptyList(),
     val paymentCollections: List<PaymentCollectionMetric> = emptyList(),
-    val profitOperations: List<ProfitOperationDetail> = emptyList()
+    val profitOperations: List<ProfitOperationDetail> = emptyList(),
+    val cashierPerformance: List<CashierPerformanceMetric> = emptyList()
 )
 
 object FinancialReportCalculator {
@@ -187,11 +224,13 @@ object FinancialReportCalculator {
 
         val dailyBuckets = buildDailyBuckets(sales, activeReturns, nowMillis, days = 7)
         val monthlyBuckets = buildMonthlyBuckets(sales, activeReturns, nowMillis, months = 6)
+        val yearlyBuckets = buildMonthlyBuckets(sales, activeReturns, nowMillis, months = 12)
 
         val categoryBreakdown = buildCategoryBreakdown(sales, activeReturns, productsById)
         val topProducts = buildTopProducts(sales, activeReturns)
         val paymentCollections = buildPaymentCollections(debtPayments)
         val profitOperations = buildProfitOperations(sales, activeReturns)
+        val cashierPerformance = buildCashierPerformance(sales, activeReturns)
 
         val returnedByInvoiceId = activeReturns
             .filter { it.invoiceId > 0L }
@@ -242,11 +281,227 @@ object FinancialReportCalculator {
             creditInvoicesTotal = creditInvoicesTotal,
             dailyBuckets = dailyBuckets,
             monthlyBuckets = monthlyBuckets,
+            yearlyBuckets = yearlyBuckets,
             categoryBreakdown = categoryBreakdown,
             topProducts = topProducts,
             paymentCollections = paymentCollections,
-            profitOperations = profitOperations
+            profitOperations = profitOperations,
+            cashierPerformance = cashierPerformance
         )
+    }
+
+    /**
+     * Neutralizes CSV formula injection (Excel/Sheets/Calc) and applies RFC 4180 quoting.
+     */
+    fun escapeCsvCell(value: String): String {
+        val neutralized = if (value.isNotEmpty() && value[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) {
+            "'$value"
+        } else {
+            value
+        }
+        return if (neutralized.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) {
+            "\"${neutralized.replace("\"", "\"\"")}\""
+        } else {
+            neutralized
+        }
+    }
+
+    fun buildCustomRangeReport(
+        sales: List<SaleEntity>,
+        products: List<ProductEntity>,
+        saleReturns: List<SaleReturnRecord>,
+        startMillis: Long,
+        endMillis: Long
+    ): CustomRangeReportSummary {
+        val startCal = Calendar.getInstance().apply {
+            timeInMillis = minOf(startMillis, endMillis)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val endCal = Calendar.getInstance().apply {
+            timeInMillis = maxOf(startMillis, endMillis)
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }
+        val normalizedStart = startCal.timeInMillis
+        val normalizedEnd = endCal.timeInMillis
+        val dateFmt = SimpleDateFormat("yyyy/MM/dd", Locale.US)
+        val label = "${dateFmt.format(Date(normalizedStart))} ← ${dateFmt.format(Date(normalizedEnd))}"
+
+        val rangedSales = sales.filter { it.soldAt in normalizedStart..normalizedEnd }
+        val rangedReturns = saleReturns.filter { it.isActive && it.createdAtMillis in normalizedStart..normalizedEnd }
+        val productsById = products.associateBy { it.id }
+
+        val returnedAmount = rangedReturns.sumOf { it.totalReturnAmount }
+        val returnedProfit = rangedReturns.sumOf { it.totalProfitImpact }
+        val revenue = (rangedSales.sumOf { it.totalAmount } - returnedAmount).coerceAtLeast(0.0)
+        val cost = rangedSales.sumOf { it.unitWholesalePrice * it.quantitySold }
+        val profit = rangedSales.sumOf { it.totalProfit } - returnedProfit
+        val unitsSold = rangedSales.sumOf { it.quantitySold }
+
+        val spanDays = (((normalizedEnd - normalizedStart) / 86_400_000L) + 1L).toInt().coerceAtLeast(1)
+        val buckets = if (spanDays <= 31) {
+            buildDailyBuckets(rangedSales, rangedReturns, normalizedEnd, days = spanDays)
+        } else {
+            val spanMonths = (
+                (endCal.get(Calendar.YEAR) - startCal.get(Calendar.YEAR)) * 12 +
+                    (endCal.get(Calendar.MONTH) - startCal.get(Calendar.MONTH)) + 1
+                ).coerceIn(1, 24)
+            buildMonthlyBuckets(rangedSales, rangedReturns, normalizedEnd, months = spanMonths)
+        }
+
+        return CustomRangeReportSummary(
+            startMillis = normalizedStart,
+            endMillis = normalizedEnd,
+            label = label,
+            revenue = revenue,
+            cost = cost,
+            profit = profit,
+            salesCount = rangedSales.size,
+            unitsSold = unitsSold,
+            returnedAmount = returnedAmount,
+            buckets = buckets,
+            cashierPerformance = buildCashierPerformance(rangedSales, rangedReturns),
+            topProducts = buildTopProducts(rangedSales, rangedReturns),
+            categoryBreakdown = buildCategoryBreakdown(rangedSales, rangedReturns, productsById)
+        )
+    }
+
+    fun buildCashierPerformance(
+        sales: List<SaleEntity>,
+        activeReturns: List<SaleReturnRecord>
+    ): List<CashierPerformanceMetric> {
+        val salesByKey = sales.groupBy { SoldProductsCalculator.normalizeCashierKey(it.cashierName) }
+        val returnsByKey = activeReturns.groupBy { SoldProductsCalculator.normalizeCashierKey(it.createdByName) }
+        val allKeys = (salesByKey.keys + returnsByKey.keys).toSet()
+        if (allKeys.isEmpty()) return emptyList()
+
+        val raw = allKeys.mapNotNull { key ->
+            val kSales = salesByKey[key].orEmpty()
+            val kReturns = returnsByKey[key].orEmpty()
+            if (kSales.isEmpty() && kReturns.isEmpty()) return@mapNotNull null
+            val displayRaw = kSales.firstOrNull()?.cashierName
+                ?: kReturns.firstOrNull()?.createdByName
+                ?: key
+            val displayName = SoldProductsCalculator.formatCashierDisplayName(displayRaw)
+            val revenue = (kSales.sumOf { it.totalAmount } - kReturns.sumOf { it.totalReturnAmount }).coerceAtLeast(0.0)
+            val cost = kSales.sumOf { it.unitWholesalePrice * it.quantitySold }
+            val profit = kSales.sumOf { it.totalProfit } - kReturns.sumOf { it.totalProfitImpact }
+            val unitsSold = kSales.sumOf { it.quantitySold }
+            CashierPerformanceMetric(
+                cashierKey = key,
+                displayName = displayName,
+                salesCount = kSales.size,
+                unitsSold = unitsSold,
+                revenue = revenue,
+                cost = cost,
+                profit = profit,
+                sharePercent = 0.0
+            )
+        }
+        val totalRev = raw.sumOf { it.revenue }.coerceAtLeast(1.0)
+        return raw
+            .map { it.copy(sharePercent = (it.revenue / totalRev) * 100.0) }
+            .sortedWith(compareByDescending<CashierPerformanceMetric> { it.revenue }.thenByDescending { it.profit })
+    }
+
+    fun buildCsvContent(
+        report: FinancialReportSnapshot,
+        shopName: String,
+        periodLabel: String,
+        buckets: List<FinancialPeriodBucket>,
+        cashierPerformance: List<CashierPerformanceMetric> = report.cashierPerformance,
+        categories: List<CategorySalesMetric> = report.categoryBreakdown,
+        topProducts: List<TopProductMetric> = report.topProducts,
+        summaryRevenue: Double = report.allTimeRevenue,
+        summaryCost: Double = report.allTimeCost,
+        summaryProfit: Double = report.allTimeProfit,
+        summarySalesCount: Int = report.allTimeSalesCount,
+        summaryUnitsSold: Int = report.allTimeUnitsSold
+    ): String = buildString {
+        // UTF-8 BOM for proper Arabic display in Microsoft Excel
+        append('\uFEFF')
+        appendLine("المتجر,${escapeCsvCell(shopName.ifBlank { "متجر المصنعة" })}")
+        appendLine("التقرير,${escapeCsvCell("التقرير المالي وتفاصيل الأرباح")}")
+        appendLine("الفترة,${escapeCsvCell(periodLabel)}")
+        appendLine("إجمالي المبيعات,${summaryRevenue}")
+        appendLine("إجمالي التكلفة,${summaryCost}")
+        appendLine("صافي الربح,${summaryProfit}")
+        appendLine("هامش الربح %,${if (summaryRevenue > 0.0) String.format(Locale.US, "%.2f", (summaryProfit / summaryRevenue) * 100.0) else "0.00"}")
+        appendLine("عدد العمليات,${summarySalesCount}")
+        appendLine("عدد القطع المباعة,${summaryUnitsSold}")
+        appendLine()
+        appendLine("تفصيل الفترات")
+        appendLine("الفترة,المبيعات,التكلفة,الربح,هامش الربح %,عدد العمليات,القطع")
+        buckets.forEach { b ->
+            appendLine(
+                listOf(
+                    escapeCsvCell(b.fullLabel),
+                    String.format(Locale.US, "%.2f", b.revenue),
+                    String.format(Locale.US, "%.2f", b.cost),
+                    String.format(Locale.US, "%.2f", b.profit),
+                    String.format(Locale.US, "%.2f", b.marginPercent),
+                    b.salesCount.toString(),
+                    b.unitsSold.toString()
+                ).joinToString(",")
+            )
+        }
+        if (cashierPerformance.isNotEmpty()) {
+            appendLine()
+            appendLine("مقارنة أداء الكاشيرية")
+            appendLine("الكاشير,عدد العمليات,القطع,المبيعات,التكلفة,الربح,الحصة %")
+            cashierPerformance.forEach { c ->
+                appendLine(
+                    listOf(
+                        escapeCsvCell(c.displayName),
+                        c.salesCount.toString(),
+                        c.unitsSold.toString(),
+                        String.format(Locale.US, "%.2f", c.revenue),
+                        String.format(Locale.US, "%.2f", c.cost),
+                        String.format(Locale.US, "%.2f", c.profit),
+                        String.format(Locale.US, "%.2f", c.sharePercent)
+                    ).joinToString(",")
+                )
+            }
+        }
+        if (categories.isNotEmpty()) {
+            appendLine()
+            appendLine("تحليل الأقسام")
+            appendLine("القسم,المبيعات,التكلفة,الربح,القطع,الحصة %")
+            categories.forEach { cat ->
+                appendLine(
+                    listOf(
+                        escapeCsvCell(cat.category.arabicLabel),
+                        String.format(Locale.US, "%.2f", cat.revenue),
+                        String.format(Locale.US, "%.2f", cat.cost),
+                        String.format(Locale.US, "%.2f", cat.profit),
+                        cat.unitsSold.toString(),
+                        String.format(Locale.US, "%.2f", cat.sharePercent)
+                    ).joinToString(",")
+                )
+            }
+        }
+        if (topProducts.isNotEmpty()) {
+            appendLine()
+            appendLine("الأصناف الأعلى ربحاً")
+            appendLine("الصنف,القطع,المبيعات,التكلفة,الربح,هامش الربح %")
+            topProducts.forEach { p ->
+                appendLine(
+                    listOf(
+                        escapeCsvCell(p.productName),
+                        p.unitsSold.toString(),
+                        String.format(Locale.US, "%.2f", p.revenue),
+                        String.format(Locale.US, "%.2f", p.cost),
+                        String.format(Locale.US, "%.2f", p.profit),
+                        String.format(Locale.US, "%.2f", p.marginPercent)
+                    ).joinToString(",")
+                )
+            }
+        }
     }
 
     private fun buildProfitOperations(

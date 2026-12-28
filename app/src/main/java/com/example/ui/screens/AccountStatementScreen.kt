@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -9,11 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -25,9 +28,12 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TableView
 import androidx.compose.material.icons.filled.TrendingUp
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -65,12 +71,14 @@ import com.example.ui.theme.EmeraldVibrant
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.WarningAmberContainer
 import com.example.ui.theme.WarningAmberOnContainer
+import com.example.ui.util.AccountStatementExporter
 import com.example.ui.util.FormatUtils
 
 @Composable
 fun AccountStatementScreen(
     uiState: StoreUiState,
     modifier: Modifier = Modifier,
+    shopName: String = "متجر المصنعة",
     topHeaderContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -308,6 +316,83 @@ fun AccountStatementScreen(
                                         value = FormatUtils.formatCurrency(uiState.totalSupplierDebtsRemaining),
                                         modifier = Modifier.weight(1f)
                                     )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        AccountStatementExporter.createPdfUri(
+                                            context = context,
+                                            summary = statement,
+                                            shopName = shopName
+                                        ).onSuccess { uri ->
+                                            AccountStatementExporter.shareFile(
+                                                context = context,
+                                                uri = uri,
+                                                mimeType = "application/pdf",
+                                                title = "مشاركة كشف الحساب (PDF)"
+                                            )
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                "تعذّر إنشاء ملف PDF: ${err.message ?: "خطأ غير متوقع"}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("export_statement_pdf_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PictureAsPdf,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("تصدير PDF", maxLines = 1)
+                                }
+
+                                FilledTonalButton(
+                                    onClick = {
+                                        AccountStatementExporter.createCsvUri(
+                                            context = context,
+                                            summary = statement,
+                                            shopName = shopName
+                                        ).onSuccess { uri ->
+                                            AccountStatementExporter.shareFile(
+                                                context = context,
+                                                uri = uri,
+                                                mimeType = "text/csv",
+                                                title = "مشاركة كشف الحساب (Excel CSV)"
+                                            )
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                "تعذّر إنشاء ملف Excel: ${err.message ?: "خطأ غير متوقع"}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("export_statement_csv_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.TableView,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("تصدير Excel", maxLines = 1)
                                 }
                             }
                         }

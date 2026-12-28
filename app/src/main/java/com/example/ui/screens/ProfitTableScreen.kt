@@ -69,7 +69,9 @@ fun ProfitTableScreen(
     onAddProductClick: () -> Unit,
     onSellProductClick: (ProductEntity) -> Unit,
     onEditProductClick: (ProductEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    shopName: String = "متجر المصنعة",
+    onOpenCashierStatement: (() -> Unit)? = null
 ) {
     var tabMode by remember { mutableStateOf(ProfitTabMode.REPORTS) }
     var selectedSectionId by remember { mutableStateOf<String?>(null) }
@@ -82,7 +84,9 @@ fun ProfitTableScreen(
         FinancialReportsScreen(
             uiState = uiState,
             modifier = modifier,
+            shopName = shopName,
             onOpenAccountStatement = { tabMode = ProfitTabMode.STATEMENT },
+            onOpenCashierStatement = onOpenCashierStatement,
             topHeaderContent = {
                 ProfitModeSwitcher(
                     currentMode = tabMode,
@@ -97,6 +101,7 @@ fun ProfitTableScreen(
         AccountStatementScreen(
             uiState = uiState,
             modifier = modifier,
+            shopName = shopName,
             topHeaderContent = {
                 ProfitModeSwitcher(
                     currentMode = tabMode,

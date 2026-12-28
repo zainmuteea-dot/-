@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,17 +20,26 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalance
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.TableView
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -37,11 +48,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,8 +69,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AccountStatementBuilder
+import com.example.data.model.FinancialReportCalculator
 import com.example.data.model.ReportPeriodMode
 import com.example.ui.StoreUiState
 import com.example.ui.components.CategoryBreakdownDonutChart
@@ -67,26 +84,143 @@ import com.example.ui.components.ShimmeringSheenOverlay
 import com.example.ui.theme.EmeraldDeep
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldVibrant
+import com.example.ui.util.FinancialReportExporter
 import com.example.ui.util.FormatUtils
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FinancialReportsScreen(
     uiState: StoreUiState,
     modifier: Modifier = Modifier,
+    shopName: String = "متجر المصنعة",
     onOpenAccountStatement: (() -> Unit)? = null,
+    onOpenCashierStatement: (() -> Unit)? = null,
     topHeaderContent: (@Composable () -> Unit)? = null
 ) {
     val context = LocalContext.current
     val report = uiState.financialReport
     var periodMode by remember { mutableStateOf(ReportPeriodMode.DAILY) }
-    val activeBuckets = remember(report, periodMode) {
+
+    val nowMillis = remember { System.currentTimeMillis() }
+    var customStartMillis by remember { mutableLongStateOf(nowMillis - (29L * 86_400_000L)) }
+    var customEndMillis by remember { mutableLongStateOf(nowMillis) }
+    var showStartPicker by remember { mutableStateOf(false) }
+    var showEndPicker by remember { mutableStateOf(false) }
+
+    val customReport = remember(
+        uiState.allSales,
+        uiState.allProducts,
+        uiState.saleReturns,
+        customStartMillis,
+        customEndMillis,
+        periodMode
+    ) {
+        if (periodMode == ReportPeriodMode.CUSTOM) {
+            FinancialReportCalculator.buildCustomRangeReport(
+                sales = uiState.allSales,
+                products = uiState.allProducts,
+                saleReturns = uiState.saleReturns,
+                startMillis = customStartMillis,
+                endMillis = customEndMillis
+            )
+        } else {
+            null
+        }
+    }
+
+    val activeBuckets = remember(report, periodMode, customReport) {
         when (periodMode) {
             ReportPeriodMode.DAILY -> report.dailyBuckets
             ReportPeriodMode.MONTHLY -> report.monthlyBuckets
+            ReportPeriodMode.YEARLY -> report.yearlyBuckets
+            ReportPeriodMode.CUSTOM -> customReport?.buckets.orEmpty()
         }
     }
+    val activeCashierPerformance = remember(report, customReport, periodMode) {
+        if (periodMode == ReportPeriodMode.CUSTOM && customReport != null) {
+            customReport.cashierPerformance
+        } else {
+            report.cashierPerformance
+        }
+    }
+    val activeCategories = remember(report, customReport, periodMode) {
+        if (periodMode == ReportPeriodMode.CUSTOM && customReport != null) {
+            customReport.categoryBreakdown
+        } else {
+            report.categoryBreakdown
+        }
+    }
+    val activeTopProducts = remember(report, customReport, periodMode) {
+        if (periodMode == ReportPeriodMode.CUSTOM && customReport != null) {
+            customReport.topProducts
+        } else {
+            report.topProducts
+        }
+    }
+
+    val exportPeriodLabel = if (periodMode == ReportPeriodMode.CUSTOM && customReport != null) {
+        customReport.label
+    } else {
+        periodMode.arabicLabel
+    }
+    val exportSummaryRevenue = customReport?.revenue ?: report.allTimeRevenue
+    val exportSummaryCost = customReport?.cost ?: report.allTimeCost
+    val exportSummaryProfit = customReport?.profit ?: report.allTimeProfit
+    val exportSummarySalesCount = customReport?.salesCount ?: report.allTimeSalesCount
+    val exportSummaryUnitsSold = customReport?.unitsSold ?: report.allTimeUnitsSold
+
     var selectedBucketIndex by remember(periodMode, activeBuckets.size) {
         mutableIntStateOf((activeBuckets.lastIndex).coerceAtLeast(0))
+    }
+
+    if (showStartPicker) {
+        val startPickerState = rememberDatePickerState(initialSelectedDateMillis = customStartMillis)
+        DatePickerDialog(
+            onDismissRequest = { showStartPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        startPickerState.selectedDateMillis?.let { picked ->
+                            customStartMillis = picked
+                            if (customEndMillis < picked) {
+                                customEndMillis = picked
+                            }
+                        }
+                        showStartPicker = false
+                    }
+                ) { Text("اختيار") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStartPicker = false }) { Text("إلغاء") }
+            }
+        ) {
+            DatePicker(state = startPickerState)
+        }
+    }
+
+    if (showEndPicker) {
+        val endPickerState = rememberDatePickerState(initialSelectedDateMillis = customEndMillis)
+        DatePickerDialog(
+            onDismissRequest = { showEndPicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        endPickerState.selectedDateMillis?.let { picked ->
+                            customEndMillis = picked
+                            if (customStartMillis > picked) {
+                                customStartMillis = picked
+                            }
+                        }
+                        showEndPicker = false
+                    }
+                ) { Text("اختيار") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEndPicker = false }) { Text("إلغاء") }
+            }
+        ) {
+            DatePicker(state = endPickerState)
+        }
     }
 
     Box(
@@ -150,7 +284,7 @@ fun FinancialReportsScreen(
                                             color = Color.White
                                         )
                                         Text(
-                                            text = "الأرباح اليومية والشهرية وتفصيل كل عملية ربح",
+                                            text = "تقارير يومية وشهرية وسنوية وفترة مخصصة مع مقارنة الكاشيرية",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Color.White.copy(alpha = 0.88f)
                                         )
@@ -167,7 +301,7 @@ fun FinancialReportsScreen(
                                         )
                                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                                             type = "text/plain"
-                                            putExtra(Intent.EXTRA_SUBJECT, "التقرير المالي — متجر المصنعة")
+                                            putExtra(Intent.EXTRA_SUBJECT, "التقرير المالي — ${shopName.ifBlank { "متجر المصنعة" }}")
                                             putExtra(Intent.EXTRA_TEXT, shareText)
                                         }
                                         context.startActivity(
@@ -224,6 +358,106 @@ fun FinancialReportsScreen(
                                 )
                             }
 
+                            // PDF & Excel Export Actions
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        FinancialReportExporter.createPdfUri(
+                                            context = context,
+                                            report = report,
+                                            shopName = shopName,
+                                            periodModeKey = periodMode.name.lowercase(),
+                                            periodLabel = exportPeriodLabel,
+                                            buckets = activeBuckets,
+                                            cashierPerformance = activeCashierPerformance,
+                                            categories = activeCategories,
+                                            topProducts = activeTopProducts,
+                                            summaryRevenue = exportSummaryRevenue,
+                                            summaryCost = exportSummaryCost,
+                                            summaryProfit = exportSummaryProfit,
+                                            summarySalesCount = exportSummarySalesCount,
+                                            summaryUnitsSold = exportSummaryUnitsSold
+                                        ).onSuccess { uri ->
+                                            FinancialReportExporter.shareFile(
+                                                context = context,
+                                                uri = uri,
+                                                mimeType = "application/pdf",
+                                                title = "مشاركة التقرير المالي (PDF)"
+                                            )
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                "تعذّر إنشاء ملف PDF: ${err.message ?: "خطأ غير متوقع"}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("export_financial_report_pdf_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PictureAsPdf,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("تصدير PDF", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+
+                                FilledTonalButton(
+                                    onClick = {
+                                        FinancialReportExporter.createCsvUri(
+                                            context = context,
+                                            report = report,
+                                            shopName = shopName,
+                                            periodModeKey = periodMode.name.lowercase(),
+                                            periodLabel = exportPeriodLabel,
+                                            buckets = activeBuckets,
+                                            cashierPerformance = activeCashierPerformance,
+                                            categories = activeCategories,
+                                            topProducts = activeTopProducts,
+                                            summaryRevenue = exportSummaryRevenue,
+                                            summaryCost = exportSummaryCost,
+                                            summaryProfit = exportSummaryProfit,
+                                            summarySalesCount = exportSummarySalesCount,
+                                            summaryUnitsSold = exportSummaryUnitsSold
+                                        ).onSuccess { uri ->
+                                            FinancialReportExporter.shareFile(
+                                                context = context,
+                                                uri = uri,
+                                                mimeType = "text/csv",
+                                                title = "مشاركة التقرير المالي (Excel CSV)"
+                                            )
+                                        }.onFailure { err ->
+                                            Toast.makeText(
+                                                context,
+                                                "تعذّر إنشاء ملف Excel: ${err.message ?: "خطأ غير متوقع"}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("export_financial_report_csv_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.TableView,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("تصدير Excel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+
                             if (onOpenAccountStatement != null) {
                                 FilledTonalButton(
                                     onClick = onOpenAccountStatement,
@@ -241,8 +475,46 @@ fun FinancialReportsScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text(
                                         text = "فتح كشف الحساب التفصيلي (الصندوق / العملاء / الموردين)",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            }
+
+                            if (onOpenCashierStatement != null) {
+                                Surface(
+                                    onClick = onOpenCashierStatement,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("open_cashier_statement_from_report_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 14.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ReceiptLong,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "كشف حساب الكاشير وإغلاق الوردية",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -264,10 +536,12 @@ fun FinancialReportsScreen(
                 ProfitOperationsLogCard(operations = report.profitOperations)
             }
 
-            // Period Mode Selector
+            // Period Mode Selector (Daily / Monthly / Yearly / Custom)
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     ReportPeriodMode.entries.forEach { mode ->
@@ -275,15 +549,26 @@ fun FinancialReportsScreen(
                         FilterChip(
                             selected = selected,
                             onClick = { periodMode = mode },
+                            leadingIcon = if (mode == ReportPeriodMode.CUSTOM) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Filled.DateRange,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null,
                             label = {
                                 Text(
                                     text = mode.arabicLabel,
-                                    style = MaterialTheme.typography.labelLarge
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
                                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
                                 containerColor = MaterialTheme.colorScheme.surface
                             ),
                             border = FilterChipDefaults.filterChipBorder(
@@ -292,7 +577,6 @@ fun FinancialReportsScreen(
                                 borderColor = MaterialTheme.colorScheme.outline
                             ),
                             modifier = Modifier
-                                .weight(1f)
                                 .height(48.dp)
                                 .testTag("report_period_${mode.name.lowercase()}")
                         )
@@ -300,14 +584,96 @@ fun FinancialReportsScreen(
                 }
             }
 
+            // Custom Date Range Picker + KPI Summary
+            if (periodMode == ReportPeriodMode.CUSTOM && customReport != null) {
+                item {
+                    ReportSectionCard(
+                        title = "تقرير الفترة المخصصة",
+                        icon = Icons.Filled.DateRange
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showStartPicker = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("custom_range_start_button")
+                                ) {
+                                    Text(
+                                        text = "من: ${FormatUtils.formatDate(customStartMillis)}",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showEndPicker = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("custom_range_end_button")
+                                ) {
+                                    Text(
+                                        text = "إلى: ${FormatUtils.formatDate(customEndMillis)}",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MiniRangeStatBox(
+                                    label = "المبيعات",
+                                    value = FormatUtils.formatCurrency(customReport.revenue),
+                                    accent = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MiniRangeStatBox(
+                                    label = "صافي الربح",
+                                    value = FormatUtils.formatCurrency(customReport.profit),
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MiniRangeStatBox(
+                                    label = "التكلفة",
+                                    value = FormatUtils.formatCurrency(customReport.cost),
+                                    accent = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                MiniRangeStatBox(
+                                    label = "العمليات / القطع",
+                                    value = "${customReport.salesCount} / ${customReport.unitsSold} • ${FormatUtils.formatPercent(customReport.marginPercent)}",
+                                    accent = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Interactive Sales & Profit Chart Card
             item {
+                val chartTitle = when (periodMode) {
+                    ReportPeriodMode.DAILY -> "الرسم البياني اليومي للمبيعات والأرباح"
+                    ReportPeriodMode.MONTHLY -> "الرسم البياني الشهري للمبيعات والأرباح (6 أشهر)"
+                    ReportPeriodMode.YEARLY -> "الرسم البياني السنوي للمبيعات والأرباح (12 شهراً)"
+                    ReportPeriodMode.CUSTOM -> "الرسم البياني للفترة المخصصة"
+                }
                 ReportSectionCard(
-                    title = if (periodMode == ReportPeriodMode.DAILY) {
-                        "الرسم البياني اليومي للمبيعات والأرباح"
-                    } else {
-                        "الرسم البياني الشهري للمبيعات والأرباح"
-                    },
+                    title = chartTitle,
                     icon = Icons.Filled.ShowChart
                 ) {
                     SalesAndProfitChart(
@@ -318,14 +684,16 @@ fun FinancialReportsScreen(
                 }
             }
 
-            // Detailed Daily / Monthly Movement Breakdown (with Cost & Margin!)
+            // Detailed Movement Breakdown
             item {
+                val breakdownTitle = when (periodMode) {
+                    ReportPeriodMode.DAILY -> "تفاصيل الحركة اليومية (بيع / تكلفة / ربح)"
+                    ReportPeriodMode.MONTHLY -> "تفاصيل الحركة الشهرية (آخر 6 أشهر)"
+                    ReportPeriodMode.YEARLY -> "تفاصيل الحركة السنوية (آخر 12 شهراً)"
+                    ReportPeriodMode.CUSTOM -> "تفاصيل الحركة للفترة المخصصة"
+                }
                 ReportSectionCard(
-                    title = if (periodMode == ReportPeriodMode.DAILY) {
-                        "تفاصيل الحركة اليومية (بيع / تكلفة / ربح)"
-                    } else {
-                        "تفاصيل الحركة الشهرية (بيع / تكلفة / ربح)"
-                    },
+                    title = breakdownTitle,
                     icon = Icons.Filled.CalendarMonth
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -381,13 +749,94 @@ fun FinancialReportsScreen(
                 }
             }
 
+            // Cashier Performance Comparison Card
+            item {
+                ReportSectionCard(
+                    title = if (periodMode == ReportPeriodMode.CUSTOM) {
+                        "مقارنة أداء الكاشيرية (الفترة المخصصة)"
+                    } else {
+                        "مقارنة أداء الكاشيرية والمبيعات"
+                    },
+                    icon = Icons.Filled.Groups
+                ) {
+                    if (activeCashierPerformance.isEmpty()) {
+                        Text(
+                            text = "ستظهر مقارنة مبيعات وأرباح كل كاشير بعد إتمام عمليات البيع.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        val maxRev = activeCashierPerformance.maxOf { it.revenue }.coerceAtLeast(1.0)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            activeCashierPerformance.forEachIndexed { idx, metric ->
+                                val progress = (metric.revenue / maxRev).toFloat().coerceIn(0f, 1f)
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("cashier_perf_row_${metric.cashierKey}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "${idx + 1}. ${metric.displayName}",
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${metric.salesCount} عملية • ${metric.unitsSold} قطعة • حصة ${FormatUtils.formatPercent(metric.sharePercent)}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                Text(
+                                                    text = FormatUtils.formatCurrency(metric.revenue),
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    text = "ربح: ${FormatUtils.formatCurrency(metric.profit)} (${FormatUtils.formatPercent(metric.marginPercent)})",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(7.dp)
+                                                .clip(RoundedCornerShape(7.dp)),
+                                            color = EmeraldPrimary,
+                                            trackColor = MaterialTheme.colorScheme.primaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Category Breakdown Donut Chart Card
             item {
                 ReportSectionCard(
                     title = "تحليل المبيعات والأرباح حسب القسم",
                     icon = Icons.Filled.PieChart
                 ) {
-                    CategoryBreakdownDonutChart(categories = report.categoryBreakdown)
+                    CategoryBreakdownDonutChart(categories = activeCategories)
                 }
             }
 
@@ -397,16 +846,16 @@ fun FinancialReportsScreen(
                     title = "الأصناف الأعلى ربحاً ومبيعاً",
                     icon = Icons.Filled.Star
                 ) {
-                    if (report.topProducts.isEmpty()) {
+                    if (activeTopProducts.isEmpty()) {
                         Text(
                             text = "ستظهر قائمة الأصناف الأكثر مبيعاً وربحاً بعد إتمام عمليات البيع.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        val maxProfit = report.topProducts.maxOf { it.profit }.coerceAtLeast(1.0)
+                        val maxProfit = activeTopProducts.maxOf { it.profit }.coerceAtLeast(1.0)
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            report.topProducts.forEachIndexed { index, item ->
+                            activeTopProducts.forEachIndexed { index, item ->
                                 val progress = (item.profit / maxProfit).toFloat().coerceIn(0f, 1f)
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(
@@ -514,6 +963,38 @@ fun FinancialReportsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MiniRangeStatBox(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
