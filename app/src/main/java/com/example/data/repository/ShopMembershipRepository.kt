@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.firebase.CashierProvisionResult
 import com.example.data.firebase.EmailAuthHelper
 import com.example.data.firebase.FirestoreErrorHandler
@@ -197,7 +198,7 @@ class ShopMembershipRepository(
             val userShopSnap = cachedUserShop ?: run {
                 if (FirestoreErrorHandler.isQuotaExceeded.value) {
                     resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
-                        Log.w(TAG, "Quota exceeded flag set; resuming cached ShopSession uid=$uid")
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Quota exceeded flag set; resuming cached ShopSession uid=$uid")
                         return ShopResolutionState.Active(cached)
                     }
                     return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
@@ -208,13 +209,13 @@ class ShopMembershipRepository(
                     if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
                         FirestoreErrorHandler.markQuotaExceeded()
                         resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
-                            Log.w(TAG, "Quota exceeded; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
+                            if (BuildConfig.DEBUG) Log.w(TAG, "Quota exceeded; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
                             return ShopResolutionState.Active(cached)
                         }
                         return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
                     }
                     resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
-                        Log.w(TAG, "Offline/read error; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Offline/read error; resuming cached ShopSession uid=$uid shopId=${cached.shopId}")
                         return ShopResolutionState.Active(cached)
                     }
                     db.collection("user_shops").document(uid).get(Source.DEFAULT).await()
@@ -262,7 +263,7 @@ class ShopMembershipRepository(
                     }.getOrNull()?.takeIf { it.exists() } ?: run {
                         if (FirestoreErrorHandler.isQuotaExceeded.value) {
                             resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
-                                Log.w(TAG, "Quota exceeded flag set on member lookup; resuming cached ShopSession uid=$uid")
+                                if (BuildConfig.DEBUG) Log.w(TAG, "Quota exceeded flag set on member lookup; resuming cached ShopSession uid=$uid")
                                 return ShopResolutionState.Active(cached)
                             }
                             return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
@@ -273,13 +274,13 @@ class ShopMembershipRepository(
                             if (FirestoreErrorHandler.isQuotaExceededError(ex)) {
                                 FirestoreErrorHandler.markQuotaExceeded()
                                 resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
-                                    Log.w(TAG, "Quota exceeded on member lookup; resuming cached ShopSession uid=$uid")
+                                    if (BuildConfig.DEBUG) Log.w(TAG, "Quota exceeded on member lookup; resuming cached ShopSession uid=$uid")
                                     return ShopResolutionState.Active(cached)
                                 }
                                 return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)
                             }
                             resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
-                                Log.w(TAG, "Read error on member lookup; resuming cached ShopSession uid=$uid")
+                                if (BuildConfig.DEBUG) Log.w(TAG, "Read error on member lookup; resuming cached ShopSession uid=$uid")
                                 return ShopResolutionState.Active(cached)
                             }
                             memberRef.get(Source.DEFAULT).await()
@@ -380,7 +381,7 @@ class ShopMembershipRepository(
             if (FirestoreErrorHandler.isQuotaExceededError(e)) {
                 FirestoreErrorHandler.markQuotaExceeded()
                 resolveQuotaFallbackSession(user, uid, email, displayName)?.let { cached ->
-                    Log.w(TAG, "Quota exceeded in outer catch; resuming cached ShopSession uid=$uid")
+                    if (BuildConfig.DEBUG) Log.w(TAG, "Quota exceeded in outer catch; resuming cached ShopSession uid=$uid")
                     return ShopResolutionState.Active(cached)
                 }
                 return ShopResolutionState.Error(FirestoreErrorHandler.QUOTA_EXCEEDED_MESSAGE_AR)

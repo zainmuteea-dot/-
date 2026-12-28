@@ -203,7 +203,7 @@ fun ReconciliationProductRowCard(
             InvoiceMatchGreenInk,
             InvoiceMatchGreenBorder.copy(alpha = 0.7f)
         )
-        else -> Quadruple("0", "0 ر.ي", BrandBlue, BrandOutline)
+        else -> Quadruple("0", FormatUtils.formatCurrency(0.0), BrandBlue, BrandOutline)
     }
 
     val rowBg = when {

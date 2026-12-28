@@ -884,7 +884,7 @@ internal fun VoidSaleReturnDialog(
                 )
                 if (error != null) {
                     Text(
-                        text = error!!,
+                        text = error.orEmpty(),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = InvoiceMismatchRedInk
                     )

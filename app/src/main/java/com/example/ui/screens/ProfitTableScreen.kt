@@ -410,7 +410,7 @@ private fun SectionSummaryCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "+${FormatUtils.formatNumber(expectedProfit)} ر.ي",
+                text = "+${FormatUtils.formatCurrency(expectedProfit)}",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.primary,
                 maxLines = 1

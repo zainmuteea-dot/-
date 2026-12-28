@@ -162,6 +162,7 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -772,8 +773,14 @@ fun AlmasnaaStoreApp(
             isManager = activeRole == UserRole.MANAGER
         )
     }
-    val expenses by remember(expensesRepository) {
-        expensesRepository.observeExpenses()
+    val shouldObserveExpensesLive = activeRole == UserRole.MANAGER &&
+        (showExpensesScreen || selectedTab == AppTab.PROFIT_TABLE)
+    val expenses by remember(expensesRepository, shouldObserveExpensesLive) {
+        if (shouldObserveExpensesLive) {
+            expensesRepository.observeExpenses()
+        } else {
+            flowOf(expensesRepository.loadCachedExpenses())
+        }
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     LaunchedEffect(uiState.allProducts.size, uiState.overdueDebtsCount, uiState.syncStatus) {

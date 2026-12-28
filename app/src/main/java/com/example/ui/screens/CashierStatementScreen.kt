@@ -359,7 +359,7 @@ fun CashierStatementScreen(
                             .widthIn(max = 680.dp)
                     ) {
                         Text(
-                            text = localFeedback!!,
+                            text = localFeedback.orEmpty(),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                             color = BrandNavy,
                             modifier = Modifier.padding(12.dp)

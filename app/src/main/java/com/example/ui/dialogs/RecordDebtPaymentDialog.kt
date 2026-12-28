@@ -330,7 +330,7 @@ fun RecordDebtPaymentDialog(
 
                 if (errorText != null) {
                     Text(
-                        text = errorText!!,
+                        text = errorText.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )

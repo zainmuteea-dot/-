@@ -810,11 +810,12 @@ fun SaleReturnScreen(
                                     }
                                 }
                             }
-                            if (sourceMode == ReturnSourceMode.FROM_INVOICE && selectedInvoice != null) {
-                                val availableToRestore = remember(selectedInvoice, returnLines, uiState.saleReturns) {
-                                    val full = SaleReturnCalculator.buildLinesFromInvoice(selectedInvoice!!, productsById, uiState.saleReturns)
-                                    full.filter { candidate -> returnLines.none { it.productId == candidate.productId } }
-                                }
+                            if (sourceMode == ReturnSourceMode.FROM_INVOICE) {
+                                selectedInvoice?.let { currentInvoice ->
+                                    val availableToRestore = remember(currentInvoice, returnLines, uiState.saleReturns) {
+                                        val full = SaleReturnCalculator.buildLinesFromInvoice(currentInvoice, productsById, uiState.saleReturns)
+                                        full.filter { candidate -> returnLines.none { it.productId == candidate.productId } }
+                                    }
                                 if (availableToRestore.isNotEmpty()) {
                                     OutlinedButton(
                                         onClick = { returnLines = returnLines + availableToRestore },
@@ -825,6 +826,7 @@ fun SaleReturnScreen(
                                         Spacer(Modifier.width(4.dp))
                                         Text("إرجاع الأصناف المحذوفة من القائمة (${availableToRestore.size})")
                                     }
+                                }
                                 }
                             }
                         }
@@ -916,7 +918,7 @@ fun SaleReturnScreen(
                                     ) {
                                         Icon(Icons.Filled.WarningAmber, contentDescription = null, tint = InvoiceReviewYellowInk)
                                         Text(
-                                            text = refundRule.explanation!!,
+                                            text = refundRule.explanation.orEmpty(),
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                             color = InvoiceReviewYellowInk
                                         )
@@ -1222,7 +1224,7 @@ fun SaleReturnScreen(
                             }
                             if (validationError != null) {
                                 Text(
-                                    text = validationError!!,
+                                    text = validationError.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                     color = InvoiceMismatchRedInk
                                 )

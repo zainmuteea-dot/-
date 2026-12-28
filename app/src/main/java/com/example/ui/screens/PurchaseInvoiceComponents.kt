@@ -731,7 +731,7 @@ fun PurchaseInvoiceLineEditorDialog(
                         )
                         if (previewDraft.isCostRounded) {
                             Text(
-                                text = "القيمة الدقيقة قبل التقريب: ${FormatUtils.formatPlainDecimal(previewDraft.wholesaleUnitCostExact)} ر.ي",
+                                text = "القيمة الدقيقة قبل التقريب: ${FormatUtils.formatPlainDecimal(previewDraft.wholesaleUnitCostExact)} ${FormatUtils.currencyLabel()}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = BrandBlue
                             )

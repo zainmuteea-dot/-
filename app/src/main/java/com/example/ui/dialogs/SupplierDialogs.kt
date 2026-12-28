@@ -134,7 +134,7 @@ fun SupplierFormDialog(
 
                 if (errorText != null) {
                     Text(
-                        text = errorText!!,
+                        text = errorText.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
@@ -319,7 +319,7 @@ fun SupplierDebtFormDialog(
 
                 if (errorText != null) {
                     Text(
-                        text = errorText!!,
+                        text = errorText.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
@@ -573,7 +573,7 @@ fun RecordSupplierPaymentDialog(
 
                 if (errorText != null) {
                     Text(
-                        text = errorText!!,
+                        text = errorText.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )

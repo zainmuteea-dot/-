@@ -962,7 +962,7 @@ fun SalesScreen(
 
                     if (directSellValidationError != null) {
                         Text(
-                            text = directSellValidationError!!,
+                            text = directSellValidationError.orEmpty(),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                             color = AlertError,
                             textAlign = TextAlign.Center

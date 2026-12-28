@@ -93,6 +93,8 @@ class FirestoreExpensesRepository(
         }
     }
 
+    fun loadCachedExpenses(): List<ExpenseRecord> = readCache()
+
     private fun expensesCollection() =
         db.collection("shops").document(shopId).collection("expenses")
 

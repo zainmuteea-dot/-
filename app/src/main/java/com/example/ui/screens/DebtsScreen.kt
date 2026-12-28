@@ -569,11 +569,12 @@ fun DebtsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val activeMethod = selectedMethodFilter
                                     Text(
-                                        text = if (selectedMethodFilter == null) {
+                                        text = if (activeMethod == null) {
                                             "إجمالي السدادات (${filteredPayments.size} دفعة)"
                                         } else {
-                                            "${selectedMethodFilter!!.paidLabel} (${filteredPayments.size})"
+                                            "${activeMethod.paidLabel} (${filteredPayments.size})"
                                         },
                                         style = MaterialTheme.typography.labelLarge,
                                         color = MaterialTheme.colorScheme.onSurface

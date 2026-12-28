@@ -840,7 +840,7 @@ fun FinancialReportsScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "${bucket.salesCount} عملية • ${bucket.unitsSold} قطعة • تكلفة ${FormatUtils.formatNumber(bucket.cost)} ر.ي",
+                                            text = "${bucket.salesCount} عملية • ${bucket.unitsSold} قطعة • تكلفة ${FormatUtils.formatCurrency(bucket.cost)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

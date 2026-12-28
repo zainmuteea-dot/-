@@ -483,7 +483,7 @@ private fun RejectHandoverDialog(
                         .testTag("reject_handover_reason_input")
                 )
                 if (error != null) {
-                    Text(text = error!!, style = MaterialTheme.typography.bodySmall, color = AlertError)
+                    Text(text = error.orEmpty(), style = MaterialTheme.typography.bodySmall, color = AlertError)
                 }
             }
         },

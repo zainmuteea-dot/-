@@ -425,7 +425,7 @@ fun CashierAddProductScreen(
 
                 if (photoStatusMessage != null) {
                     Text(
-                        text = photoStatusMessage!!,
+                        text = photoStatusMessage.orEmpty(),
                         style = MaterialTheme.typography.labelSmall,
                         color = WarningAmber
                     )
@@ -609,7 +609,7 @@ fun CashierAddProductScreen(
 
                 if (validationError != null) {
                     Text(
-                        text = validationError!!,
+                        text = validationError.orEmpty(),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = AlertError
                     )

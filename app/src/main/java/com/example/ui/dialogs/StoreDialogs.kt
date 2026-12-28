@@ -564,7 +564,7 @@ fun ProductFormDialog(
 
                 if (validationError != null) {
                     Text(
-                        text = validationError!!,
+                        text = validationError.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
@@ -833,7 +833,7 @@ fun SellProductDialog(
 
                 if (errorText != null) {
                     Text(
-                        text = errorText!!,
+                        text = errorText.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )
@@ -978,7 +978,7 @@ fun DebtFormDialog(
 
                 if (errorText != null) {
                     Text(
-                        text = errorText!!,
+                        text = errorText.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )

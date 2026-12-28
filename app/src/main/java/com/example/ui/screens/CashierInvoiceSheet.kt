@@ -534,7 +534,7 @@ fun CashierInvoiceBottomSheet(
 
             if (validationError != null) {
                 Text(
-                    text = validationError!!,
+                    text = validationError.orEmpty(),
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.error
                 )
