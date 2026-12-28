@@ -90,6 +90,7 @@ import com.example.data.firebase.authStateFlow
 import com.example.data.local.DebtEntity
 import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.InvoiceWithItems
+import com.example.data.local.OfflineProductsCache
 import com.example.data.local.ProductEntity
 import com.example.data.local.StoreDatabase
 import com.example.data.local.SupplierDebtEntity
@@ -550,7 +551,8 @@ private fun ShopWorkspaceHost(
                     userId = shopSession.userId,
                     userRole = shopSession.role,
                     imageStorage = imageStorage,
-                    isOnlineProvider = { networkMonitor.isOnline.value }
+                    isOnlineProvider = { networkMonitor.isOnline.value },
+                    offlineProductsCache = OfflineProductsCache(appContext.filesDir)
                 )
                 StoreViewModel(
                     repository = repository,
@@ -740,8 +742,8 @@ fun AlmasnaaStoreApp(
     var showCashierAiScreen by remember { mutableStateOf(false) }
     var showManagerHandoversScreen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(activeRole.canViewProfits) {
-        aiViewModel.syncRole(activeRole.canViewProfits)
+    LaunchedEffect(shopSession.userId, activeRole.canViewProfits) {
+        aiViewModel.syncSession(shopSession.userId, activeRole.canViewProfits)
     }
     var showCashierStatementScreen by remember { mutableStateOf(false) }
     var showSoldProductsScreen by remember { mutableStateOf(false) }

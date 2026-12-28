@@ -39,6 +39,7 @@ import com.example.data.local.DebtPaymentEntity
 import com.example.data.local.InvoiceEntity
 import com.example.data.local.InvoiceItemEntity
 import com.example.data.local.InvoiceWithItems
+import com.example.data.local.OfflineProductsCache
 import com.example.data.local.ProductEntity
 import com.example.data.local.SaleEntity
 import com.example.data.local.SupplierDebtEntity
@@ -120,7 +121,8 @@ class FirestoreStoreRepository(
     internal val userId: String,
     internal val userRole: UserRole,
     private val imageStorage: ProductImageUploader,
-    internal val isOnlineProvider: () -> Boolean
+    internal val isOnlineProvider: () -> Boolean,
+    private val offlineProductsCache: OfflineProductsCache? = null
 ) : StoreDataSource {
     private val idCounter = AtomicLong(1L)
     private val productDocIds = ConcurrentHashMap<Long, String>()
@@ -289,32 +291,37 @@ class FirestoreStoreRepository(
     // with onStart + catch so it can NEVER stall or hide products.
     // -------------------------------------------------------------------------
     private val nonBlockingCostsFlow: Flow<Map<String, Double>> =
-        col("product_costs")
-            .snapshotsWithCacheFallback()
-            .map { snap ->
-                val map = HashMap<String, Double>(snap.documents.size)
-                snap.documents.forEach { doc ->
-                    val cost = doc.toProductCostValue()
-                    map[doc.id] = cost
-                    latestCostsByDocId[doc.id] = cost
-                    doc.id.toLongOrNull()?.let { latestCostsByNumericId[it] = cost }
+        if (userRole == UserRole.MANAGER) {
+            col("product_costs")
+                .snapshotsWithCacheFallback()
+                .map { snap ->
+                    val map = HashMap<String, Double>(snap.documents.size)
+                    snap.documents.forEach { doc ->
+                        val cost = doc.toProductCostValue()
+                        map[doc.id] = cost
+                        latestCostsByDocId[doc.id] = cost
+                        doc.id.toLongOrNull()?.let { latestCostsByNumericId[it] = cost }
+                    }
+                    map as Map<String, Double>
                 }
-                map as Map<String, Double>
-            }
-            .onStart { emit(latestCostsByDocId.toMap()) }
-            .catch { ex ->
-                Log.w(
-                    "FirestoreStoreRepo",
-                    "Non-fatal product_costs listener fallback for shopId=$shopId",
-                    ex
+                .onStart { emit(latestCostsByDocId.toMap()) }
+                .catch { ex ->
+                    Log.w(
+                        "FirestoreStoreRepo",
+                        "Non-fatal product_costs listener fallback for shopId=$shopId",
+                        ex
+                    )
+                    emit(latestCostsByDocId.toMap())
+                }
+                .shareIn(
+                    scope = repoScope,
+                    started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                    replay = 1
                 )
-                emit(latestCostsByDocId.toMap())
-            }
-            .shareIn(
-                scope = repoScope,
-                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-                replay = 1
-            )
+        } else {
+            // Cashiers do not have Firestore read access to product_costs; never attach a listener.
+            flowOf(emptyMap())
+        }
 
     private fun observeShopProducts(): Flow<List<ProductEntity>> {
         val sharedProductsFlow = col("products")
@@ -327,28 +334,62 @@ class FirestoreStoreRepository(
             }
             .map { snap ->
                 markPending(snap.metadata.hasPendingWrites())
-                snap.documents
+                Triple(snap.documents, snap.metadata.isFromCache, snap.metadata.hasPendingWrites())
             }
 
         return combine(
             sharedProductsFlow,
             nonBlockingCostsFlow
-        ) { docs, costs ->
-            parseProductSnapshots(docs, costs)
-        }.shareIn(
-            scope = repoScope,
-            started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
-            replay = 1
-        )
+        ) { (docs, isFromCache, hasPendingWrites), costs ->
+            val parsed = parseProductSnapshots(docs, costs)
+            val cache = offlineProductsCache
+            if (parsed.isNotEmpty()) {
+                cache?.saveProducts(shopId, userRole, parsed)
+                parsed
+            } else if (!isFromCache && !hasPendingWrites && !FirestoreErrorHandler.isQuotaExceeded.value) {
+                // Live server confirmed empty catalog (e.g. after owner reset or deleting all products).
+                cache?.clearProducts(shopId)
+                emptyList()
+            } else {
+                // Quota exceeded / offline / empty Firestore LRU cache: serve durable local product mirror.
+                cache?.loadProducts(shopId, userRole).orEmpty()
+            }
+        }
+            .onStart {
+                val mirrored = offlineProductsCache?.loadProducts(shopId, userRole).orEmpty()
+                if (mirrored.isNotEmpty()) {
+                    emit(mirrored)
+                }
+            }
+            .shareIn(
+                scope = repoScope,
+                started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000L),
+                replay = 1
+            )
     }
 
     override val products: Flow<List<ProductEntity>> = observeShopProducts()
 
     override val shopCategories: Flow<List<ShopCategory>> = col("categories")
-        .snapshotsWithCacheFallback()
+        .snapshotsWithCacheFallback(MetadataChanges.INCLUDE)
         .map { snap ->
-            snap.documents.mapNotNull { it.toShopCategory() }
+            val parsed = snap.documents.mapNotNull { it.toShopCategory() }
                 .sortedBy { it.name.lowercase(Locale.getDefault()) }
+            val cache = offlineProductsCache
+            if (parsed.isNotEmpty()) {
+                cache?.saveCategories(shopId, parsed)
+                parsed
+            } else if (snap.metadata.isFromCache || FirestoreErrorHandler.isQuotaExceeded.value) {
+                cache?.loadCategories(shopId).orEmpty()
+            } else {
+                parsed
+            }
+        }
+        .onStart {
+            val cached = offlineProductsCache?.loadCategories(shopId).orEmpty()
+            if (cached.isNotEmpty()) {
+                emit(cached)
+            }
         }
 
     // Immutable stock adjustment audit log — Manager-only read; Cashier never attaches a listener here.
@@ -3337,6 +3378,7 @@ class FirestoreStoreRepository(
             latestBarcodesByDocId.clear()
             latestCostsByDocId.clear()
             latestCostsByNumericId.clear()
+            offlineProductsCache?.clearProducts(shopId)
 
             onProgress(
                 ResetProgress(

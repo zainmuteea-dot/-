@@ -162,4 +162,23 @@ class AiAssistantAndAppCheckTest {
         assertEquals(AiUiState.Idle, viewModel.uiState.value)
         assertTrue(viewModel.messages.value.isEmpty())
     }
+
+    @Test
+    fun `syncSession clears conversation state when switching between two different accounts of same role`() {
+        val viewModel = StoreAiViewModel()
+
+        viewModel.syncSession(userId = "cashier-1", canViewProfits = false)
+        viewModel.sendMessage(
+            userPrompt = "اختبار",
+            storeState = sampleStoreState(),
+            isNetworkAvailable = false,
+            canViewProfits = false
+        )
+        assertTrue(viewModel.uiState.value is AiUiState.Error)
+
+        // Different cashier UID with same role must still reset conversation state
+        viewModel.syncSession(userId = "cashier-2", canViewProfits = false)
+        assertEquals(AiUiState.Idle, viewModel.uiState.value)
+        assertTrue(viewModel.messages.value.isEmpty())
+    }
 }

@@ -123,6 +123,17 @@ class StoreAiViewModel : ViewModel() {
     private val chatHistory = mutableListOf<Content>()
     private var nextMessageId = 1L
     private var lastCanViewProfits: Boolean? = null
+    private var lastUserId: String? = null
+
+    fun syncSession(userId: String, canViewProfits: Boolean) {
+        val roleChanged = lastCanViewProfits != null && lastCanViewProfits != canViewProfits
+        val userChanged = lastUserId != null && lastUserId != userId
+        if (roleChanged || userChanged) {
+            clearConversation()
+        }
+        lastUserId = userId
+        lastCanViewProfits = canViewProfits
+    }
 
     fun syncRole(canViewProfits: Boolean) {
         if (lastCanViewProfits != null && lastCanViewProfits != canViewProfits) {

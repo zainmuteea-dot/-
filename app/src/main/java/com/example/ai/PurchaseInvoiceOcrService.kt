@@ -11,6 +11,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import com.example.BuildConfig
 import com.example.data.model.ParsedInvoiceOcrResult
 import com.example.data.model.PurchaseInvoiceCalculator
 import com.google.firebase.Firebase
@@ -35,6 +36,8 @@ import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.ConnectException
+import java.net.UnknownHostException
 import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -105,16 +108,67 @@ class PurchaseInvoiceOcrService {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Invoice OCR failed", e)
-            Result.failure(
-                IllegalStateException(
-                    e.localizedMessage ?: "تعذر قراءة صورة الفاتورة حاليًا."
-                )
-            )
+            Result.failure(IllegalStateException(mapOcrErrorMessage(e)))
         } finally {
             if (!bitmap.isRecycled) {
                 bitmap.recycle()
             }
         }
+    }
+
+    private fun mapOcrErrorMessage(e: Exception): String {
+        val raw = listOfNotNull(
+            e.message,
+            e.cause?.message,
+            e.localizedMessage
+        ).joinToString(" ").lowercase()
+
+        val isAppCheckFailure =
+            "app check" in raw ||
+                "appcheck" in raw ||
+                "token is invalid" in raw ||
+                ("403" in raw && ("token" in raw || "firebase" in raw))
+
+        if (isAppCheckFailure) {
+            return if (BuildConfig.DEBUG) {
+                "رمز التحقق (App Check) غير مسجل في Firebase. افتح الإعدادات ← App Check Debug Token وانسخ الرمز، ثم أضفه في Firebase Console ← App Check ← Apps ← Manage debug tokens."
+            } else {
+                "رمز التحقق (App Check) غير صالح أو غير مفعّل. تحقق من إعدادات App Check في Firebase Console."
+            }
+        }
+
+        val isNetworkFailure =
+            e is UnknownHostException ||
+                e is ConnectException ||
+                "unknown host" in raw ||
+                "unable to resolve host" in raw ||
+                "no address associated" in raw ||
+                "network is unreachable" in raw ||
+                "failed to connect" in raw ||
+                "no internet" in raw
+
+        if (isNetworkFailure) {
+            return "قراءة الفاتورة بالذكاء الاصطناعي تحتاج اتصال بالإنترنت."
+        }
+
+        val isQuotaFailure =
+            e is QuotaExceededException ||
+                "resource_exhausted" in raw ||
+                "resource exhausted" in raw ||
+                "quota" in raw ||
+                "rate limit" in raw ||
+                "too many requests" in raw ||
+                "429" in raw
+
+        if (isQuotaFailure) {
+            return "تم تجاوز الحد اليومي المجاني لخدمة الذكاء الاصطناعي — تتجدد الحصة غداً تلقائياً."
+        }
+
+        if ("403" in raw || "permission_denied" in raw || "permission denied" in raw) {
+            return "تعذر التحقق من صلاحية الوصول لخدمة قراءة الفواتير. تحقق من إعدادات Firebase Console."
+        }
+
+        return "تعذر قراءة صورة الفاتورة حالياً. تحقق من الإنترنت والمحاولة مرة أخرى."
     }
 
     private suspend fun executeWithFallback(bitmap: Bitmap): String {
