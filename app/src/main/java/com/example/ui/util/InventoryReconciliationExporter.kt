@@ -34,7 +34,8 @@ object InventoryReconciliationExporter {
         shopName: String
     ): Result<Uri> = runCatching {
         val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
-        val file = File(dir, "reconciliation_${record.periodType}_${record.year}_${record.month}_${System.currentTimeMillis()}.pdf")
+        val safePeriod = record.periodType.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "report" }
+        val file = File(dir, "reconciliation_${safePeriod}_${record.year}_${record.month}_${System.currentTimeMillis()}.pdf")
         val pdfDocument = PdfDocument()
 
         val pageWidth = 842 // A4 landscape for clear 7-column table
@@ -239,7 +240,8 @@ object InventoryReconciliationExporter {
         shopName: String
     ): Result<Uri> = runCatching {
         val dir = File(context.cacheDir, "receipts").apply { mkdirs() }
-        val file = File(dir, "reconciliation_${record.periodType}_${record.year}_${record.month}_${System.currentTimeMillis()}.csv")
+        val safePeriod = record.periodType.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "report" }
+        val file = File(dir, "reconciliation_${safePeriod}_${record.year}_${record.month}_${System.currentTimeMillis()}.csv")
         val csv = InventoryReconciliationCalculator.buildCsvContent(record, shopName)
         FileOutputStream(file).use { out ->
             out.write(csv.toByteArray(Charsets.UTF_8))

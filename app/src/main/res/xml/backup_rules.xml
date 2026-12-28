@@ -7,4 +7,5 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="almasnaa_device_pin_lock_v2.xml" />
+    <exclude domain="sharedpref" path="almasnaa_shop_session_cache.xml" />
 </full-backup-content>

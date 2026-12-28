@@ -260,4 +260,32 @@ class InventoryReconciliationCalculatorTest {
         assertFalse(whatsapp.contains("التسليمات المستلمة"))
         assertFalse(whatsapp.contains("إجمالي المبيعات"))
     }
+
+    @Test
+    fun csvExport_neutralizesFormulaInjectionInTextCells() {
+        val line = ReconciliationLineItem(
+            productId = 2L,
+            productName = "=CMD|' /C calc'!A0",
+            barcode = "+12345",
+            categoryId = "cat_1",
+            categoryLabel = "@SUM(1+1)",
+            systemQuantity = 5,
+            actualQuantity = 3,
+            unitCost = 10.0
+        )
+        val record = InventoryReconciliationRecord(
+            id = "rec_2",
+            periodType = ReconciliationPeriodType.MONTHLY.storageKey,
+            year = 2026,
+            month = 12,
+            status = ReconciliationStatus.DRAFT.storageKey,
+            summary = InventoryReconciliationCalculator.summarize(listOf(line)),
+            items = listOf(line)
+        )
+        val csv = InventoryReconciliationCalculator.buildCsvContent(record, "-متجر")
+        assertTrue(csv.contains("\"'=CMD|' /C calc'!A0\""))
+        assertTrue(csv.contains("\"'+12345\""))
+        assertTrue(csv.contains("\"'@SUM(1+1)\""))
+        assertTrue(csv.contains("\"'-متجر\""))
+    }
 }

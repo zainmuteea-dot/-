@@ -248,7 +248,12 @@ object InventoryReconciliationCalculator {
         shopName: String
     ): String {
         fun esc(value: String): String {
-            val escaped = value.replace("\"", "\"\"")
+            val safe = if (value.isNotEmpty() && value[0] in charArrayOf('=', '+', '-', '@', '\t', '\r')) {
+                "'$value"
+            } else {
+                value
+            }
+            val escaped = safe.replace("\"", "\"\"")
             return "\"$escaped\""
         }
         val sb = StringBuilder()

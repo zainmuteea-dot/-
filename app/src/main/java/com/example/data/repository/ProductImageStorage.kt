@@ -136,12 +136,28 @@ class ProductImageStorage(
             } else {
                 File(localFilePath)
             }
-            if (!file.exists() || !file.isFile || file.length() <= 0L) {
+            val canonicalFile = runCatching { file.canonicalFile }.getOrNull()
+            val allowedRoots = listOfNotNull(
+                context.filesDir,
+                context.cacheDir,
+                context.getExternalFilesDir(null),
+                context.externalCacheDir
+            ).mapNotNull { root ->
+                runCatching {
+                    root.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
+                }.getOrNull()
+            }
+            if (canonicalFile == null || allowedRoots.none { canonicalFile.path.startsWith(it) }) {
+                return@withContext Result.failure(
+                    SecurityException("مسار الصورة المحلي خارج مجلدات التطبيق المسموحة")
+                )
+            }
+            if (!canonicalFile.exists() || !canonicalFile.isFile || canonicalFile.length() <= 0L) {
                 return@withContext Result.failure(
                     IllegalStateException("ملف الصورة المحلي غير موجود أو فارغ على هذا الجهاز: $localFilePath")
                 )
             }
-            val prepared = preparePickedImageToCache(context, Uri.fromFile(file)).getOrElse { err ->
+            val prepared = preparePickedImageToCache(context, Uri.fromFile(canonicalFile)).getOrElse { err ->
                 return@withContext Result.failure(err)
             }
             uploadProductImage(shopId, productId, prepared.previewUri)

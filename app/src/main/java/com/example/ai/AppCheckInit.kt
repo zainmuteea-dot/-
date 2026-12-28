@@ -87,7 +87,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()
             val prefs = getDebugAppCheckPrefs(context)
 
-            if (!debugToken.isNullOrEmpty()) {
+            if (!debugToken.isNullOrEmpty() && isValidAppCheckDebugToken(debugToken)) {
                 // CRITICAL: MUST use commit() instead of apply() so the secret is written
                 // synchronously before DebugAppCheckProviderFactory reads it.
                 prefs.edit()

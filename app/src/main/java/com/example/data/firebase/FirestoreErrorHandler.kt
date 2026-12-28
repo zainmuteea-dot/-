@@ -1,6 +1,7 @@
 package com.example.data.firebase
 
 import android.util.Log
+import com.example.BuildConfig
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -86,17 +87,21 @@ object FirestoreErrorHandler {
             put("operationType", operationType.value)
             put("path", path ?: JSONObject.NULL)
             put("quotaExceeded", isQuotaExceededError(exception))
-            put(
-                "authInfo",
-                JSONObject().apply {
-                    put("userId", currentUser?.uid ?: JSONObject.NULL)
-                    put("email", currentUser?.email ?: JSONObject.NULL)
-                    put("emailVerified", currentUser?.isEmailVerified ?: false)
-                    put("isAnonymous", currentUser?.isAnonymous ?: false)
-                    put("tenantId", currentUser?.tenantId ?: JSONObject.NULL)
-                    put("providerInfo", providerArray)
-                }
-            )
+            if (BuildConfig.DEBUG) {
+                put(
+                    "authInfo",
+                    JSONObject().apply {
+                        put("userId", currentUser?.uid ?: JSONObject.NULL)
+                        put("email", currentUser?.email ?: JSONObject.NULL)
+                        put("emailVerified", currentUser?.isEmailVerified ?: false)
+                        put("isAnonymous", currentUser?.isAnonymous ?: false)
+                        put("tenantId", currentUser?.tenantId ?: JSONObject.NULL)
+                        put("providerInfo", providerArray)
+                    }
+                )
+            } else {
+                put("signedIn", currentUser != null)
+            }
         }
 
         Log.e(TAG, "Firestore Error: $errInfo", exception)
